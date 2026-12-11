@@ -1,0 +1,7 @@
+// Общие контракты лежат в ../contracts — разрешаем Metro их видеть.
+const path = require('path');
+const { getDefaultConfig } = require('expo/metro-config');
+
+const config = getDefaultConfig(__dirname);
+config.watchFolders = [path.resolve(__dirname, '../contracts')];
+module.exports = config;

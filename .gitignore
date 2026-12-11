@@ -1,0 +1,16 @@
+materials/
+node_modules/
+.env
+.env.*
+!.env.example
+.expo/
+dist/
+web-build/
+*.apk
+*.aab
+*.ipa
+.wrangler/
+.dev.vars
+.DS_Store
+.claude/settings.local.json
+*.log

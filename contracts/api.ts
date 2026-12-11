@@ -1,0 +1,539 @@
+/**
+ * Контракты между мобильным приложением и шлюзом MyDoc.
+ *
+ * Владелец: Claude (архитектура). Изменения — только через PR с меткой `contracts`
+ * и ревью второго разработчика. Файл без зависимостей: импортируется и приложением, и шлюзом.
+ *
+ * Версия контракта: 1
+ */
+
+export const CONTRACT_VERSION = 1;
+
+/* ───────────────────────── Общее ───────────────────────── */
+
+/**
+ * Откуда пришли данные. Приложение обязано показывать это пользователю там,
+ * где источник не `live` (бейдж «Демо», «Заглушка»).
+ *  - live  — подтверждённая интеграция с API MyDoc (данные из МИС);
+ *  - local — работающая локальная реализация в шлюзе (разрешено заказчиком, метода в API нет);
+ *  - mock  — имитация внешней интеграции (оплата, WhatsApp, бонусы);
+ */
+export type DataSource = 'live' | 'local' | 'mock';
+
+export interface Envelope<T> {
+  data: T;
+  meta: {
+    source: DataSource;
+    /** Подписчик MyDoc (организация). */
+    tenantId?: string;
+    branchId?: number;
+    /** ISO-время формирования ответа шлюзом. */
+    generatedAt: string;
+    /** Курсор следующей страницы, если есть. */
+    nextCursor?: string | null;
+  };
+}
+
+export interface ApiErrorBody {
+  error: {
+    code: ApiErrorCode;
+    /** Готовый текст для пользователя, по-русски, без технических деталей. */
+    message: string;
+    /** Можно ли повторить запрос без изменений. */
+    retryable: boolean;
+    correlationId: string;
+  };
+}
+
+export type ApiErrorCode =
+  | 'UNAUTHENTICATED' // нет или истекла сессия → refresh или вход
+  | 'FORBIDDEN' // нет прав на ресурс / чужой филиал / чужой пациент
+  | 'NOT_FOUND'
+  | 'VALIDATION' // неверные параметры
+  | 'SLOT_TAKEN' // время уже занято / нет окна — предложить другое
+  | 'CONFLICT' // повторное действие, устаревшие данные
+  | 'BLACKLISTED' // пациент в чёрном списке (сообщение — нейтральное)
+  | 'NO_ONLINE_ACCESS' // у пациента выключен online_access
+  | 'RATE_LIMITED' // очередь к MyDoc переполнена
+  | 'UPSTREAM' // MyDoc вернул ошибку / недоступен
+  | 'OFFLINE' // только на клиенте: нет сети
+  | 'INTERNAL';
+
+/** Даты: `YYYY-MM-DD`, время: `HH:MM`, всё в Asia/Almaty (UTC+5). */
+export type ISODate = string;
+export type HHMM = string;
+
+/* ───────────────────────── Клиники ───────────────────────── */
+
+export interface Clinic {
+  /** Подписчик MyDoc. Один токен = один подписчик. */
+  tenantId: string;
+  tenantName: string;
+  branchId: number;
+  name: string;
+  shortName: string;
+  address?: string | null;
+  /** Цвет акцента в интерфейсе, чтобы пользователь всегда видел, где он. */
+  accentColor: string;
+}
+
+export interface ServiceCategory {
+  id: number;
+  branchId: number;
+  name: string;
+}
+
+export interface Service {
+  id: number;
+  branchId: number;
+  categoryId: number;
+  name: string;
+  /** Базовая цена, ₸. */
+  price: number;
+  priceMin: number;
+  priceMax: number;
+  durationMin: number;
+  online: boolean;
+  /** Ближайший день с окнами (из /bookingservices), если известен. */
+  firstDate?: ISODate | null;
+  slotsCount?: number | null;
+}
+
+export interface Doctor {
+  id: number;
+  fullName: string;
+  position: string;
+  photoUrl: string | null;
+  rating: number | null;
+  reviewsCount: number;
+  /** Цена и длительность выбранной услуги у этого врача, если запрошено с serviceIds. */
+  price?: number | null;
+  durationMin?: number | null;
+}
+
+export interface FreeWindow {
+  from: HHMM;
+  to: HHMM;
+}
+
+export interface DaySlots {
+  date: ISODate | null;
+  doctorId: number;
+  serviceIds: number[];
+  /** Длительность услуги у врача, мин. */
+  durationMin: number | null;
+  /** Свободные окна (как отдаёт MyDoc). */
+  windows: FreeWindow[];
+  /** Начала приёма, нарезанные шлюзом внутри окон с шагом durationMin. */
+  starts: HHMM[];
+  availableDates: ISODate[];
+}
+
+/* ───────────────────────── Сессия и роли ───────────────────────── */
+
+export type Role = 'patient' | 'doctor';
+
+export interface Session {
+  accessToken: string;
+  /** Хранить только в SecureStore. */
+  refreshToken: string;
+  /** Unix ms. */
+  accessExpiresAt: number;
+  roles: Role[];
+  activeRole: Role;
+}
+
+export interface PatientProfile {
+  /** Пациенты одного человека в разных филиалах/подписчиках. */
+  records: Array<{ tenantId: string; branchId: number; patientId: number }>;
+  fullName: string;
+  /** Маскированный: +7 777 *** ** 88 */
+  phoneMasked: string;
+  /** Маскированный: 02**********12 — полный ИИН в приложение не отдаём. */
+  iinMasked: string | null;
+  birthDate: ISODate | null;
+  sex: 'male' | 'female' | null;
+}
+
+export interface DoctorProfile {
+  userId: number;
+  fullName: string;
+  positions: string[];
+  /** Только филиалы, где у врача есть должность. */
+  branches: Array<{ tenantId: string; branchId: number }>;
+}
+
+export interface MeResponse {
+  roles: Role[];
+  activeRole: Role;
+  patient?: PatientProfile;
+  doctor?: DoctorProfile;
+}
+
+/** Вход по паролю (пациент и врач). */
+export interface PasswordLoginRequest {
+  role: Role;
+  /** Только цифры с кодом страны: 77771234567 */
+  phone: string;
+  password: string;
+}
+
+/** Код в WhatsApp. Доставка — mock: в демо-режиме код приходит в ответе как `demoCode`. */
+export interface OtpRequest {
+  role: Role;
+  phone: string;
+  purpose: 'login' | 'booking';
+}
+export interface OtpRequestResponse {
+  otpId: string;
+  expiresInSec: number;
+  channel: 'whatsapp';
+  /** Только в демо-стенде. В пилоте отсутствует. */
+  demoCode?: string;
+}
+export interface OtpVerifyRequest {
+  otpId: string;
+  code: string;
+}
+
+/**
+ * Запись без предварительной регистрации («пусть заходят все»).
+ * Шаг 1: OtpRequest(purpose='booking') → OtpVerify → получаем `bookingTicket`.
+ * Шаг 2: GuestBookingRequest. MyDoc сам находит пациента по ИИН или создаёт карточку (без дублей).
+ * После записи пациент получает сессию и временный пароль (mock-доставка в WhatsApp).
+ */
+export interface GuestBookingRequest {
+  bookingTicket: string;
+  branchId: number;
+  doctorId: number;
+  serviceIds: number[];
+  day: ISODate;
+  timeFrom: HHMM;
+  fullName: string;
+  /** DD.MM.YYYY */
+  birthDate: string;
+  sex: 'male' | 'female';
+  resident: boolean;
+  iin?: string;
+  passport?: string;
+  idempotencyKey: string;
+}
+export interface GuestBookingResponse {
+  appointment: Appointment;
+  session: Session;
+  isNewPatient: boolean;
+  /** Только демо-стенд: временный пароль, который в пилоте уходит в WhatsApp. */
+  demoPassword?: string;
+}
+
+/* ───────────────────────── Записи и визиты ───────────────────────── */
+
+export type AppointmentStatus =
+  | 'waiting' // 1
+  | 'arrived' // 2
+  | 'no_show' // 3
+  | 'confirmed' // 4
+  | 'prepaid' // 5
+  | 'cancelled'; // rec_status = 0
+
+export interface Appointment {
+  id: number;
+  tenantId: string;
+  branchId: number;
+  patientId: number;
+  /** Для врача — ФИО пациента; для пациента — не заполняется. */
+  patientName?: string;
+  doctorId: number;
+  doctorName: string;
+  services: Array<{ id: number; name: string; price: number }>;
+  day: ISODate;
+  timeFrom: HHMM;
+  timeTo: HHMM;
+  durationMin: number;
+  totalPrice: number;
+  status: AppointmentStatus;
+  /** Приём открыт/завершён врачом (локально, метода в API нет). */
+  visitState?: 'not_started' | 'in_progress' | 'completed';
+  /** Есть протокол со status=1. */
+  hasProtocol: boolean;
+  source: DataSource;
+}
+
+export interface CreateAppointmentRequest {
+  branchId: number;
+  doctorId: number;
+  serviceIds: number[];
+  day: ISODate;
+  timeFrom: HHMM;
+  /** UUID, генерирует клиент на одно нажатие «Записаться». */
+  idempotencyKey: string;
+  /** Если запись делается из шага плана или из предложения окна. */
+  carePlanStepId?: string;
+}
+
+export interface RescheduleRequest {
+  day: ISODate;
+  timeFrom: HHMM;
+  doctorId: number;
+  serviceIds: number[];
+}
+
+export interface CancelRequest {
+  reason?: 'patient_changed_plans' | 'feeling_better' | 'other';
+  comment?: string;
+}
+
+/* ───────────────────────── Протоколы ───────────────────────── */
+
+/** Типы полей — как в конструкторе протоколов MyDoc. */
+export type ProtocolFieldType =
+  | 'textarea'
+  | 'input'
+  | 'numbers' // число + единица
+  | 'select2' // выбор из вариантов
+  | 'calc' // вычисляемое (например, срок беременности)
+  | 'mkb' // диагноз по МКБ-10
+  | 'unknown';
+
+export interface ProtocolField {
+  key: string;
+  label: string;
+  type: ProtocolFieldType;
+  /** Варианты для select2. */
+  options?: string[];
+  unit?: string;
+  required: boolean;
+  value: string;
+}
+
+export interface ProtocolSection {
+  order: number;
+  title: string;
+  fields: ProtocolField[];
+}
+
+export interface Protocol {
+  id: string; // `mydoc:154076` или `local:uuid`
+  tenantId: string;
+  branchId: number;
+  patientId: number;
+  doctorId: number;
+  doctorName: string;
+  appointmentId?: number | null;
+  title: string;
+  createdAt: string; // ISO
+  /** Только status=1 показываем пациенту (ответ заказчика). */
+  final: boolean;
+  sections: ProtocolSection[];
+  source: DataSource;
+  /** Для local: отправлен ли в МИС. Всегда false, пока нет метода. */
+  syncedToMis: boolean;
+}
+
+export interface ProtocolTemplate {
+  id: string;
+  title: string;
+  /** Специальность/категория, для которой подходит шаблон. */
+  specialty: string;
+  sections: ProtocolSection[]; // value = значение по умолчанию
+  /** Из реальных протоколов MyDoc (структура) или созданный локально. */
+  origin: 'mydoc_structure' | 'local';
+}
+
+export interface SaveProtocolRequest {
+  appointmentId: number;
+  templateId: string;
+  sections: ProtocolSection[];
+  /** Черновик или подписанный протокол. Подписанный виден пациенту. */
+  final: boolean;
+}
+
+/* ─────────────── Инновация: «Ни одного потерянного визита» ─────────────── */
+
+export type CareStepKind = 'follow_up' | 'diagnostic' | 'lab' | 'specialist';
+
+export type CareStepStatus =
+  | 'suggested' // предложено AI, ждёт врача
+  | 'confirmed' // подтверждено врачом, пациенту виден
+  | 'booked' // есть запись
+  | 'done' // визит состоялся
+  | 'overdue' // срок прошёл, записи нет
+  | 'dismissed'; // отклонено врачом или пациентом
+
+export interface ServiceMatch {
+  serviceId: number;
+  serviceName: string;
+  branchId: number;
+  /** 0..1 */
+  confidence: number;
+  method: 'exact' | 'rules' | 'fuzzy' | 'ai';
+}
+
+export interface CareStep {
+  id: string;
+  tenantId: string;
+  branchId: number;
+  patientId: number;
+  protocolId: string;
+  kind: CareStepKind;
+  /** Как написал врач — дословная цитата из протокола. */
+  quote: string;
+  /** Понятная пациенту формулировка («УЗИ: второй скрининг»). */
+  title: string;
+  /** Срок, когда шаг нужно выполнить. */
+  dueFrom: ISODate | null;
+  dueTo: ISODate | null;
+  /** Как рассчитан срок — показываем врачу. */
+  dueReason?: string;
+  match: ServiceMatch | null;
+  /** Почему нет совпадения: «услуги нет в прайсе филиала». */
+  noMatchReason?: string;
+  status: CareStepStatus;
+  appointmentId?: number | null;
+  updatedAt: string;
+}
+
+/**
+ * Предложение освободившегося окна. Не лист ожидания: адресуется пациентам
+ * с подтверждённым шагом на эту услугу, приоритет — по клиническому сроку.
+ * Пациент сам подтверждает запись. Окно держится за первым принявшим (атомарно).
+ */
+export interface SlotOffer {
+  id: string;
+  stepId: string;
+  branchId: number;
+  doctorId: number;
+  doctorName: string;
+  serviceId: number;
+  serviceName: string;
+  day: ISODate;
+  timeFrom: HHMM;
+  /** Почему предложено именно вам: «срок УЗИ — до 24.12». */
+  reason: string;
+  expiresAt: string; // ISO
+  status: 'open' | 'accepted' | 'taken' | 'expired' | 'declined';
+}
+
+export interface CareGapRow {
+  step: CareStep;
+  patientName: string;
+  daysOverdue: number;
+  lastContactAt: string | null;
+}
+
+/** Метрики для клиники. Каждое число помечено: факт из данных или гипотеза. */
+export interface ClinicMetric {
+  key: string;
+  label: string;
+  value: number;
+  unit: '₸' | '%' | 'шт' | 'ч';
+  basis: 'measured' | 'estimate';
+  /** Как посчитано — формула человеческим языком. */
+  formula: string;
+}
+
+/* ───────────────────────── Финансы, документы, уведомления ───────────────────────── */
+
+export interface Payment {
+  id: number;
+  branchId: number;
+  appointmentId: number | null;
+  amount: number;
+  date: ISODate;
+  kind: 'income' | 'refund' | 'expense';
+  hasReceipt: boolean;
+  receiptUrl?: string | null;
+  source: DataSource;
+}
+
+export interface BonusAccount {
+  tenantId: string;
+  branchId: number;
+  balance: number;
+  expiresAt: ISODate | null;
+  history: Array<{ date: ISODate; amount: number; reason: string }>;
+  source: DataSource; // mock: метода в API нет
+}
+
+export interface PatientDocument {
+  id: string;
+  branchId: number;
+  title: string;
+  kind: 'contract' | 'consent' | 'offer' | 'certificate' | 'protocol_pdf' | 'receipt' | 'study_media';
+  date: ISODate;
+  url: string | null;
+  mimeType: string;
+  appointmentId?: number | null;
+  source: DataSource;
+}
+
+export interface AppNotification {
+  id: string;
+  /** Нейтральный текст, без медицинских сведений. */
+  title: string;
+  body: string;
+  kind: 'appointment' | 'reminder' | 'result_ready' | 'care_step' | 'slot_offer' | 'system';
+  createdAt: string;
+  read: boolean;
+  /** Внутренняя ссылка: mydoc://appointment/123 */
+  link?: string;
+}
+
+/* ───────────────────────── Маршруты шлюза ───────────────────────── */
+
+/**
+ * Префикс: `/v1`. Заголовок `Authorization: Bearer <accessToken>` для закрытых маршрутов.
+ * Все ответы — Envelope<T>; ошибки — ApiErrorBody с HTTP 4xx/5xx.
+ * ✅ = реализовано в шлюзе, ⏳ = в работе. Статус обновляет владелец маршрута.
+ */
+export const ROUTES = {
+  // Гость (без входа)
+  clinics: 'GET /v1/clinics', // Clinic[]
+  services: 'GET /v1/clinics/:branchId/services', // {categories, services}
+  doctors: 'GET /v1/clinics/:branchId/doctors?serviceIds=', // Doctor[]
+  slots: 'GET /v1/clinics/:branchId/slots?serviceIds=&doctorId=&date=', // DaySlots
+
+  // Вход
+  login: 'POST /v1/auth/login', // PasswordLoginRequest → Session
+  otpRequest: 'POST /v1/auth/otp', // OtpRequest → OtpRequestResponse
+  otpVerify: 'POST /v1/auth/otp/verify', // OtpVerifyRequest → Session | {bookingTicket}
+  refresh: 'POST /v1/auth/refresh', // {refreshToken} → Session
+  logout: 'POST /v1/auth/logout',
+  switchRole: 'POST /v1/auth/role', // {role} → Session
+  me: 'GET /v1/me', // MeResponse
+  guestBooking: 'POST /v1/booking/guest', // GuestBookingRequest → GuestBookingResponse
+
+  // Пациент
+  patientClinics: 'GET /v1/patient/clinics', // Clinic[] (где есть записи или данные)
+  patientAppointments: 'GET /v1/patient/appointments?scope=upcoming|past&branchId=', // Appointment[]
+  createAppointment: 'POST /v1/patient/appointments', // CreateAppointmentRequest → Appointment
+  reschedule: 'PATCH /v1/patient/appointments/:id', // RescheduleRequest → Appointment
+  cancel: 'DELETE /v1/patient/appointments/:id', // CancelRequest(query) → Appointment
+  patientProtocols: 'GET /v1/patient/protocols?branchId=', // Protocol[] (final only)
+  patientProtocol: 'GET /v1/patient/protocols/:id', // Protocol
+  patientPayments: 'GET /v1/patient/payments?branchId=', // Payment[]
+  patientBonuses: 'GET /v1/patient/bonuses', // BonusAccount[] (mock)
+  patientDocuments: 'GET /v1/patient/documents?branchId=', // PatientDocument[]
+  patientNotifications: 'GET /v1/patient/notifications', // AppNotification[]
+  patientPlan: 'GET /v1/patient/care-steps?branchId=', // CareStep[] (confirmed+)
+  patientOffers: 'GET /v1/patient/offers', // SlotOffer[]
+  acceptOffer: 'POST /v1/patient/offers/:id/accept', // {idempotencyKey} → Appointment
+  declineOffer: 'POST /v1/patient/offers/:id/decline',
+  payMock: 'POST /v1/patient/payments/checkout', // {appointmentId} → {status} (mock Kaspi/WebKassa)
+
+  // Врач
+  doctorBranches: 'GET /v1/doctor/branches', // Clinic[]
+  doctorSchedule: 'GET /v1/doctor/schedule?branchId=&date=', // Appointment[]
+  doctorPatient: 'GET /v1/doctor/patients/:patientId?branchId=', // PatientProfile (в пределах прав)
+  doctorPatientHistory: 'GET /v1/doctor/patients/:patientId/history?branchId=', // {appointments, protocols}
+  visitState: 'POST /v1/doctor/appointments/:id/state', // {state} → Appointment (local)
+  templates: 'GET /v1/doctor/templates?branchId=', // ProtocolTemplate[]
+  saveProtocol: 'POST /v1/doctor/protocols', // SaveProtocolRequest → Protocol (local)
+  suggestSteps: 'POST /v1/doctor/protocols/:id/care-steps/suggest', // → CareStep[] (suggested)
+  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: CareStep[]} → CareStep[]
+  careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
+  clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
+
+  // Служебное
+  health: 'GET /v1/health',
+} as const;
