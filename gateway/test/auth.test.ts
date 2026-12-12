@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** Код подтверждения в тестах фиксирован: так проверяется вход по коду для обычного (не тестового) номера. */
+const FIXED_CODE = '918273';
+vi.mock('../src/core/crypto.ts', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/core/crypto.ts')>()), randomDigits: () => FIXED_CODE }));
 import { createApp } from '../src/app.ts';
 import { assertCareRelation, assertFinanceAccess, assertOwnPayment, ownPatientRecord, ownPatientRecords } from '../src/core/access.ts';
 import { hashPassword } from '../src/core/crypto.ts';
@@ -14,6 +18,8 @@ const BOTH_PHONE = '77000000003';
 /** Пациент клиники, которого нет в списке тестовых аккаунтов демо-стенда. */
 const OTHER_PHONE = '77000000004';
 const GUEST_PHONE = '77000000055';
+/** Врач не из списка тестовых аккаунтов. */
+const PLAIN_DOCTOR_PHONE = '77000000006';
 const DEMO_PHONES = [PATIENT_PHONE, DOCTOR_PHONE, BOTH_PHONE, GUEST_PHONE].join(',');
 
 const DATA: Record<string, unknown> = {
@@ -22,11 +28,13 @@ const DATA: Record<string, unknown> = {
     { id: 437, fullname: 'Врач Тестовый', username: DOCTOR_PHONE },
     { id: 438, fullname: 'Врач-Пациент', username: BOTH_PHONE },
     { id: 366, fullname: 'Администратор', username: '77000000009' },
+    { id: 440, fullname: 'Врач Обычный', username: PLAIN_DOCTOR_PHONE },
   ],
   userpositions: [
     { id: 1, user_id: 437, pos_id: 5, branch_id: 2 },
     { id: 3, user_id: 438, pos_id: 5, branch_id: 2 },
     { id: 4, user_id: 366, pos_id: 6, branch_id: 2 },
+    { id: 5, user_id: 440, pos_id: 5, branch_id: 2 },
   ],
   positions: [{ id: 5, branch_id: 2, name: 'Врач УЗИ' }, { id: 6, branch_id: 2, name: 'Администратор' }],
 };
@@ -44,9 +52,12 @@ const JOURNAL = [
 ];
 /** Имитация MyDoc, который проигнорировал фильтр и вернул всё подряд. */
 let ignoreJournalFilter = false;
+/** Медленный MyDoc: запросы идут с задержкой, как в жизни, — так проявляются гонки. */
+let slowFetch = false;
 
 function fakeFetch(): typeof fetch {
   return async (input) => {
+    if (slowFetch) await new Promise((r) => setTimeout(r, 5));
     const url = new URL(String(input));
     const path = url.pathname.replace('/api/', '');
     let data: unknown = DATA[path] ?? [];
@@ -139,50 +150,67 @@ describe('вход по паролю', () => {
 });
 
 describe('свой пароль', () => {
+  /** Обычный номер (не тестовый): код никуда не уходит, в тесте его подставляет подменённый генератор. */
   async function otpLogin(call: ReturnType<typeof makeApp>['call'], phone: string, role = 'patient') {
     const otp = await call('POST', '/auth/otp', { phone, role });
-    return (await call('POST', '/auth/otp/verify', { otpId: otp.json.data.otpId, code: otp.json.data.demoCode })).json.data;
+    expect(otp.json.data.demoCode).toBeUndefined();
+    return (await call('POST', '/auth/otp/verify', { otpId: otp.json.data.otpId, code: FIXED_CODE })).json.data;
   }
 
   it('после входа по коду пациент задаёт пароль и входит им, остальные сессии закрываются', async () => {
-    const { call } = makeApp({ DEMO_MODE: '1' });
-    const other = await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' });
-    const s = await otpLogin(call, PATIENT_PHONE);
+    const { call } = makeApp();
+    const other = await otpLogin(call, OTHER_PHONE);
+    const s = await otpLogin(call, OTHER_PHONE);
     expect((await call('GET', '/me', undefined, s.accessToken)).json.data.auth.hasPassword).toBe(false);
-    for (const [bad, msg] of [['short1', '8 символов'], ['onlyletters', 'и цифры'], ['a0000001x', 'номер телефона']] as const) {
+    for (const [bad, msg] of [['short1', '8 символов'], ['onlyletters', 'и цифры'], ['a0000004x', 'номер телефона']] as const) {
       const r = await call('POST', '/auth/password', { newPassword: bad }, s.accessToken);
       expect(r.status).toBe(400);
       expect(r.json.error.message).toContain(msg);
     }
     expect((await call('POST', '/auth/password', { newPassword: 'Sunny-day-42' }, s.accessToken)).status).toBe(200);
     expect((await call('GET', '/me', undefined, s.accessToken)).json.data.auth.hasPassword).toBe(true);
-    expect((await call('GET', '/me', undefined, other.json.data.accessToken)).status).toBe(401);
-    const login = await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'Sunny-day-42' });
-    expect(login.status).toBe(200);
-    // Свой пароль закрывает общий демо-пароль для этого номера.
-    expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(401);
+    expect((await call('GET', '/me', undefined, other.accessToken)).status).toBe(401);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'Sunny-day-42' })).status).toBe(200);
   });
 
-  it('без свежего входа по коду нужен текущий пароль; демо-вход пароль не меняет', async () => {
-    const { call } = makeApp({ DEMO_MODE: '0' });
-    const { call: demoCall } = makeApp({ DEMO_PATIENT_PHONE: PATIENT_PHONE });
-    const demo = await demoCall('POST', '/auth/demo', { role: 'patient' });
-    expect((await demoCall('POST', '/auth/password', { newPassword: 'Sunny-day-42' }, demo.json.data.accessToken)).status).toBe(403);
-
-    const { call: c2 } = makeApp();
-    const s = await otpLogin(c2, DOCTOR_PHONE, 'doctor');
-    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-1' }, s.accessToken)).status).toBe(200);
+  it('без свежего входа по коду нужен текущий пароль; пароль врача не открывает пациента', async () => {
+    const { call } = makeApp();
+    const s = await otpLogin(call, PLAIN_DOCTOR_PHONE, 'doctor');
+    expect((await call('POST', '/auth/password', { newPassword: 'Doctor-pass-1' }, s.accessToken)).status).toBe(200);
     clock += 16 * 60_000;
-    const login = await c2('POST', '/auth/login', { role: 'doctor', phone: DOCTOR_PHONE, password: 'Doctor-pass-1' });
+    const login = await call('POST', '/auth/login', { role: 'doctor', phone: PLAIN_DOCTOR_PHONE, password: 'Doctor-pass-1' });
     expect(login.status).toBe(200);
     const t = login.json.data.accessToken;
-    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-2' }, t)).status).toBe(400);
-    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-2', currentPassword: 'wrong-pass-1' }, t)).status).toBe(400);
-    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-2', currentPassword: 'Doctor-pass-1' }, t)).status).toBe(200);
-    expect((await c2('POST', '/auth/login', { role: 'doctor', phone: DOCTOR_PHONE, password: 'Doctor-pass-1' })).status).toBe(401);
-    // Пароль врача не открывает роль пациента.
-    expect((await c2('POST', '/auth/login', { role: 'patient', phone: DOCTOR_PHONE, password: 'Doctor-pass-2' })).status).toBe(401);
-    void call;
+    expect((await call('POST', '/auth/password', { newPassword: 'Doctor-pass-2' }, t)).status).toBe(400);
+    expect((await call('POST', '/auth/password', { newPassword: 'Doctor-pass-2', currentPassword: 'wrong-pass-1' }, t)).status).toBe(400);
+    expect((await call('POST', '/auth/password', { newPassword: 'Doctor-pass-2', currentPassword: 'Doctor-pass-1' }, t)).status).toBe(200);
+    expect((await call('POST', '/auth/login', { role: 'doctor', phone: PLAIN_DOCTOR_PHONE, password: 'Doctor-pass-1' })).status).toBe(401);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: PLAIN_DOCTOR_PHONE, password: 'Doctor-pass-2' })).status).toBe(401);
+  });
+
+  it('тестовый аккаунт нельзя захватить: код из ответа не даёт задать пароль, чужие сессии живы', async () => {
+    const { call } = makeApp({ DEMO_PATIENT_PHONE: PATIENT_PHONE });
+    const expert = await call('POST', '/auth/demo', { role: 'patient' });
+    const otp = await call('POST', '/auth/otp', { phone: PATIENT_PHONE });
+    const s = (await call('POST', '/auth/otp/verify', { otpId: otp.json.data.otpId, code: otp.json.data.demoCode })).json.data;
+    expect((await call('POST', '/auth/password', { newPassword: 'Takeover-123' }, s.accessToken)).status).toBe(403);
+    expect((await call('POST', '/auth/password', { newPassword: 'Takeover-123' }, expert.json.data.accessToken)).status).toBe(403);
+    expect((await call('GET', '/me', undefined, expert.json.data.accessToken)).status).toBe(200);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(200);
+  });
+
+  it('блокировку нельзя обойти одновременными попытками', async () => {
+    slowFetch = true;
+    try {
+      const { call, store } = makeApp();
+      store.set('credentials', `patient:${OTHER_PHONE}`, { phone: OTHER_PHONE, role: 'patient', hash: await hashPassword('Right-pass-1'), updatedAt: 0 });
+      const burst = await Promise.all(Array.from({ length: 10 }, (_, i) => call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: `wrong-${i}-pass` })));
+      expect(burst.filter((r) => r.status === 401)).toHaveLength(5);
+      expect(burst.filter((r) => r.status === 429)).toHaveLength(5);
+      expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'Right-pass-1' })).status).toBe(429);
+    } finally {
+      slowFetch = false;
+    }
   });
 });
 

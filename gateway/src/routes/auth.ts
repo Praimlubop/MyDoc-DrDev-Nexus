@@ -21,7 +21,7 @@ import type {
   Role,
   SetPasswordRequest,
 } from '../../../contracts/api.ts';
-import { getCredential, passwordProblem, setCredential, verifyCredential } from '../core/credentials.ts';
+import { burnHash, getCredential, passwordProblem, setCredential, verifyCredential } from '../core/credentials.ts';
 import { hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope } from '../core/http.ts';
 import { doctorProfile, patientProfile, resolveIdentity, type Identity } from '../core/identity.ts';
@@ -29,6 +29,7 @@ import { sessionOf, unauthenticated, type AuthVars, type Sessions } from '../cor
 import type { Store } from '../core/store.ts';
 import type { TenantRegistry } from '../core/tenants.ts';
 import { normalizePhone } from '../mydoc/mappers.ts';
+import { KeyedLock } from '../core/lock.ts';
 
 export interface AuthDeps {
   registry: TenantRegistry;
@@ -51,7 +52,7 @@ const FRESH_OTP_MS = 15 * 60_000;
 const OTP = { ttlMs: 5 * 60_000, maxAttempts: 5, maxPerWindow: 3, windowMs: 10 * 60_000 };
 export const BOOKING_TICKET_TTL_MS = 20 * 60_000;
 
-interface Attempts { fails: number; lockedUntil: number }
+interface Attempts { fails: number; lockedUntil: number; at?: number }
 interface OtpRecord { id: string; phone: string; role: Role; purpose: 'login' | 'booking'; hash: string; expiresAt: number; attempts: number }
 interface OtpWindow { sent: number[] }
 
@@ -81,6 +82,8 @@ export function authRoutes(deps: AuthDeps) {
   const now = deps.now ?? Date.now;
   const { store, sessions } = deps;
   const isDemoPhone = (phone: string) => deps.demoMode && deps.demoPhones.has(phone);
+  /** Попытки одного номера проверяются по очереди: иначе параллельные запросы проходят проверку блокировки до записи первой неудачи. */
+  const attemptLock = new KeyedLock();
 
   const checkLock = (key: string) => {
     const a = store.get<Attempts>('attempts', key);
@@ -89,6 +92,7 @@ export function authRoutes(deps: AuthDeps) {
   const fail = (key: string) => {
     const a = store.get<Attempts>('attempts', key) ?? { fails: 0, lockedUntil: 0 };
     a.fails += 1;
+    a.at = now();
     if (a.fails >= LOCK.maxFails) {
       a.fails = 0;
       a.lockedUntil = now() + LOCK.lockMs;
@@ -104,24 +108,28 @@ export function authRoutes(deps: AuthDeps) {
     const password = String(body.password ?? '');
     if (!password) throw badRequest('Введите пароль.');
     const key = `login:${role}:${phone}`;
-    checkLock(key);
+    return attemptLock.run(key, async () => {
+      checkLock(key);
 
-    const identity = await resolveIdentity(deps.registry, phone);
-    const exists = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
-    let ok = false;
-    let demo = false;
-    const cred = exists ? getCredential(store, role, phone) : undefined;
-    if (cred) ok = await verifyCredential(store, role, phone, password);
-    // Демо-пароль тестового аккаунта работает, пока у номера нет своего пароля. Временный пароль после записи
-    // выдан автоматически, а не выбран человеком, — он демо-доступ не закрывает.
-    if (exists && !ok && (!cred || cred.temporary) && isDemoPhone(phone) && deps.demoPassword) ok = demo = safeEqual(password, deps.demoPassword);
-    if (!ok) {
-      fail(key);
-      throw wrongLogin();
-    }
-    success(key);
-    const session = await sessions.create(identity, [role], role, { authMethod: 'password', demo });
-    return c.json(envelope(session, { source: 'local' }));
+      const identity = await resolveIdentity(deps.registry, phone);
+      const exists = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
+      let ok = false;
+      let demo = false;
+      const cred = exists ? getCredential(store, role, phone) : undefined;
+      // Хеш считаем всегда: по времени ответа не должно быть видно, есть ли у номера пароль.
+      if (cred) ok = await verifyCredential(store, role, phone, password);
+      else await burnHash(password);
+      // Демо-пароль тестового аккаунта работает, пока у номера нет своего пароля. Временный пароль после записи
+      // выдан автоматически, а не выбран человеком, — он демо-доступ не закрывает.
+      if (exists && !ok && (!cred || cred.temporary) && isDemoPhone(phone) && deps.demoPassword) ok = demo = safeEqual(password, deps.demoPassword);
+      if (!ok) {
+        fail(key);
+        throw wrongLogin();
+      }
+      success(key);
+      const session = await sessions.create(identity, [role], role, { authMethod: 'password', demo });
+      return c.json(envelope(session, { source: 'local' }));
+    });
   });
 
   // Быстрый демо-вход для жюри: без телефона и пароля, только в назначенные тестовые аккаунты стенда.
@@ -161,32 +169,35 @@ export function authRoutes(deps: AuthDeps) {
 
   r.post('/auth/otp/verify', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<OtpVerifyRequest>;
-    const rec = store.get<OtpRecord>('otp', String(body.otpId ?? ''));
-    const wrongCode = () => new GatewayError('VALIDATION', 400, 'Неверный или устаревший код. Запросите новый.');
-    if (!rec || rec.expiresAt < now()) throw wrongCode();
-    if (rec.attempts >= OTP.maxAttempts) {
+    const otpId = String(body.otpId ?? '');
+    return attemptLock.run(`otp:${otpId}`, async () => {
+      const rec = store.get<OtpRecord>('otp', otpId);
+      const wrongCode = () => new GatewayError('VALIDATION', 400, 'Неверный или устаревший код. Запросите новый.');
+      if (!rec || rec.expiresAt < now()) throw wrongCode();
+      if (rec.attempts >= OTP.maxAttempts) {
+        store.delete('otp', rec.id);
+        throw tooMany();
+      }
+      const ok = safeEqual(await hashCode(deps.secret, String(body.code ?? '').trim(), rec.id), rec.hash);
+      if (!ok) {
+        rec.attempts += 1;
+        store.set('otp', rec.id, rec);
+        throw wrongCode();
+      }
       store.delete('otp', rec.id);
-      throw tooMany();
-    }
-    const ok = safeEqual(await hashCode(deps.secret, String(body.code ?? '').trim(), rec.id), rec.hash);
-    if (!ok) {
-      rec.attempts += 1;
-      store.set('otp', rec.id, rec);
-      throw wrongCode();
-    }
-    store.delete('otp', rec.id);
 
-    if (rec.purpose === 'booking') {
-      // Билет подтверждает владение телефоном для записи без регистрации.
-      const bookingTicket = await signToken(deps.secret, { phone: rec.phone, t: 'booking', exp: now() + BOOKING_TICKET_TTL_MS });
-      return c.json(envelope({ bookingTicket }, { source: 'local' }));
-    }
-    const identity = await resolveIdentity(deps.registry, rec.phone);
-    const roles = rolesOf(identity);
-    if (roles.length === 0) throw unauthenticated('Этот номер не найден в клиниках. Запишитесь на приём — личный кабинет появится автоматически.');
-    const active = roles.includes(rec.role) ? rec.role : roles[0];
-    const session = await sessions.create(identity, roles, active, { authMethod: 'otp', demo: isDemoPhone(rec.phone) });
-    return c.json(envelope(session, { source: 'local' }));
+      if (rec.purpose === 'booking') {
+        // Билет подтверждает владение телефоном для записи без регистрации.
+        const bookingTicket = await signToken(deps.secret, { phone: rec.phone, t: 'booking', exp: now() + BOOKING_TICKET_TTL_MS });
+        return c.json(envelope({ bookingTicket }, { source: 'local' }));
+      }
+      const identity = await resolveIdentity(deps.registry, rec.phone);
+      const roles = rolesOf(identity);
+      if (roles.length === 0) throw unauthenticated('Этот номер не найден в клиниках. Запишитесь на приём — личный кабинет появится автоматически.');
+      const active = roles.includes(rec.role) ? rec.role : roles[0];
+      const session = await sessions.create(identity, roles, active, { authMethod: 'otp', demo: isDemoPhone(rec.phone) });
+      return c.json(envelope(session, { source: 'local' }));
+    });
   });
 
   /**
@@ -200,24 +211,28 @@ export function authRoutes(deps: AuthDeps) {
     const next = String(body.newPassword ?? '');
     const problem = passwordProblem(next, s.phone);
     if (problem) throw badRequest(problem);
-    if (s.authMethod === 'demo') throw new GatewayError('FORBIDDEN', 403, 'В демо-входе пароль не меняется. Войдите по коду из WhatsApp.');
+    // Тестовые аккаунты общие для всех экспертов: код к ним приходит прямо в ответе, значит телефон ничем не подтверждён.
+    // Свой пароль на них задать нельзя — иначе любой посетитель закроет остальным вход и сессии.
+    if (s.authMethod === 'demo' || s.demo || isDemoPhone(s.phone)) throw new GatewayError('FORBIDDEN', 403, 'У тестового аккаунта пароль не меняется.');
     const role = s.activeRole;
     const key = `password:${role}:${s.phone}`;
-    checkLock(key);
-    const freshOtp = s.authMethod === 'otp' && now() - s.createdAt <= FRESH_OTP_MS;
-    if (!freshOtp) {
-      const current = String(body.currentPassword ?? '');
-      const cred = getCredential(store, role, s.phone);
-      const okCurrent = !!current && (cred ? await verifyCredential(store, role, s.phone, current) : isDemoPhone(s.phone) && !!deps.demoPassword && safeEqual(current, deps.demoPassword));
-      if (!okCurrent) {
-        fail(key);
-        throw new GatewayError('VALIDATION', 400, s.authMethod === 'otp' ? 'Введите текущий пароль или войдите по коду ещё раз.' : 'Неверный текущий пароль.');
+    return attemptLock.run(key, async () => {
+      checkLock(key);
+      const freshOtp = s.authMethod === 'otp' && now() - s.createdAt <= FRESH_OTP_MS;
+      if (!freshOtp) {
+        const current = String(body.currentPassword ?? '');
+        const cred = getCredential(store, role, s.phone);
+        const okCurrent = !!current && (cred ? await verifyCredential(store, role, s.phone, current) : isDemoPhone(s.phone) && !!deps.demoPassword && safeEqual(current, deps.demoPassword));
+        if (!okCurrent) {
+          fail(key);
+          throw new GatewayError('VALIDATION', 400, s.authMethod === 'otp' ? 'Введите текущий пароль или войдите по коду ещё раз.' : 'Неверный текущий пароль.');
+        }
       }
-    }
-    success(key);
-    await setCredential(store, role, s.phone, next, now());
-    sessions.revokeOthers(s.phone, s.sid);
-    return c.json(envelope({ ok: true }, { source: 'local' }));
+      success(key);
+      await setCredential(store, role, s.phone, next, now());
+      sessions.revokeOthers(s.phone, s.sid);
+      return c.json(envelope({ ok: true }, { source: 'local' }));
+    });
   });
 
   r.post('/auth/refresh', async (c) => {

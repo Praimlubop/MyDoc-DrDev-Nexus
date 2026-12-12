@@ -32,7 +32,7 @@ import { MyDocError } from '../mydoc/client.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { hmac, verifyToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
-import { resolveIdentity } from '../core/identity.ts';
+import { resolveIdentity, type PatientRecord } from '../core/identity.ts';
 import { parseIin } from '../core/iin.ts';
 import { sessionOf, unauthenticated, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
@@ -68,6 +68,8 @@ interface RawCreated {
 }
 
 interface IdemRecord { state: 'pending' | 'done'; body?: unknown; at: number }
+/** Результат гостевой записи в журнале идемпотентности: без сессии и пароля. */
+interface StoredGuestResult extends Omit<GuestBookingResponse, 'session' | 'demoPassword'> { patient: PatientRecord }
 
 const ALMATY_OFFSET_MS = 5 * 3600_000;
 const IDEM_TTL_MS = 24 * 3600_000;
@@ -313,7 +315,14 @@ export function bookingRoutes(deps: BookingDeps) {
     return writeLock.run(`guest:${phone}`, async () => {
       // Повтор того же нажатия (тот же ключ) возвращает готовый результат; новая запись по использованному билету — нет.
       const replay = store.get<IdemRecord>('idem', `guest:${phone}:${key}`);
-      if (replay?.state === 'done' && replay.at > now() - IDEM_TTL_MS) return c.json(envelope(replay.body, { source: 'live' }));
+      if (replay?.state === 'done' && replay.at > now() - IDEM_TTL_MS) {
+        // Токены сессии в журнал не пишем: при повторе выдаём новую сессию тому же подтверждённому телефону.
+        const { patient, ...rest } = replay.body as StoredGuestResult;
+        const identity = await resolveIdentity(registry, phone);
+        if (!identity.patients.some((p) => p.tenantId === patient.tenantId && p.patientId === patient.patientId)) identity.patients.push(patient);
+        const session = await sessions.create(identity, ['patient'], 'patient', { authMethod: 'otp', demo: deps.demoMode && deps.demoPhones.has(phone) });
+        return c.json(envelope({ ...rest, session } satisfies GuestBookingResponse, { source: 'live' }));
+      }
       if (store.get('usedTickets', ticketId)) throw unauthenticated('Подтвердите номер телефона ещё раз.');
       const run = idem('guest', phone, key);
 
@@ -407,8 +416,8 @@ export function bookingRoutes(deps: BookingDeps) {
           passwordIssued,
           ...(demoPassword ? { demoPassword } : {}),
         };
-        // Пароль открытым текстом в журнал идемпотентности не кладём: повтор запроса вернёт ответ без него.
-        const { demoPassword: _shown, ...stored } = res;
+        // В журнал идемпотентности не кладём ни пароль, ни токены сессии: повтор получит новую сессию и ответ без пароля.
+        const stored: StoredGuestResult = { appointment: res.appointment, isNewPatient: res.isNewPatient, passwordIssued, patient: { tenantId: tenant.config.id, branchId: card.branch_id, patientId: card.id } };
         run.finish(stored);
         return c.json(envelope(res, { source: 'live', tenantId: tenant.config.id, branchId: slot.branchId }));
       } catch (e) {

@@ -80,6 +80,15 @@ export function assertFinanceAccess(s: SessionRecord): PatientRecord[] {
   return ownPatientRecords(s);
 }
 
+/**
+ * Строки MyDoc одной клиники, принадлежащие карточкам пациента сессии: владелец (`client_id`, `patient_id`)
+ * сверяется с сессией. Фильтр запроса к API одному не доверяем — чужие строки отбрасываются здесь.
+ */
+export function ownRows<T>(s: SessionRecord, tenantId: string, rows: T[], owner: (row: T) => number): T[] {
+  const ids = new Set(ownPatientRecords(s, { tenantId }).map((p) => p.patientId));
+  return rows.filter((r) => ids.has(owner(r)));
+}
+
 /** Платёж принадлежит одной из карточек пациента сессии (`/journalpayments.client_id`). */
 export function assertOwnPayment(s: SessionRecord, tenantId: string, row: { client_id: number }): PatientRecord {
   assertFinanceAccess(s);

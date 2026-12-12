@@ -40,6 +40,13 @@ export async function verifyCredential(store: Store, role: Role, phone: string, 
   return !!c && (await checkPassword(password, c.hash));
 }
 
+let dummy: Promise<string> | undefined;
+/** Тот же расчёт PBKDF2, что при проверке настоящего пароля, — чтобы время ответа не выдавало, есть ли пароль у номера. */
+export async function burnHash(password: string): Promise<void> {
+  dummy ??= hashPassword('timing-equalizer');
+  await checkPassword(password, await dummy);
+}
+
 /** Требования к своему паролю: 8–64 символа, буквы и цифры. Пароль не должен совпадать с номером телефона. */
 export function passwordProblem(password: string, phone: string): string | null {
   if (password.length < 8) return 'Пароль — не меньше 8 символов.';

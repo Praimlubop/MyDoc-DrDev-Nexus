@@ -117,6 +117,7 @@ function fakeFetch(): typeof fetch {
       const row = m ? journal.find((r) => r.id === Number(m[1])) : undefined;
       if (method === 'DELETE' && row) {
         row.rec_status = 0;
+        row.last_update_time = new Date(clock + 5 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
         return ok({ id: row.id, status: 0 });
       }
       if (method === 'PATCH' && row) {
@@ -304,11 +305,17 @@ describe('запись гостя: личность проверяется до 
   });
 
   it('повтор того же нажатия не создаёт вторую запись; билет одноразовый', async () => {
-    const { call } = makeApp();
+    const { call, store } = makeApp();
     const ticket = await ticketByOtp(call, GUEST);
     const a = await call('POST', '/booking/guest', guestBody(ticket));
     const b = await call('POST', '/booking/guest', guestBody(ticket));
     expect(b.json.data.appointment.id).toBe(a.json.data.appointment.id);
+    // В журнале идемпотентности нет ни токенов сессии, ни пароля; повтор получает новую рабочую сессию.
+    const journalText = JSON.stringify(store.values('idem'));
+    for (const secret of [a.json.data.session.accessToken, a.json.data.session.refreshToken, a.json.data.demoPassword]) expect(journalText).not.toContain(secret);
+    expect(b.json.data.session.refreshToken).not.toBe(a.json.data.session.refreshToken);
+    expect(b.json.data.demoPassword).toBeUndefined();
+    expect((await call('GET', '/patient/appointments?scope=upcoming', undefined, b.json.data.session.accessToken)).json.data.map((x: any) => x.id)).toContain(a.json.data.appointment.id);
     expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
     const c = await call('POST', '/booking/guest', guestBody(ticket, { idempotencyKey: 'key-00000002', timeFrom: '14:00' }));
     expect(c.status).toBe(401);
@@ -617,11 +624,61 @@ describe('платежи, документы, бонусы, оплата и ув
     expect(r.status).toBe(200);
     expect(r.json.data).toMatchObject({ status: 'paid', amount: 8000, source: 'mock' });
     expect((await call('POST', '/patient/payments/checkout', { appointmentId: 501 }, token)).json.data.status).toBe('already_paid');
-    // Уже оплачено в клинике.
+    // Уже оплачено в клинике (8000 оплата − 2000 возврат, стоимость в записи не указана).
     expect((await call('POST', '/patient/payments/checkout', { appointmentId: 502 }, token)).json.data.status).toBe('already_paid');
+    // Имитация видна в истории платежей с меткой «Имитация».
+    const hist = (await call('GET', '/patient/payments', undefined, token)).json.data;
+    expect(hist.find((p: any) => p.appointmentId === 501)).toMatchObject({ source: 'mock', amount: 8000, kind: 'income' });
     // Чужая запись — как несуществующая.
     expect((await call('POST', '/patient/payments/checkout', { appointmentId: 900 }, token)).status).toBe(404);
     expect(writes).toEqual([]);
+  });
+
+  it('оплата — частичная оплата в клинике: доплачивается остаток; одновременные нажатия платят один раз', async () => {
+    const pays = REF.journalpayments as any[];
+    pays.push({ id: 805, parent_id: 0, operation_type: 'income', record_id: 501, client_id: 1001, money: '3000.00', status: 1, date: DAY_TS - 86400, branch_id: 2 });
+    try {
+      const { call, token } = await owner();
+      const [a, b] = await Promise.all([1, 2].map(() => call('POST', '/patient/payments/checkout', { appointmentId: 501 }, token)));
+      expect([a.json.data.status, b.json.data.status].sort()).toEqual(['already_paid', 'paid']);
+      expect([a, b].find((x) => x.json.data.status === 'paid')!.json.data.amount).toBe(5000);
+    } finally {
+      pays.pop();
+    }
+  });
+
+  it('бонусы: сумма истории равна балансу, даже если возврат больше начисленного', async () => {
+    const pays = REF.journalpayments as any[];
+    pays.push({ id: 806, parent_id: 0, operation_type: 'refund', record_id: 501, client_id: 1001, money: '20000.00', status: 1, date: DAY_TS - 3600, branch_id: 2 });
+    try {
+      const { call, token } = await owner();
+      const acc = (await call('GET', '/patient/bonuses', undefined, token)).json.data[0];
+      expect(acc.balance).toBe(0);
+      expect(acc.history.reduce((s: number, h: any) => s + h.amount, 0)).toBe(acc.balance);
+    } finally {
+      pays.pop();
+    }
+  });
+
+  it('ссылка на документ не открывается после выхода', async () => {
+    const { call, token, app } = (await owner()) as any;
+    const consent = (await call('GET', '/patient/documents', undefined, token)).json.data.find((d: any) => d.kind === 'consent');
+    const path = new URL(consent.url).pathname + new URL(consent.url).search;
+    expect((await app.request(path)).status).toBe(200);
+    await call('POST', '/auth/logout', undefined, token);
+    expect((await app.request(path)).status).toBe(404);
+  });
+
+  it('отмена не всплывает снова после правки записи', async () => {
+    const { call, token } = await owner();
+    await call('DELETE', '/patient/appointments/501', undefined, token);
+    const first = (await call('GET', '/patient/notifications', undefined, token)).json.data.find((x: any) => x.id === 'cancel:md:501');
+    clock += 3 * 86400_000;
+    // Администратор поправил отменённую запись: время изменения сдвинулось.
+    journal.find((r) => r.id === 501)!.last_update_time = new Date(clock + 5 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+    const again = await call('POST', '/auth/login', { role: 'patient', phone: OWNER, password: 'demo-pass' });
+    const later = (await call('GET', '/patient/notifications', undefined, again.json.data.accessToken)).json.data.find((x: any) => x.id === 'cancel:md:501');
+    expect(later.createdAt).toBe(first.createdAt);
   });
 
   it('уведомления: нейтральный текст без медицинских сведений', async () => {
@@ -632,5 +689,12 @@ describe('платежи, документы, бонусы, оплата и ув
     expect(n).toMatchObject({ kind: 'reminder', title: 'Напоминание о визите' });
     expect(n.body).toBe('Визит 05.01.2030 в 10:00, А.');
     for (const x of r.json.data) expect(`${x.title} ${x.body}`).not.toMatch(/терапевт|Приём терапевта|Врач Тестовый/);
+    // Время уведомления не в будущем: отмена датируется моментом изменения записи, а не днём визита.
+    for (const x of r.json.data) expect(Date.parse(x.createdAt)).toBeLessThanOrEqual(clock + 60_000);
+    // Отмена: уведомление с моментом отмены, напоминание о визите пропадает.
+    expect((await call('DELETE', '/patient/appointments/501', undefined, token)).status).toBe(200);
+    const after = (await call('GET', '/patient/notifications', undefined, token)).json.data;
+    expect(after.find((x: any) => x.id === 'remind:md:501')).toBeUndefined();
+    expect(after.find((x: any) => x.id === 'cancel:md:501')).toMatchObject({ title: 'Запись отменена', createdAt: new Date(clock).toISOString() });
   });
 });

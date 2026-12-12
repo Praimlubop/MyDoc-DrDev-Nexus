@@ -12,12 +12,13 @@
  */
 import { Hono } from 'hono';
 import type { AppNotification, BonusAccount, CheckoutRequest, CheckoutResponse, ISODate, Payment, PatientDocument } from '../../../contracts/api.ts';
-import { assertFinanceAccess } from '../core/access.ts';
+import { assertFinanceAccess, ownRows } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { signToken, verifyToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
 import type { PatientRecord } from '../core/identity.ts';
-import { sessionOf, type AuthVars, type Sessions } from '../core/session.ts';
+import { KeyedLock } from '../core/lock.ts';
+import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
 import { ALMATY_OFFSET_SEC, type RawJournal } from '../mydoc/mappers.ts';
@@ -43,14 +44,24 @@ interface RawPatient { id: number; fio?: string; branch_id: number }
 export const BONUS_RATE = 0.03;
 const DOC_LINK_TTL_MS = 15 * 60_000;
 const MOCK_PAYMENTS = 'mock_payments';
+interface MockPayment extends CheckoutResponse { tenantId: string; patientId: number; branchId: number }
+const publicCheckout = ({ tenantId: _t, patientId: _p, branchId: _b, ...rest }: MockPayment): CheckoutResponse => rest;
+/** Первое появление отмены в уведомлениях: правка записи после отмены не поднимает её снова. */
+const CANCEL_SEEN = 'notice_cancel_seen';
 
 const isoDay = (unixSec: number): ISODate => new Date((unixSec + ALMATY_OFFSET_SEC) * 1000).toISOString().slice(0, 10) as ISODate;
+/** "YYYY-MM-DD HH:MM:SS" по Алматы → unix-секунды. */
+const almatyToUnix = (s: string | null | undefined): number | null => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(s ?? '');
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000 - ALMATY_OFFSET_SEC : null;
+};
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
 export function financeRoutes(deps: FinanceDeps) {
   const { registry, sessions, store, secret } = deps;
   const now = deps.now ?? Date.now;
   const r = new Hono<AuthVars>();
+  const checkoutLock = new KeyedLock();
 
   const parseBranch = (q: string | undefined) => {
     if (q === undefined || q === '') return undefined;
@@ -69,16 +80,17 @@ export function financeRoutes(deps: FinanceDeps) {
     return out;
   };
 
-  const paymentsOf = async (tenant: Tenant, patientId: number): Promise<RawPayment[]> => {
+  // Владельца строки сверяет access.ts; здесь — только запрос к нужной карточке и статус строки.
+  const paymentsOf = async (s: SessionRecord, tenant: Tenant, patientId: number): Promise<RawPayment[]> => {
     const rows = await tenant.client.getAllCursor<RawPayment>('journalpayments', { client_id: patientId, status: 1, limit: 100 }, 3, TTL.booking);
-    return rows.filter((p) => p.client_id === patientId && p.status === 1 && !p.is_product);
+    return ownRows(s, tenant.config.id, rows, (p) => p.client_id).filter((p) => p.client_id === patientId && p.status === 1 && !p.is_product);
   };
-  const checksOf = async (tenant: Tenant, patientId: number): Promise<RawCheck[]> => {
+  const checksOf = async (s: SessionRecord, tenant: Tenant, patientId: number): Promise<RawCheck[]> => {
     const rows = (await tenant.client.get<RawCheck[]>('paymentchecks', { patient_id: patientId, status: 1, limit: 100 }, TTL.booking)).Data ?? [];
-    return rows.filter((c) => c.patient_id === patientId && c.status === 1);
+    return ownRows(s, tenant.config.id, rows, (c) => c.patient_id).filter((c) => c.patient_id === patientId && c.status === 1);
   };
-  const journalOf = async (tenant: Tenant, patientId: number): Promise<RawJournal[]> =>
-    (await tenant.client.getAllCursor<RawJournal>('journal', { patient_id: patientId, limit: 100 }, 5, TTL.booking)).filter((x) => x.patient_id === patientId);
+  const journalOf = async (s: SessionRecord, tenant: Tenant, patientId: number): Promise<RawJournal[]> =>
+    ownRows(s, tenant.config.id, await tenant.client.getAllCursor<RawJournal>('journal', { patient_id: patientId, limit: 100 }, 5, TTL.booking), (x) => x.patient_id).filter((x) => x.patient_id === patientId);
 
   /* ── Платежи (live) ── */
 
@@ -87,7 +99,7 @@ export function financeRoutes(deps: FinanceDeps) {
     const branchId = parseBranch(c.req.query('branchId'));
     const out: Payment[] = [];
     for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
-      const [payments, checks] = await Promise.all([paymentsOf(tenant, rec.patientId), checksOf(tenant, rec.patientId)]);
+      const [payments, checks] = await Promise.all([paymentsOf(s, tenant, rec.patientId), checksOf(s, tenant, rec.patientId)]);
       const checkById = new Map(checks.map((x) => [x.id, x]));
       for (const p of payments) {
         if (branchId !== undefined && p.branch_id !== branchId) continue;
@@ -106,6 +118,11 @@ export function financeRoutes(deps: FinanceDeps) {
           source: 'live',
         });
       }
+      // Оплаты-имитации из приложения тоже видны в истории — с меткой «Имитация».
+      for (const m of store.values<MockPayment>(MOCK_PAYMENTS)) {
+        if (m.tenantId !== tenant.config.id || m.patientId !== rec.patientId || (branchId !== undefined && m.branchId !== branchId)) continue;
+        out.push({ id: -m.appointmentId, tenantId: m.tenantId, branchId: m.branchId, appointmentId: m.appointmentId, amount: m.amount, date: isoDay(Math.floor(Date.parse(m.paidAt!) / 1000)), kind: 'income', hasReceipt: false, receiptUrl: null, source: 'mock' });
+      }
     }
     out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
     return c.json(envelope(out, { source: 'live' }));
@@ -117,15 +134,18 @@ export function financeRoutes(deps: FinanceDeps) {
     const s = sessionOf(c);
     const out: BonusAccount[] = [];
     for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
-      const payments = await paymentsOf(tenant, rec.patientId);
+      const payments = await paymentsOf(s, tenant, rec.patientId);
       const byBranch = new Map<number, BonusAccount>();
       for (const p of [...payments].sort((a, b) => a.date - b.date)) {
         const money = Math.abs(Number(p.money) || 0);
         const amount = Math.round(money * BONUS_RATE) * (p.operation_type === 'refund' ? -1 : p.operation_type === 'income' ? 1 : 0);
         if (!amount) continue;
         const acc = byBranch.get(p.branch_id) ?? { tenantId: tenant.config.id, branchId: p.branch_id, balance: 0, expiresAt: null, history: [], source: 'mock' as const };
-        acc.balance = Math.max(0, acc.balance + amount);
-        acc.history.push({ date: isoDay(p.date), amount, reason: amount > 0 ? 'Начисление за оплаченный визит (имитация)' : 'Списание при возврате (имитация)' });
+        // Баланс не уходит ниже нуля, и в истории — ровно то, что списано: сумма истории равна балансу.
+        const applied = Math.max(-acc.balance, amount);
+        if (!applied) continue;
+        acc.balance += applied;
+        acc.history.push({ date: isoDay(p.date), amount: applied, reason: amount > 0 ? 'Начисление за оплаченный визит (имитация)' : 'Списание при возврате (имитация)' });
         byBranch.set(p.branch_id, acc);
       }
       // Филиал карточки показываем всегда: пустой счёт — тоже ответ.
@@ -144,26 +164,33 @@ export function financeRoutes(deps: FinanceDeps) {
     const appointmentId = Number(b.appointmentId);
     if (!Number.isInteger(appointmentId) || appointmentId <= 0) throw badRequest('Неверный номер записи.');
     for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
-      const row = (await journalOf(tenant, rec.patientId)).find((x) => x.id === appointmentId);
+      const row = (await journalOf(s, tenant, rec.patientId)).find((x) => x.id === appointmentId);
       if (!row) continue;
       if (row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись отменена — оплачивать нечего.');
       const key = `${tenant.config.id}:${appointmentId}`;
-      const done = store.get<CheckoutResponse>(MOCK_PAYMENTS, key);
-      if (done) return c.json(envelope({ ...done, status: 'already_paid' } satisfies CheckoutResponse, { source: 'mock' }));
-      const amount = (row.details ?? []).filter((d) => d.detail_status !== 0).reduce((sum, d) => sum + (Number(d.cost) || 0), 0);
-      const paidInClinic = (await paymentsOf(tenant, rec.patientId)).some((p) => p.record_id === appointmentId && p.operation_type === 'income');
-      if (paidInClinic) return c.json(envelope({ appointmentId, status: 'already_paid', amount, provider: 'kaspi', paidAt: null, source: 'mock', note: 'По данным клиники визит уже оплачен.' } satisfies CheckoutResponse, { source: 'mock' }));
-      const res: CheckoutResponse = {
-        appointmentId,
-        status: 'paid',
-        amount,
-        provider: 'kaspi',
-        paidAt: new Date(now()).toISOString(),
-        source: 'mock',
-        note: 'Имитация оплаты: деньги не списываются, в кассу клиники платёж не передаётся.',
-      };
-      store.set(MOCK_PAYMENTS, key, res);
-      return c.json(envelope(res, { source: 'mock' }));
+      return checkoutLock.run(key, async () => {
+        const done = store.get<MockPayment>(MOCK_PAYMENTS, key);
+        if (done) return c.json(envelope({ ...publicCheckout(done), status: 'already_paid' } satisfies CheckoutResponse, { source: 'mock' }));
+        const total = (row.details ?? []).filter((d) => d.detail_status !== 0).reduce((sum, d) => sum + (Number(d.cost) || 0), 0);
+        // Сколько уже оплачено в клинике по этой записи: оплаты минус возвраты (частичная оплата — доплата остатка).
+        const paid = (await paymentsOf(s, tenant, rec.patientId))
+          .filter((p) => p.record_id === appointmentId)
+          .reduce((sum, p) => sum + (p.operation_type === 'income' ? 1 : p.operation_type === 'refund' ? -1 : 0) * Math.abs(Number(p.money) || 0), 0);
+        const due = Math.max(0, total - Math.max(0, paid));
+        if (total === 0 && paid <= 0) throw new GatewayError('CONFLICT', 409, 'Стоимость визита не указана. Оплатите в клинике.');
+        if (due === 0) return c.json(envelope({ appointmentId, status: 'already_paid', amount: total, provider: 'kaspi', paidAt: null, source: 'mock', note: 'По данным клиники визит уже оплачен.' } satisfies CheckoutResponse, { source: 'mock' }));
+        const res: CheckoutResponse = {
+          appointmentId,
+          status: 'paid',
+          amount: due,
+          provider: 'kaspi',
+          paidAt: new Date(now()).toISOString(),
+          source: 'mock',
+          note: 'Имитация оплаты: деньги не списываются, в кассу клиники платёж не передаётся.',
+        };
+        store.set<MockPayment>(MOCK_PAYMENTS, key, { ...res, tenantId: tenant.config.id, patientId: rec.patientId, branchId: row.branch_id });
+        return c.json(envelope(res, { source: 'mock' }));
+      });
     }
     throw notFound('Запись не найдена.');
   });
@@ -178,7 +205,7 @@ export function financeRoutes(deps: FinanceDeps) {
     const origin = new URL(c.req.url).origin;
     const out: PatientDocument[] = [];
     for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
-      for (const ch of await checksOf(tenant, rec.patientId)) {
+      for (const ch of await checksOf(s, tenant, rec.patientId)) {
         if (branchId !== undefined && ch.branch_id !== branchId) continue;
         out.push({
           id: `receipt:${tenant.config.id}:${ch.id}`,
@@ -195,7 +222,7 @@ export function financeRoutes(deps: FinanceDeps) {
       const docBranch = branchId ?? rec.branchId;
       if (branchId !== undefined && !(await new Catalog(tenant).branches()).some((x) => x.id === branchId)) continue;
       for (const kind of ['consent', 'offer'] as const) {
-        const t = await signToken(secret, { t: 'doc', kind, tenantId: tenant.config.id, patientId: rec.patientId, branchId: docBranch, exp: now() + DOC_LINK_TTL_MS });
+        const t = await signToken(secret, { t: 'doc', kind, tenantId: tenant.config.id, patientId: rec.patientId, branchId: docBranch, sid: s.sid, exp: now() + DOC_LINK_TTL_MS });
         out.push({
           id: `${kind}:${tenant.config.id}:${docBranch}`,
           branchId: docBranch,
@@ -213,8 +240,9 @@ export function financeRoutes(deps: FinanceDeps) {
 
   /** Образец документа по подписанной ссылке (открывается в браузере телефона, без заголовка авторизации). */
   r.get('/files/document', async (c) => {
-    const p = await verifyToken<{ t: string; kind: 'consent' | 'offer'; tenantId: string; patientId: number; branchId: number; exp: number }>(secret, c.req.query('t') ?? '');
-    if (!p || p.t !== 'doc' || p.exp < now() || !(p.kind in docTitle)) throw notFound('Ссылка устарела. Откройте документ в приложении ещё раз.');
+    const p = await verifyToken<{ t: string; kind: 'consent' | 'offer'; tenantId: string; patientId: number; branchId: number; sid: string; exp: number }>(secret, c.req.query('t') ?? '');
+    // Ссылка живёт не дольше сессии, в которой выдана: после выхода или смены пароля она не открывается.
+    if (!p || p.t !== 'doc' || p.exp < now() || !Object.hasOwn(docTitle, p.kind) || !sessions.isAlive(p.sid)) throw notFound('Ссылка устарела. Откройте документ в приложении ещё раз.');
     const tenant = registry.get(p.tenantId);
     if (!tenant) throw notFound('Документ не найден.');
     const [branches, patient] = await Promise.all([
@@ -247,13 +275,20 @@ export function financeRoutes(deps: FinanceDeps) {
     const nowSec = Math.floor(now() / 1000);
     for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
       const branches = new Map((await new Catalog(tenant).branches()).map((b) => [b.id, (b.short_name || b.name).trim()]));
-      for (const row of await journalOf(tenant, rec.patientId)) {
+      for (const row of await journalOf(s, tenant, rec.patientId)) {
         const start = row.day + row.timefrom;
         const hhmm = `${String(Math.floor(row.timefrom / 3600)).padStart(2, '0')}:${String(Math.floor((row.timefrom % 3600) / 60)).padStart(2, '0')}`;
         const when = `${isoDay(row.day).split('-').reverse().join('.')} в ${hhmm}`;
         const where = branches.get(row.branch_id) ?? 'клиника';
         if (row.rec_status === 0) {
-          if (start > nowSec - 30 * 86400) out.push({ id: `cancel:${tenant.config.id}:${row.id}`, kind: 'appointment', title: 'Запись отменена', body: `Визит ${when}, ${where}.`, createdAt: new Date(start * 1000).toISOString(), read: false, link: `mydoc://appointment/${row.id}` });
+          // Момент отмены — время последнего изменения записи (по Алматы); показываем отмены за 14 дней.
+          const seenKey = `${tenant.config.id}:${row.id}`;
+          let changed = store.get<number>(CANCEL_SEEN, seenKey);
+          if (changed === undefined) {
+            changed = almatyToUnix(row.last_update_time) ?? row.dateadd;
+            store.set(CANCEL_SEEN, seenKey, changed);
+          }
+          if (changed > nowSec - 14 * 86400 && changed <= nowSec + 60) out.push({ id: `cancel:${tenant.config.id}:${row.id}`, kind: 'appointment', title: 'Запись отменена', body: `Визит ${when}, ${where}.`, createdAt: new Date(changed * 1000).toISOString(), read: false, link: `mydoc://appointment/${row.id}` });
           continue;
         }
         if (start > nowSec && start - nowSec <= 7 * 86400) {

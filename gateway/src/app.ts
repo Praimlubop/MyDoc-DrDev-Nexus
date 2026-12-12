@@ -19,6 +19,7 @@ import { careRoutes } from './routes/care.ts';
 import { publicRoutes } from './routes/public.ts';
 import { ENGINE_VERSION } from './care/engine.ts';
 import { financeRoutes } from './routes/finance.ts';
+import { pruner } from './core/retention.ts';
 
 export interface AppDeps {
   registry?: TenantRegistry;
@@ -51,7 +52,12 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
 
+  const prune = pruner(store, deps.now ?? Date.now);
   app.use('*', secureHeaders());
+  app.use('/v1/*', async (_c, next) => {
+    prune();
+    await next();
+  });
   app.use('*', async (c, next) => {
     c.header('X-Contract-Version', String(CONTRACT_VERSION));
     c.header('Cache-Control', 'no-store');

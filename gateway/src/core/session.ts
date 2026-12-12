@@ -117,6 +117,12 @@ export class Sessions {
     this.deps.store.delete(COL, sid);
   }
 
+  /** Сессия ещё действует (не закрыта выходом, сменой пароля или сроком). */
+  isAlive(sid: unknown): boolean {
+    const r = typeof sid === 'string' ? this.deps.store.get<SessionRecord>(COL, sid) : undefined;
+    return !!r && r.refreshExpiresAt > this.now();
+  }
+
   /** Закрыть остальные сессии номера (после смены пароля). */
   revokeOthers(phone: string, keepSid: string) {
     for (const r of this.deps.store.values<SessionRecord>(COL)) if (r.phone === phone && r.sid !== keepSid) this.deps.store.delete(COL, r.sid);
