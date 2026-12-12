@@ -1,6 +1,8 @@
+import { Calendar } from './Calendar';
+import { Icon } from '../../ui/Identity';
 import { Confirm } from './Confirm';
 import { useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CareStep, DataSource, Doctor, Service } from '../../../../contracts/api';
 import { useDoctors, useSlots } from '../../api/public';
 import { Empty, ErrorState, Loading } from '../../ui/States';
@@ -50,6 +52,7 @@ export function Doctors({ service, choose, sources }: { sources: DataSource[]; s
             )}
             <Text style={styles.accent}>{priceLabel(service, doctor)} · {doctor.durationMin ?? service.durationMin} мин</Text>
           </View>
+          <Icon name="Далее" />
         </Pressable>
       ))}
     </>
@@ -72,28 +75,8 @@ export function Schedule({ service, doctor, sources, step }: { step?: CareStep; 
   return (
     <>
       {!sources.includes(query.data.meta.source) && <SourceBadge source={query.data.meta.source} />}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
-        {dates.map(day => (
-          <Pressable key={day} accessibilityRole="button" accessibilityState={{ selected: day === current }}
-            onPress={() => { setDate(day); setTime(undefined); }}
-            style={[styles.chip, day === current && styles.chosen]}>
-            <Text style={day === current ? styles.light : font.body}>{dayLabel(day)}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-      {starts.length ? (
-        <>
-          <Text style={font.small}>Время клиники · Алматы (UTC+5)</Text>
-          <View style={styles.times}>
-            {starts.map(start => (
-              <Pressable key={start} accessibilityRole="button" accessibilityState={{ selected: time === start }}
-                onPress={() => setTime(start)} style={[styles.chip, time === start && styles.chosen]}>
-                <Text style={time === start ? styles.light : font.body}>{start}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </>
-      ) : <Empty text={dates.length > 1 ? 'На этот день нет мест. Выберите другую дату.' : 'Нет свободного времени. Выберите другого врача.'} />}
+      <Calendar current={current} dates={dates} times={starts} time={time}
+        pickDay={day => { setDate(day); setTime(undefined); }} pickTime={setTime} />
       {selection && (
         <Confirm demo={query.data.meta.source !== 'live'} slot={{ carePlanStepId: step?.id, branchId: service.branchId, doctorId: doctor.id, serviceIds: [service.id], day: current, timeFrom: time }} close={() => setTime(undefined)} summary={[service.name, doctor.fullName, dayLabel(current) + ', ' + time + ' · ' + priceLabel(service, doctor)].join('\n')} />
       )}
@@ -104,18 +87,10 @@ export function Schedule({ service, doctor, sources, step }: { step?: CareStep; 
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface,
-    padding: space.lg, gap: space.md, borderRadius: radius.lg,
+    padding: space.lg, gap: space.md, borderRadius: radius.lg, borderColor: colors.border, borderWidth: 1,
   },
   pressed: { opacity: 0.75 },
-  photo: { width: 58, height: 58, backgroundColor: colors.bg, borderRadius: 29, justifyContent: 'center', alignItems: 'center' },
+  photo: { width: 58, height: 58, backgroundColor: colors.tint, borderRadius: 29, justifyContent: 'center', alignItems: 'center' },
   details: { flex: 1, gap: space.xs },
   accent: { ...font.body, fontWeight: '600', color: colors.primary },
-  strip: { gap: space.sm },
-  times: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  chip: {
-    minHeight: 48, minWidth: 72, justifyContent: 'center', alignItems: 'center',
-    padding: space.md, backgroundColor: colors.surface, borderRadius: radius.md,
-  },
-  chosen: { backgroundColor: colors.primary },
-  light: { ...font.body, color: colors.primaryText, fontWeight: '600' },
 });

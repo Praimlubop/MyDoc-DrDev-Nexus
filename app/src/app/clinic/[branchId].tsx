@@ -1,3 +1,4 @@
+import { Icon } from '../../ui/Identity';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -40,9 +41,13 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
   const sources = [clinicSource, query.data.meta.source];
   const available = query.data.data.services.filter(item => item.online && item.branchId === branchId);
   const results = available.filter(item => item.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const step = doctor ? 3 : service ? 2 : 1;
   return (
     <ScrollView key={doctor ? 'times' : service ? 'doctors' : 'services'}
-      keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+      automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.list}>
+      <View accessible accessibilityLabel={'Шаг ' + step + ' из 3'} style={{ flexDirection:'row', gap: space.xs }}>
+        {[1,2,3].map(n => <View key={n} style={{ flex: 1, height: 4, borderRadius: 4, backgroundColor: n <= step ? colors.primary : colors.border }} />)}
+      </View>
       {query.data.meta.source !== clinicSource && <SourceBadge source={query.data.meta.source} />}
       {service && (
         <Pressable accessibilityRole="button" onPress={() => { setDoctor(undefined); setService(undefined); }} style={styles.change}>
@@ -63,16 +68,22 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
         <>
           {!!available.length && (
             <TextInput value={search} onChangeText={setSearch} accessibilityLabel="Поиск услуги"
-              placeholder="Название услуги" placeholderTextColor={colors.textMuted} style={styles.input}
+              placeholder="Поиск по названию" placeholderTextColor={colors.textMuted} style={styles.input}
               clearButtonMode="while-editing" returnKeyType="search" />
           )}
+          {!!search && <Pressable accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={() => setSearch('')}>
+            <Text style={styles.action}>Очистить поиск</Text>
+          </Pressable>}
           {!results.length && <Empty text={available.length ? 'Попробуйте другое название.' : 'В этом филиале пока нет онлайн-записи.'} />}
           {results.map(item => (
             <Pressable key={item.id} accessibilityRole="button" onPress={() => setService(item)}
               style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
-              <Text style={font.h2}>{item.name}</Text>
+              <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center' }}>
+                <Text style={{ ...font.h2, flex: 1 }}>{item.name}</Text>
+                <Icon name="Далее" />
+              </View>
               <Text style={font.body}>{priceLabel(item)} · {item.durationMin} мин</Text>
-              {!!item.firstDate && <Text style={styles.action}>Ближайшая запись · {dayLabel(item.firstDate)}</Text>}
+              {!!item.firstDate && <View style={styles.next}><Text style={styles.action}>Ближайшая запись · {dayLabel(item.firstDate)}</Text></View>}
             </Pressable>
           ))}
         </>
@@ -88,6 +99,7 @@ const styles = StyleSheet.create({
   change: { minHeight: 48, gap: space.xs, justifyContent: 'center' },
   action: { ...font.small, fontWeight: '600', color: colors.primary },
   input: { ...font.body, minHeight: 50, backgroundColor: colors.surface, borderRadius: radius.md, padding: space.md },
-  card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.sm },
+  next: { backgroundColor: colors.tint, padding: space.sm, borderRadius: radius.md, alignSelf: 'flex-start' },
+  card: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.sm },
   pressed: { opacity: 0.75 },
 });

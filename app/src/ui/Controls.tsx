@@ -6,11 +6,12 @@ import { colors, font, radius, space } from './theme';
 type Action = {
   label: string;
   onPress: () => void;
+  destructive?: boolean;
   disabled?: boolean;
   busy?: boolean;
 };
 
-export function Button({ label, onPress, disabled, busy }: Action) {
+export function Button({ label, onPress, disabled, busy, destructive }: Action) {
   const blocked = !!(disabled || busy);
   return (
     <Pressable
@@ -19,7 +20,7 @@ export function Button({ label, onPress, disabled, busy }: Action) {
       accessibilityState={{ disabled: blocked, busy }}
       disabled={blocked}
       onPress={onPress}
-      style={({ pressed }) => [styles.button, blocked && styles.blocked, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.button, destructive && { backgroundColor: colors.danger }, blocked && styles.blocked, pressed && styles.pressed]}
     >
       {busy && <ActivityIndicator color={colors.primaryText} />}
       <Text style={styles.buttonText}>{label}</Text>
@@ -63,7 +64,7 @@ export function ChoiceChip({ label, selected, onPress }: Pick<Action, 'label' | 
 
 export function BottomBar({ children }: { children: ReactNode }) {
   const { bottom } = useSafeAreaInsets();
-  return <View style={[styles.bar, { paddingBottom: Math.max(bottom, space.lg) }]}>{children}</View>;
+  return <View style={[styles.bar, { paddingBottom: Math.max(bottom, space.sm) }]}>{children}</View>;
 }
 
 const styles = StyleSheet.create({
@@ -75,7 +76,7 @@ const styles = StyleSheet.create({
   buttonText: { ...font.body, color: colors.primaryText, fontWeight: '600', flexShrink: 1, textAlign: 'center' },
   blocked: { backgroundColor: colors.textMuted },
   pressed: { opacity: 0.76 },
-  card: { backgroundColor: colors.surface, padding: space.lg, gap: space.sm, borderRadius: radius.lg },
+  card: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, padding: space.lg, gap: space.sm, borderRadius: radius.lg },
   field: { gap: space.sm },
   input: {
     ...font.body, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.textMuted,
@@ -84,12 +85,12 @@ const styles = StyleSheet.create({
   invalid: { borderColor: colors.danger },
   error: { ...font.small, color: colors.danger },
   chip: {
-    backgroundColor: colors.surface, paddingHorizontal: space.lg, paddingVertical: space.sm,
+    backgroundColor: colors.surface, paddingHorizontal: space.md, borderColor: colors.border, borderWidth: 1, paddingVertical: space.sm,
     minHeight: 46, minWidth: 46, borderRadius: radius.md, justifyContent: 'center', alignItems: 'center',
   },
-  selected: { backgroundColor: colors.primary },
+  selected: { backgroundColor: colors.primary, borderColor: colors.primary },
   bar: {
-    padding: space.lg, gap: space.md, backgroundColor: colors.surface,
+    padding: space.sm, gap: space.md, backgroundColor: colors.surface,
     borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
   },
 });

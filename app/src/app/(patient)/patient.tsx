@@ -1,5 +1,6 @@
+import { Hero, Icon, TabBar } from '../../ui/Identity';
 import { Plan } from '../../features/care/Plan';
-import { Records } from '../../features/patient/Records';
+import { Records, type Section } from '../../features/patient/Records';
 import { Redirect, router, Stack, useIsFocused, useLocalSearchParams } from 'expo-router';
 
 import { useState } from 'react';
@@ -12,13 +13,14 @@ import { BottomBar, Button, ChoiceChip } from '../../ui/Controls';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { colors, font, space } from '../../ui/theme';
 
-const tabs = ['Главная', 'Записи', 'Медкарта', 'Профиль'] as const;
 export default function Patient() {
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
   const focused = useIsFocused();
   const { branchId } = useLocalSearchParams<{ branchId?: string }>();
   const [tab, setTab] = useState<string>(branchId ? 'Записи' : 'Главная');
+  const [section, setSection] = useState<Section | 'plan'>('protocols');
+  const [protocol, setProtocol] = useState<string>();
   const [selected, setSelected] = useState('');
   const me = useMe();
   const clinics = useClinics();
@@ -33,25 +35,32 @@ export default function Patient() {
   if (!owner) return <Empty text="Нет привязанных карточек. Выберите филиал на главном экране." />;
   const name = (r: typeof owner) => clinics.data?.data.find(c => c.tenantId === r.tenantId && c.branchId === r.branchId)?.name ?? 'Филиал ' + r.branchId;
   const clinic = clinics.data?.data.find(c => c.tenantId === owner.tenantId && c.branchId === owner.branchId);
+  const book = () => router.push({ pathname: '/clinic/[branchId]', params: { branchId: owner.branchId } });
   return <View style={{ flex: 1 }}>
     <Stack.Screen options={{ title: tab }} />
     <ScrollView key={tab + key(owner)} contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
       {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-          {records.map(r => <ChoiceChip key={key(r)} label={name(r)} selected={r === owner} onPress={() => setSelected(key(r))} />)}
+          {records.map(r => <ChoiceChip key={key(r)} label={name(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />)}
         </ScrollView>}
       {focused && <>
+        {tab === 'Главная' && <Hero>
+          <Text style={{ ...font.title, color: colors.surface }}>Новый приём</Text>
+          <Pressable accessibilityRole="button" onPress={book} style={({ pressed }) => ({
+            backgroundColor: colors.mint, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+            minHeight: 52, padding: space.md, gap: space.sm, borderRadius: 14, opacity: pressed ? 0.75 : 1,
+          })}>
+            <Icon name="Записи" color={colors.ink} />
+            <Text style={{ ...font.body, flexShrink: 1, fontWeight: '700' }}>Выбрать врача и время</Text>
+          </Pressable>
+        </Hero>}
         {tab !== 'Медкарта' && <Visits owner={owner} home={tab === 'Главная'} />}
-        {tab === 'Медкарта' && <Records owner={owner} />}
-        {tab === 'Главная' && <Plan owner={owner} />}
-        <Button label="Записаться на приём" onPress={() => router.push({ pathname: '/clinic/[branchId]', params: { branchId: owner.branchId } })} />
+        {tab === 'Медкарта' && <Records active={section} select={setSection} owner={owner} protocol={protocol} clear={() => setProtocol(undefined)} />}
+        {tab === 'Главная' && <Plan owner={owner} openProtocol={id => { setProtocol(id); setSection('protocols'); setTab('Медкарта'); }} />}
+        {tab === 'Записи' && <Button label="Записаться на приём" onPress={book} />}
       </>}
     </ScrollView>
-    <BottomBar><View style={{ flexDirection: 'row' }}>{tabs.map(t => <Pressable key={t} accessibilityRole="tab" accessibilityState={{ selected: t === tab }}
-      style={{ flex: 1, minHeight: 48, justifyContent: 'center', alignItems: 'center' }}
-      onPress={() => t === 'Профиль' ? router.push('/profile') : setTab(t)}>
-      <Text style={{ ...font.small, fontWeight: '600', color: tab === t ? colors.primary : colors.textMuted }}>{t}</Text>
-    </Pressable>)}</View></BottomBar>
+    <BottomBar><TabBar active={tab} select={t => { setProtocol(undefined); if (t === 'Профиль') router.push('/profile'); else setTab(t); }} /></BottomBar>
   </View>;
 }

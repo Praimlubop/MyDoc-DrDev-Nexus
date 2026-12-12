@@ -1,3 +1,4 @@
+import { useReducedMotion } from '../../ui/Identity';
 import { findExisting, sameSlot, waitForResponse } from './recovery';
 import { uuid } from 'expo';
 import { router } from 'expo-router';
@@ -17,6 +18,7 @@ import { colors, font, space } from '../../ui/theme';
 type Props = { slot: Omit<CreateAppointmentRequest, 'idempotencyKey'>; summary: string; close: () => void; demo: boolean };
 
 export function Confirm({ slot, summary, close, demo }: Props) {
+  const reduced = useReducedMotion();
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
   const health = useHealth();
@@ -120,7 +122,7 @@ export function Confirm({ slot, summary, close, demo }: Props) {
     router.replace({ pathname: '/patient', params: { branchId: slot.branchId } });
   };
   const back = () => { if (!lock.current) { if (result) done(); else { close(); if (taken) void cache.invalidateQueries({ queryKey: ['slots', slot.branchId] }); } } };
-  return <Modal visible animationType="fade" onRequestClose={back}>
+  return <Modal visible animationType={reduced ? 'none' : 'fade'} onRequestClose={back}>
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
         <Text style={font.title}>{found ? 'Запись найдена' : result ? 'Запись создана' : 'Подтверждение записи'}</Text>
