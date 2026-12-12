@@ -6,8 +6,12 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { GatewayError } from './http.ts';
 
-/** IP клиента. Заголовки прокси учитываются только при TRUST_PROXY=1, иначе их можно подделать. */
-export function clientIp(c: Context, trustProxy: boolean): string {
+/**
+ * IP клиента. Заголовки прокси учитываются только при TRUST_PROXY, иначе их можно подделать.
+ * TRUST_PROXY=cloudflare — только CF-Connecting-IP: его ставит Cloudflare, а X-Forwarded-For клиент может прислать сам.
+ */
+export function clientIp(c: Context, trustProxy: TrustProxy): string {
+  if (trustProxy === 'cloudflare') return c.req.header('cf-connecting-ip') ?? 'unknown';
   if (trustProxy) {
     const xff = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
     const real = xff || c.req.header('cf-connecting-ip') || c.req.header('x-real-ip');
@@ -17,11 +21,13 @@ export function clientIp(c: Context, trustProxy: boolean): string {
   return env?.incoming?.socket?.remoteAddress ?? 'local';
 }
 
+export type TrustProxy = boolean | 'cloudflare';
+
 export interface RateLimitOptions {
   name: string;
   max: number;
   windowMs: number;
-  trustProxy: boolean;
+  trustProxy: TrustProxy;
   now?: () => number;
 }
 

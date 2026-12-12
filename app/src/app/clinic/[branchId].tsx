@@ -1,17 +1,22 @@
+import { ChoiceChip } from '../../ui/Controls';
+import { useHealth } from '../../api/auth';
 import { Icon } from '../../ui/Identity';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { DataSource, Doctor, Service } from '../../../../contracts/api';
 import { useClinics, useServices } from '../../api/public';
 import { dayLabel, Doctors, priceLabel, Schedule } from '../../features/booking/Schedule';
-import { SourceBadge } from '../../ui/SourceBadge';
+import { DemoBadge, SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { colors, font, radius, space } from '../../ui/theme';
+import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 
 export default function ClinicServicesScreen() {
+  const { font } = useTheme();
+  const styles = useStyles();
   const { branchId } = useLocalSearchParams<{ branchId: string }>();
+  const health = useHealth();
   const clinics = useClinics();
   if (clinics.isPending) return <Loading />;
   if (clinics.isError) return <ErrorState error={clinics.error} onRetry={() => clinics.refetch()} />;
@@ -24,7 +29,11 @@ export default function ClinicServicesScreen() {
       <View style={[styles.branch, { borderLeftColor: clinic.accentColor }]}>
         <Text style={font.small}>{clinic.tenantName}</Text>
         <Text style={font.h2}>{clinic.name}</Text>
-        <SourceBadge source={clinics.data.meta.source} />
+        <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
+          {health.data?.data.demoMode ? <DemoBadge /> : <SourceBadge source={clinics.data.meta.source} />}
+          {clinics.data.data.length > 1 && <Pressable accessibilityRole="button" onPress={() => router.push('/')}
+            style={{minHeight:44,justifyContent:'center'}}><Text style={styles.action}>Сменить филиал</Text></Pressable>}
+        </View>
       </View>
       <Booking clinicSource={clinics.data.meta.source} key={branchId} branchId={clinic.branchId} />
     </SafeAreaView>
@@ -32,7 +41,10 @@ export default function ClinicServicesScreen() {
 }
 
 function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: DataSource }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const query = useServices(branchId);
+  const [category,setCategory] = useState<number>();
   const [search, setSearch] = useState('');
   const [service, setService] = useState<Service>();
   const [doctor, setDoctor] = useState<Doctor>();
@@ -40,7 +52,8 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   const sources = [clinicSource, query.data.meta.source];
   const available = query.data.data.services.filter(item => item.online && item.branchId === branchId);
-  const results = available.filter(item => item.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const categories = query.data.data.categories.filter(c => c.branchId === branchId && available.some(s => s.categoryId === c.id));
+  const results = available.filter(item => (category == null || item.categoryId === category) && item.name.toLowerCase().includes(search.trim().toLowerCase()));
   const step = doctor ? 3 : service ? 2 : 1;
   return (
     <ScrollView key={doctor ? 'times' : service ? 'doctors' : 'services'}
@@ -55,9 +68,10 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
           <Text style={styles.action}>Изменить услугу</Text>
         </Pressable>
       )}
-      {doctor && (
+      {doctor && service && (
         <Pressable accessibilityRole="button" onPress={() => setDoctor(undefined)} style={styles.change}>
           <Text style={font.body}>{doctor.fullName}</Text>
+          <Text style={font.small}>{priceLabel(service,doctor)} · {doctor.durationMin ?? service.durationMin} мин</Text>
           <Text style={styles.action}>Изменить врача</Text>
         </Pressable>
       )}
@@ -71,6 +85,10 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
               placeholder="Поиск по названию" placeholderTextColor={colors.textMuted} style={styles.input}
               clearButtonMode="while-editing" returnKeyType="search" />
           )}
+          {categories.length > 1 && <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{gap:space.sm}}>
+            <ChoiceChip label="Все" selected={category == null} onPress={() => setCategory(undefined)} />
+            {categories.map(c => <ChoiceChip key={c.id} label={c.name} selected={category === c.id} onPress={() => setCategory(c.id)} />)}
+          </ScrollView>}
           {!!search && <Pressable accessibilityRole="button" style={{ minHeight: 44, justifyContent: 'center' }} onPress={() => setSearch('')}>
             <Text style={styles.action}>Очистить поиск</Text>
           </Pressable>}
@@ -92,7 +110,7 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   page: { flex: 1 },
   branch: { margin: space.lg, paddingLeft: space.md, borderLeftWidth: 4, gap: space.xs },
   list: { paddingHorizontal: space.lg, paddingBottom: space.xl, gap: space.md },
@@ -102,4 +120,4 @@ const styles = StyleSheet.create({
   next: { backgroundColor: colors.tint, padding: space.sm, borderRadius: radius.md, alignSelf: 'flex-start' },
   card: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.sm },
   pressed: { opacity: 0.75 },
-});
+}));

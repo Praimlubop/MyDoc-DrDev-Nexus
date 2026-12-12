@@ -2,9 +2,11 @@ import { Button } from './Controls';
 /** Общие состояния экрана: загрузка, ошибка, пусто. */
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ApiError } from '../api/client';
-import { colors, font, space } from './theme';
+import { space, makeStyles, useTheme } from './theme';
 
 export function Loading() {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.center}>
       <ActivityIndicator accessibilityLabel="Загрузка" color={colors.primary} />
@@ -13,6 +15,8 @@ export function Loading() {
 }
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const message = error instanceof ApiError ? error.message : 'Не удалось загрузить данные.';
   return (
     <View style={styles.center}>
@@ -25,6 +29,8 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
 }
 
 export function Empty({ text }: { text: string }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.center}>
       <Text style={[font.body, styles.text]}>{text}</Text>
@@ -32,7 +38,7 @@ export function Empty({ text }: { text: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl, gap: space.md },
   text: { textAlign: 'center', color: colors.textMuted },
-});
+}));

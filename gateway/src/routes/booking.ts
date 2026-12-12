@@ -22,6 +22,8 @@ import type {
   HHMM,
   ISODate,
   RescheduleRequest,
+  AlternativesResponse,
+  SlotSuggestion,
 } from '../../../contracts/api.ts';
 import { ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
@@ -32,7 +34,18 @@ import { parseIin } from '../core/iin.ts';
 import { sessionOf, unauthenticated, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
-import { hhmmToSec, mapJournal, normalizePhone, todayAlmaty, type RawJournal, type RawPatient } from '../mydoc/mappers.ts';
+import {
+  hhmmToSec,
+  mapDoctor,
+  mapJournal,
+  normalizePhone,
+  sliceWindows,
+  todayAlmaty,
+  type RawAvailability,
+  type RawBookingStaff,
+  type RawJournal,
+  type RawPatient,
+} from '../mydoc/mappers.ts';
 import { resolveBranch } from './public.ts';
 
 export interface BookingDeps {
@@ -123,6 +136,32 @@ function parseIdemKey(raw: unknown): string {
 
 /* ───────────── Маршруты ───────────── */
 
+const CANCEL_REASONS: Record<NonNullable<CancelRequest['reason']>, string> = {
+  patient_changed_plans: 'изменились планы',
+  feeling_better: 'стало лучше',
+  inconvenient_time: 'неудобное время',
+  other: 'другое',
+};
+
+/**
+ * Текст для MyDoc при отмене из приложения. Причина — только из списка,
+ * комментарий пациента — одной строкой, без управляющих символов, до 200 знаков.
+ */
+export function cancelNote(reason?: string, comment?: string): { callingRes: string; comment: string } {
+  const label = reason && Object.hasOwn(CANCEL_REASONS, reason) ? CANCEL_REASONS[reason as keyof typeof CANCEL_REASONS] : '';
+  // Режем по символам, а не по UTF-16: половинка эмодзи ломает encodeURIComponent при запросе к MyDoc.
+  // \p{Cc} — управляющие (в том числе C1), \p{Cf} — форматирующие (смена направления текста и т. п.).
+  const clean = Array.from((comment ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/\s+/g, ' ').trim())
+    .slice(0, 200)
+    .join('')
+    .trim();
+  const parts = [label && `Причина: ${label}.`, clean && `Комментарий пациента: «${clean}».`].filter(Boolean).join(' ');
+  return {
+    callingRes: ['Звонка не было: пациент сам отменил запись в мобильном приложении.', parts].filter(Boolean).join(' '),
+    comment: ['Отменено пациентом в мобильном приложении.', parts].filter(Boolean).join(' '),
+  };
+}
+
 export function bookingRoutes(deps: BookingDeps) {
   const r = new Hono<AuthVars>();
   const now = deps.now ?? Date.now;
@@ -201,6 +240,21 @@ export function bookingRoutes(deps: BookingDeps) {
     tenant.client.invalidate('journal');
     const row = (await journalOf(tenant, c.patient_id)).find((x) => x.id === c.id);
     return row ? toAppointment(tenant, row) : fromCreated(tenant, branchId, serviceIds, c);
+  };
+
+  /**
+   * Та же запись уже есть в MyDoc (тот же пациент, филиал, врач, день и время, не отменена)?
+   * Защита от двойной записи, которую ключ идемпотентности не ловит: ответ MyDoc потерялся по сети,
+   * или повтор пришёл через другой шлюз (облако ↔ резервный туннель). MyDoc общий — проверяем по нему.
+   */
+  const sameActive = async (tenant: Tenant, patientId: number, body: { branch_id: number; master_id: number; day: string; time_from: string }) => {
+    tenant.client.invalidate('journal');
+    const dayTs = Date.parse(`${body.day}T00:00:00+05:00`) / 1000;
+    const [hh, mm] = body.time_from.split(':').map(Number);
+    const sec = hh * 3600 + mm * 60;
+    return (await journalOf(tenant, patientId)).find(
+      (r) => r.rec_status !== 0 && r.branch_id === body.branch_id && r.master_id === body.master_id && r.day === dayTs && r.timefrom === sec,
+    );
   };
 
   /** Своя запись пациента: ищем только среди записей карточек из сессии. */
@@ -377,6 +431,12 @@ export function bookingRoutes(deps: BookingDeps) {
     const run = idem('patient', s.phone, key);
     if (run.replay) return c.json(envelope(run.replay, { source: 'live' }));
     try {
+      const existing = await sameActive(slot.tenant, rec.patientId, slot.body);
+      if (existing) {
+        const appointment = await toAppointment(slot.tenant, existing);
+        run.finish(appointment);
+        return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
+      }
       const commitDemoWrite = demoWriteGuard(s.phone);
       const created = (await slot.tenant.client.post<RawCreated>('appointments', { ...slot.body, cl_id: rec.patientId })).Data;
       if (!created?.id || created.patient_id !== rec.patientId) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Проверьте список записей.', true);
@@ -413,21 +473,137 @@ export function bookingRoutes(deps: BookingDeps) {
   r.delete('/patient/appointments/:id', sessions.require('patient'), async (c) => {
     const s = sessionOf(c);
     const id = parseId(c.req.param('id'), 'номер записи');
-    const reason = c.req.query('reason') as CancelRequest['reason'] | undefined;
-    const comment = (c.req.query('comment') ?? '').slice(0, 200);
-    const REASONS: Record<string, string> = { patient_changed_plans: 'Изменились планы', feeling_better: 'Стало лучше', other: 'Другое' };
+    const note = cancelNote(c.req.query('reason'), c.req.query('comment'));
     const { tenant, row } = await findOwn(s, id);
     assertChangeable(row);
     const commitDemoWrite = demoWriteGuard(s.phone);
-    const text = ['Отмена пациентом в приложении', reason ? REASONS[reason] : '', comment].filter(Boolean).join('. ');
-    // calling_res — поле «Результат звонка» на странице «Отменённые записи» кабинета:
-    // администратор видит, что пациент отменил сам, и не тратит звонок на выяснение причины.
-    await tenant.client.delete(`appointments/${id}`, { branch_id: row.branch_id, calling_res: text, comment: text });
+    // calling_res показывается в кабинете как «Результат звонка» (страница «Отменённые записи»).
+    // Текст прямо говорит, что звонка не было, чтобы администратор не принял его за итог обзвона.
+    await tenant.client.delete(`appointments/${id}`, { branch_id: row.branch_id, calling_res: note.callingRes, comment: note.comment });
     commitDemoWrite();
     tenant.client.invalidate('journal');
     const fresh = (await journalOf(tenant, row.patient_id)).find((x) => x.id === id);
     return c.json(envelope(await toAppointment(tenant, fresh ?? { ...row, rec_status: 0 }), { source: 'live', tenantId: tenant.config.id, branchId: row.branch_id }));
   });
 
+  /**
+   * Ближайшие окна для переноса или повторной записи: тот же врач и те же услуги,
+   * по два начала на день (утро и позже), чтобы был выбор дней. С otherDoctors=1 —
+   * ещё по одному ближайшему окну у других врачей на ту же услугу.
+   * Работает и для отменённой записи: после отмены пациенту сразу предлагаем вернуться.
+   * Запросов к MyDoc немного: не больше maxDays дней на врача и не больше трёх других врачей.
+   */
+  const nearestStarts = async (
+    tenant: Tenant,
+    branchId: number,
+    doctorId: number,
+    serviceIds: number[],
+    limit: number,
+    maxDays: number,
+    budget: AltBudget,
+  ): Promise<Array<{ day: ISODate; timeFrom: HHMM; durationMin: number | null }>> => {
+    const out: Array<{ day: ISODate; timeFrom: HHMM; durationMin: number | null }> = [];
+    let date: string | undefined = todayAlmaty(now());
+    const seen = new Set<string>();
+    for (let i = 0; i < maxDays && date && out.length < limit; i++) {
+      if (!budget.take()) break;
+      seen.add(date);
+      const raw: RawAvailability | null = (
+        await tenant.client.get<RawAvailability>(
+          'bookingavailability',
+          { branch_id: branchId, service_ids: serviceIds.join(','), staff_id: doctorId, datetime: date },
+          TTL.slots,
+        )
+      ).Data;
+      if (!raw) break;
+      const day = sliceWindows(raw, raw.min_duration ?? 0, { nowMs: now() });
+      if (day.date && day.starts.length > 0) {
+        const first = day.starts[0];
+        const later = day.starts.find((t) => hhmmToSec(t) >= hhmmToSec(first) + 3 * 3600) ?? day.starts[1];
+        for (const t of [first, later]) {
+          if (t && out.length < limit) out.push({ day: day.date as ISODate, timeFrom: t, durationMin: day.durationMin });
+        }
+      }
+      const from: string = raw.date ?? date;
+      date = (raw.available_dates ?? []).find((d: string) => d > from && !seen.has(d));
+    }
+    return out;
+  };
+
+  r.get('/patient/appointments/:id/alternatives', sessions.require('patient'), async (c) => {
+    const s = sessionOf(c);
+    const id = parseId(c.req.param('id'), 'номер записи');
+    const limit = Math.min(Math.max(Math.trunc(Number(c.req.query('limit'))) || 6, 1), 12);
+    const withOthers = c.req.query('otherDoctors') === '1';
+    const { tenant, row } = await findOwn(s, id);
+    // Услуги, снятые с записи (detail_status = 0), не переносим. Если снято всё (так может выглядеть отменённая запись) — берём все.
+    const details = row.details ?? [];
+    const active = details.filter((d) => d.detail_status !== 0);
+    const serviceIds = [...new Set((active.length > 0 ? active : details).map((d) => d.service_id))];
+    if (serviceIds.length === 0) throw new GatewayError('CONFLICT', 409, 'В записи нет услуг. Выберите услугу заново.');
+    const names = await new Catalog(tenant).resolvers();
+    const toSuggestion = (doctorId: number, doctorName: string, x: { day: ISODate; timeFrom: HHMM; durationMin: number | null }): SlotSuggestion => ({
+      tenantId: tenant.config.id,
+      branchId: row.branch_id,
+      doctorId,
+      doctorName,
+      serviceIds,
+      day: x.day,
+      timeFrom: x.timeFrom,
+      durationMin: x.durationMin,
+      sameDoctor: doctorId === row.master_id,
+    });
+    // В проде лимит MyDoc — 1 запрос в 2 с на клинику, очередь общая: ограничиваем и число запросов, и время.
+    const budget = altBudget(withOthers ? 9 : 4, 8000);
+    const same = await nearestStarts(tenant, row.branch_id, row.master_id, serviceIds, limit, 4, budget);
+    const res: AlternativesResponse = {
+      appointmentId: id,
+      suggestions: same.map((x) => toSuggestion(row.master_id, names.doctorName(row.master_id), x)),
+      otherDoctors: [],
+    };
+    if (withOthers && budget.take()) {
+      const staff = (
+        await tenant.client.get<RawBookingStaff[]>('bookingstaff', { branch_id: row.branch_id, service_ids: serviceIds.join(',') }, TTL.booking)
+      ).Data ?? [];
+      for (const d of staff.map(mapDoctor).filter((d) => d.id !== row.master_id).slice(0, 3)) {
+        try {
+          const [first] = await nearestStarts(tenant, row.branch_id, d.id, serviceIds, 1, 2, budget);
+          if (first) res.otherDoctors.push(toSuggestion(d.id, d.fullName, first));
+        } catch {
+          // Сбой по одному врачу не отменяет уже найденные окна.
+          res.partial = true;
+        }
+      }
+      res.otherDoctors.sort((a, b) => (`${a.day} ${a.timeFrom}` < `${b.day} ${b.timeFrom}` ? -1 : 1));
+    }
+    if (budget.exhausted) res.partial = true;
+    return c.json(envelope(res, { source: 'live', tenantId: tenant.config.id, branchId: row.branch_id }));
+  });
+
   return r;
+}
+
+interface AltBudget {
+  take(): boolean;
+  readonly exhausted: boolean;
+}
+
+/** Бюджет маршрута альтернатив: не больше maxRequests запросов к MyDoc и не дольше maxMs (реальное время). */
+export function altBudget(maxRequests: number, maxMs: number, clock: () => number = Date.now): AltBudget {
+  const deadline = clock() + maxMs;
+  let left = maxRequests;
+  let exhausted = false;
+  return {
+    take() {
+      if (left <= 0 || clock() >= deadline) {
+        exhausted = true;
+        return false;
+      }
+      left--;
+      return true;
+    },
+    get exhausted() {
+      return exhausted;
+    },
+  };
 }

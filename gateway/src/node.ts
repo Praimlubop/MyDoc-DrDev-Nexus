@@ -6,6 +6,8 @@ import { createApp } from './app.ts';
 import { Store, type Collection } from './core/store.ts';
 
 const port = Number(process.env.PORT ?? 8787);
+// За туннелем слушаем только localhost: снаружи шлюз доступен лишь через cloudflared.
+const hostname = process.env.HOST ?? '0.0.0.0';
 const dataFile = resolve(process.env.DATA_FILE ?? 'data/store.json');
 
 const store = new Store({
@@ -26,6 +28,15 @@ const store = new Store({
 
 const app = createApp(process.env, { store });
 
-serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
+const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`MyDoc gateway: http://localhost:${info.port}/v1/health`);
 });
+
+// Облачная платформа при деплое шлёт SIGTERM: дописываем протоколы, шаги и сессии на диск до выхода.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(sig, () => {
+    store.flushNow();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

@@ -1,122 +1,176 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { uuid } from 'expo';
-import { useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import type { Appointment, CareStep, Doctor, SlotOffer } from '../../../../contracts/api';
+import { Placeholder, Progress } from '../../ui/PatientMotion';
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import type { CareStep, Doctor } from '../../../../contracts/api';
 import { api, ApiError } from '../../api/client';
 import { useServices } from '../../api/public';
 import { Button, Card, ChoiceChip } from '../../ui/Controls';
+import { Icon } from '../../ui/Identity';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { colors, font, space, radius } from '../../ui/theme';
+import { radius, space, makeStyles, useTheme } from '../../ui/theme';
+import { Doctors, priceLabel, Schedule } from '../booking/Schedule';
 import { waitForResponse } from '../booking/recovery';
-import { dayLabel, Doctors, Schedule } from '../booking/Schedule';
-import { belongs, eligible, matchedService, type RecordKey } from '../patient/rules';
+import { matchedService, patientSteps, validRange, type RecordKey } from '../patient/rules';
 
-export function Plan({ owner, openProtocol }: { owner: RecordKey; openProtocol?: (id: string) => void }) {
-  const plan = useQuery({ queryKey: ['plan', owner], refetchInterval: q => q.state.error ? false : 12000, retry: false, gcTime: 0,
-    queryFn: () => api.get<CareStep[]>('/patient/care-steps?branchId=' + owner.branchId) });
-  const steps = plan.data?.data.filter(s => belongs(s, owner) && ['confirmed','booked','done','overdue'].includes(s.status)) ?? [];
-  const completed = steps.filter(s => s.status === 'done').length;
-  const offers = useQuery({ queryKey: ['offers', owner], retry: false, gcTime: 0,
-    enabled: !!steps.some(s => s.status === 'confirmed' && !!s.match),
-    refetchInterval: q => q.state.error ? false : 12000,
-    queryFn: () => api.get<SlotOffer[]>('/patient/offers') });
-  if (plan.isPending) return <Loading />;
-  if (plan.isError) return plan.error instanceof ApiError && plan.error.status === 404 ?
-    <Text style={font.small}>План врача пока недоступен в приложении.</Text> :
-    <ErrorState error={plan.error} onRetry={() => plan.refetch()} />;
-  return <>
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-      <Text accessibilityRole="header" style={font.h2}>Мой план</Text>
-      {!!steps.length && <Text style={font.small}>Выполнено {completed} из {steps.length}</Text>}
-    </View>
-    {!steps.length && <><SourceBadge source={plan.data.meta.source} /><Empty text="Пока нет подтверждённых шагов." /></>}
-    {steps.map(step => <Card key={step.id}>
-      <SourceBadge source={plan.data.meta.source} />
-      <Text style={font.h2}>{step.title}</Text>
-      <View style={{ padding: space.md, gap: space.xs, backgroundColor: colors.tint, borderRadius: radius.md }}>
-        <Text style={{ ...font.small, color: colors.primary, fontWeight: '700' }}>Из протокола врача</Text>
-        <Text style={font.body}>«{step.quote}»</Text>
-        {!!step.protocolId && !!openProtocol && <Pressable accessibilityRole="button" onPress={() => openProtocol(step.protocolId)}
-          style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', opacity: pressed ? 0.65 : 1 })}>
-          <Text style={{ ...font.body, fontWeight: '600', color: colors.primary }}>Открыть протокол →</Text>
-        </Pressable>}
-      </View>
-      {(!!step.dueFrom || !!step.dueTo) && <Text style={{ ...font.body, fontWeight: '600' }}>
-        {[step.dueFrom && 'С ' + dayLabel(step.dueFrom), step.dueTo && (step.dueFrom ? 'по ' : 'До ') + dayLabel(step.dueTo)].filter(Boolean).join(' ')}
-      </Text>}
-      {step.status === 'confirmed' && !step.appointmentId ?
-        <Match step={step} offers={offers.isError ? [] : offers.data?.data ?? []} checkedAt={offers.dataUpdatedAt} owner={owner} /> :
-        <Text style={font.body}>{step.status === 'done' ? 'Выполнено' : step.status === 'overdue' ?
-          'Срок прошёл. Уточните дальнейшие действия у врача.' : 'Есть запись'}</Text>}
-    </Card>)}
-    {offers.isError && <Text style={font.small}>Предложения свободного времени пока недоступны.</Text>}
-  </>;
+type Props = {
+  owner: RecordKey;
+  openProtocol: (id: string) => void;
+  openVisits: () => void;
+  openPlan?: () => void;
+};
+
+const date = new Intl.DateTimeFormat('ru-RU', { day:'numeric', month:'long', year:'numeric', timeZone:'UTC' });
+function deadline(s: CareStep) {
+  if (!validRange(s)) return 'Срок нужно уточнить в клинике';
+  const from = s.dueFrom && date.format(new Date(s.dueFrom + 'T00:00:00Z'));
+  const to = s.dueTo && date.format(new Date(s.dueTo + 'T00:00:00Z'));
+  if (from && to && s.dueFrom && s.dueTo) {
+    if (from === to) return from;
+    if (s.dueFrom.slice(0,7) === s.dueTo.slice(0,7)) return Number(s.dueFrom.slice(8)) + '–' + to;
+    return from + ' — ' + to;
+  }
+  if (from) return 'С ' + from;
+  return to ? 'До ' + to : 'Срок не указан';
 }
 
-function Match({ step, offers, owner, checkedAt }: { checkedAt: number; step: CareStep; offers: SlotOffer[]; owner: RecordKey }) {
-  const catalog = useServices(owner.branchId);
-  const [opened, setOpened] = useState(false);
+function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
+  const { font } = useTheme();
+  const styles = useStyles();
+  const [choosing, setChoosing] = useState(false);
   const [doctor, setDoctor] = useState<Doctor>();
+  const catalog = useServices(owner.branchId);
   if (catalog.isPending) return <Loading />;
   if (catalog.isError) return <ErrorState error={catalog.error} onRetry={() => catalog.refetch()} />;
   const service = matchedService(step, owner, catalog.data.data.services);
-  if (!service) return <Text style={font.body}>Уточните услугу в клинике. Автоматическая запись недоступна.</Text>;
-  const offer = offers.find(o => eligible(o, step, service, checkedAt));
+  if (!service) return <Text style={font.small}>Не удалось однозначно выбрать услугу. Уточните её в клинике.</Text>;
   return <>
-    <Text style={font.body}>{service.name} · {service.priceMin !== service.priceMax ? 'от ' : ''}{service.priceMin.toLocaleString('ru-RU')} ₸</Text>
-    {offer && !opened && <Offer key={offer.id} offer={offer} owner={owner} />}
-    <ChoiceChip label={opened ? 'Скрыть расписание' : offer ? 'Выбрать другое время' : 'Выбрать время'} selected={opened}
-      onPress={() => { setOpened(!opened); setDoctor(undefined); }} />
-    {opened && (doctor ? <>
-      <Text style={font.body}>{doctor.fullName}</Text>
-      <ChoiceChip label="Другой врач" selected={false} onPress={() => setDoctor(undefined)} />
-      <Schedule service={service} doctor={doctor} sources={[catalog.data.meta.source]} step={step} />
-    </> : <Doctors service={service} choose={setDoctor} sources={[catalog.data.meta.source]} />)}
+    <Text style={styles.label}>Услуга филиала</Text>
+    <Text style={font.body}>{service.name} · {priceLabel(service, doctor)}</Text>
+    {!choosing ? <Button label="Записаться" onPress={() => setChoosing(true)} /> :
+      doctor ? <>
+        <Text style={font.h2}>{doctor.fullName}</Text>
+        <ChoiceChip label="Сменить врача" selected={false} onPress={() => setDoctor(undefined)} />
+        <Schedule key={doctor.id} service={service} doctor={doctor} sources={[]} step={step} />
+      </> : <>
+        <Text style={font.h2}>Выберите врача</Text>
+        <Doctors service={service} choose={setDoctor} sources={[]} />
+        <ChoiceChip label="Свернуть" selected={false} onPress={() => setChoosing(false)} />
+      </>}
   </>;
 }
 
-function Offer({ offer, owner }: { offer: SlotOffer; owner: RecordKey }) {
-  const [review, setReview] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [key] = useState(() => uuid.v4());
-  const lock = useRef(false);
-  const cache = useQueryClient();
-  async function respond(accept: boolean) {
-    if (lock.current) return;
-    if (!(Date.parse(offer.expiresAt) > Date.now())) { setMessage('Срок предложения истёк.'); return; }
-    lock.current = true;
-    setBusy(true);
-    const base = '/patient/offers/' + encodeURIComponent(offer.id);
-    try {
-      if (accept) {
-        const { data } = await waitForResponse(api.post<Appointment>(base + '/accept', { idempotencyKey: key }));
-        if (!belongs(data, owner) || data.day !== offer.day || data.timeFrom !== offer.timeFrom ||
-          data.doctorId !== offer.doctorId || data.status === 'cancelled' || !data.services.some(s => s.id === offer.serviceId)) throw new Error();
-        setMessage('Запись создана.');
-      } else {
-        await waitForResponse(api.post(base + '/decline'));
-        setMessage('Предложение отклонено.');
-      }
-    } catch {
-      setMessage('Не удалось подтвердить изменение. Проверьте свои записи.');
-    } finally {
-      setBusy(false);
-      for (const k of ['offers','plan','visits','slots']) void cache.invalidateQueries({ queryKey: [k] });
-    }
-  }
+function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: CareStep }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const done = step.status === 'done';
+  const booked = step.status === 'booked' || (step.status === 'confirmed' && step.appointmentId != null);
+  const overdue = step.status === 'overdue';
+  const clarify = !done && !booked && !overdue && (!step.match || !validRange(step));
+  const label = done ? 'Выполнено' : overdue ? 'Срок прошёл' : booked ? 'Есть запись' : clarify ? 'Уточнить в клинике' : 'Подтверждено врачом';
+  return <Card>
+    <View style={styles.row}>
+      <View style={[styles.tag, (overdue || clarify) && styles.late]}>
+        <Text style={[styles.status, (overdue || clarify) && { color: colors.warning }]}>{label}</Text>
+      </View>
+    </View>
+    <Text style={font.h2}>{step.title}</Text>
+    <View style={styles.row}>
+      <Icon name="Записи" color={overdue ? colors.warning : colors.primary} />
+      <Text style={[font.body, styles.range]}>{deadline(step)}</Text>
+    </View>
+    <View style={styles.quote}>
+      <Text style={styles.label}>Из протокола врача</Text>
+      <Text selectable style={font.body}>{step.quote || 'Откройте исходный протокол'}</Text>
+      {!!step.protocolId && <Pressable accessibilityRole="button" onPress={() => openProtocol(step.protocolId)}
+        style={({pressed}) => [styles.link, pressed && styles.pressed]}>
+        <Text style={styles.linkText}>Открыть протокол →</Text>
+      </Pressable>}
+    </View>
+    {(booked || done || overdue) && step.match?.branchId === owner.branchId && <Text style={font.small}>{step.match.serviceName}</Text>}
+    {overdue ? <Text style={font.body}>Уточните у врача, как продолжить. Срок в плане сохранён.</Text> :
+      booked ? <ChoiceChip label="Мои записи" selected={false} onPress={openVisits} /> :
+      clarify ? <Text style={font.body}>{step.noMatchReason || 'Уточните услугу и срок в клинике.'}</Text> :
+      !done && <StepAction step={step} owner={owner} />}
+  </Card>;
+}
+
+export function Plan(props: Props) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const { owner, openPlan } = props;
+  const [showDone, setShowDone] = useState(false);
+  const plan = useQuery({
+    queryKey: ['plan', owner], retry: false, gcTime: 0,
+    refetchOnMount: 'always', refetchOnWindowFocus: true,
+    queryFn: () => waitForResponse(api.get<CareStep[]>('/patient/care-steps?branchId=' + owner.branchId)),
+  });
+  if (plan.isPending) return <Placeholder />;
+  if (plan.isError) return plan.error instanceof ApiError && plan.error.status === 404 ?
+    <Text style={font.small}>План врача пока недоступен в приложении.</Text> :
+    <ErrorState error={plan.error} onRetry={() => plan.refetch()} />;
+  const steps = patientSteps(plan.data.data, owner);
+  const pending = steps.filter(s => s.status !== 'done');
+  const completed = steps.length - pending.length;
+  const next = pending[0];
+  if (openPlan) return <Pressable accessibilityRole="button" onPress={openPlan}
+    style={({pressed}) => [styles.preview, pressed && styles.pressed]}>
+    <View style={styles.row}>
+      <Icon name="Маршрут" color={colors.journeyAccent} />
+      <Text style={{...font.small,color:colors.journeyAccent,fontWeight:'600',flex:1}}>{steps.length ? 'Мой маршрут · ' + completed + ' из ' + steps.length : 'Мой маршрут'}</Text>
+      <Text style={{...font.small,color:colors.journeyAccent}}>Открыть →</Text>
+    </View>
+    <Text style={{...font.title,color:colors.onJourney}}>{next?.title || (completed ? 'Все шаги выполнены' : 'Пока нет рекомендаций')}</Text>
+    {!!next && <Text style={{...font.body,color:colors.onJourney}}>{deadline(next)}</Text>}
+    {!!steps.length && <Progress completed={completed} total={steps.length} />}
+    <View style={styles.row}>
+      <Text style={{...font.small,color:colors.journeyAccent,flexShrink:1}}>{next ? next.status === 'overdue' ? 'Срок прошёл' :
+        next.status === 'booked' || next.appointmentId != null ? 'Есть запись' :
+        !next.match || !validRange(next) ? 'Уточнить в клинике' : 'Подтверждено врачом' : completed ? 'Завершено' : 'После подтверждения врачом'}</Text>
+      <View style={{backgroundColor:colors.surface,borderRadius:16}}><SourceBadge source={plan.data.meta.source} /></View>
+    </View>
+  </Pressable>;
   return <>
-    <Text style={font.h2}>Освободилось время · {dayLabel(offer.day)}, {offer.timeFrom}</Text>
-    <Text style={font.body}>{offer.doctorName} · {offer.reason}</Text>
-    {message ? <Text style={font.body}>{message}</Text> : <>
-      {review ? <>
-        <Text style={font.body}>Подтвердите запись на услугу «{offer.serviceName}». Время клиники · Алматы.</Text>
-        <Button label="Подтвердить запись" busy={busy} onPress={() => respond(true)} />
-        {!busy && <ChoiceChip label="Назад" selected={false} onPress={() => setReview(false)} />}
-      </> : <Button label={'Выбрать ' + offer.timeFrom} busy={busy} onPress={() => setReview(true)} />}
-      {!busy && !review && <ChoiceChip label="Не подходит" selected={false} onPress={() => respond(false)} />}
-    </>}
+    <View style={styles.summary}>
+      <View style={styles.row}>
+        <Text accessibilityRole="header" style={{ ...font.h2, color: colors.onJourney,flexShrink:1 }}>{steps.length ? 'Выполнено ' + completed + ' из ' + steps.length : 'После приёма'}</Text>
+        <View style={{backgroundColor:colors.surface,borderRadius:16}}><SourceBadge source={plan.data.meta.source} /></View>
+      </View>
+      {!!steps.length && <Progress completed={completed} total={steps.length} />}
+    </View>
+    <View style={styles.row}>
+      <Text style={font.h2}>{pending.length ? 'Следующие шаги' : 'Рекомендации'}</Text>
+      <Pressable accessibilityRole="button" disabled={plan.isFetching} style={styles.link} onPress={() => plan.refetch()}>
+        <Text style={styles.linkText}>{plan.isFetching ? 'Обновление…' : 'Обновить'}</Text>
+      </Pressable>
+    </View>
+    {!steps.length && <Empty text="Здесь появятся рекомендации после подтверждения врачом." />}
+    {pending.map((s,i) => <View key={s.id} style={{flexDirection:'row',gap:space.sm}}>
+      <View accessible={false} style={{width:16,alignItems:'center'}}>
+        <View style={{position:'absolute',width:2,top:i ? -space.md : 24,...(i === pending.length-1 ? {height:i ? 40 : 0} : {bottom:-space.md}),backgroundColor:colors.border}} />
+        <View style={{marginTop:21,width:16,height:16,borderRadius:8,borderWidth:4,borderColor:
+          s.status === 'overdue' || !s.match ? colors.warning : colors.primary,backgroundColor:i ? colors.surface : colors.journeyAccent}} />
+      </View>
+      <View style={{flex:1}}><Milestone {...props} step={s} /></View>
+    </View>)}
+    {completed > 0 && <ChoiceChip label={'Выполнено · ' + completed + (showDone ? '  −' : '  +')}
+      selected={showDone} onPress={() => setShowDone(!showDone)} />}
+    {showDone && steps.filter(s => s.status === 'done').map(s => <Milestone {...props} key={s.id} step={s} />)}
   </>;
 }
+
+const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', justifyContent: 'space-between' },
+  summary: { padding: space.lg, gap: space.sm, backgroundColor: colors.journey, borderRadius: radius.lg },
+  tag: { paddingHorizontal: space.md, paddingVertical: space.xs, backgroundColor: colors.tint, borderRadius: radius.pill },
+  late: { backgroundColor: colors.warningSurface },
+  status: { ...font.small, fontWeight: '700', color: colors.primary },
+  preview: { backgroundColor: colors.journey, borderRadius: 24, padding: 20, gap: space.md },
+  quote: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xs, backgroundColor: colors.bg, borderRadius: radius.md, gap: space.xs },
+  label: { ...font.small, fontWeight: '600' },
+  range: { flex: 1, fontWeight: '600' },
+  link: { minHeight: 44, justifyContent: 'center' },
+  linkText: { ...font.body, color: colors.primary, fontWeight: '600' },
+  pressed: { opacity: 0.7 },
+}));

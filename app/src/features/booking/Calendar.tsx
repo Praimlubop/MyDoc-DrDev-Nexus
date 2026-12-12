@@ -2,12 +2,13 @@ import { type ComponentRef, useCallback, useEffect, useRef, useState } from 'rea
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../../ui/Identity';
 import { Button } from '../../ui/Controls';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { colors, font, radius, space } from '../../ui/theme';
+import { useWindowDimensions, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 import { Empty } from '../../ui/States';
 
 const weekday = new Intl.DateTimeFormat('ru-RU',{ weekday:'short', timeZone:'UTC' });
 const month = new Intl.DateTimeFormat('ru-RU',{ month:'short', timeZone:'UTC' });
+const compact = new Intl.DateTimeFormat('ru-RU',{ day:'numeric', month:'long', year:'numeric', timeZone:'UTC' });
 const full = new Intl.DateTimeFormat('ru-RU',{ weekday:'long', day:'numeric', month:'long', year:'numeric', timeZone:'UTC' });
 
 type Props = {
@@ -16,7 +17,10 @@ type Props = {
 };
 
 export function Calendar({ dates, current, times, time, pickDay, pickTime }: Props) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const [all, setAll] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
   const reduced = useReducedMotion();
   const strip = useRef<ComponentRef<typeof ScrollView>>(null);
   const positions = useRef(new Map<string, number>());
@@ -34,17 +38,19 @@ export function Calendar({ dates, current, times, time, pickDay, pickTime }: Pro
     { title: 'Вечер', items: times.filter(t => t >= '17:00') },
   ];
   return <View style={styles.list}>
-    {days.length > 4 && <>
-      <Pressable accessibilityRole="button" accessibilityLabel="Показать все доступные даты"
+    {days.length > 0 && <>
+      <Pressable accessibilityRole="button" accessibilityLabel={current && days.includes(current) ? full.format(new Date(current + 'T00:00:00Z')) + '. Показать все доступные даты' : 'Показать все доступные даты'}
         onPress={() => setAll(true)} style={({pressed}) => [styles.allDates, pressed && styles.pressed]}>
-        <Text style={{ ...font.body, fontWeight: '600', flexShrink: 1 }}>{current && days.includes(current) ? full.format(new Date(current + 'T00:00:00Z')) : 'Выберите день'}</Text>
+        <Text style={{ ...font.body, fontWeight: '600', flexShrink: 1 }}>{current && days.includes(current) ? compact.format(new Date(current + 'T00:00:00Z')) : 'Выберите день'}</Text>
         <Text style={{ ...font.small, fontWeight: '700', color: colors.primary }}>Все даты</Text>
       </Pressable>
       <Modal visible={all} animationType={reduced ? 'none' : 'slide'} onRequestClose={() => setAll(false)}>
         <SafeAreaView style={{ flex: 1, padding: space.lg, gap: space.md, backgroundColor: colors.bg }}>
           <Text accessibilityRole="header" style={font.title}>Доступные даты</Text>
           <ScrollView contentContainerStyle={{ gap: space.sm }}>
-            {days.map(d => <Pressable key={d} accessibilityRole="button" accessibilityState={{ selected: current === d }}
+            {width >= 340 && fontScale <= 1.35 ? [...new Set(days.map(d => d.slice(0,7)))].map(key =>
+              <Month key={key} monthKey={key} days={days} current={current} select={d => { setAll(false); pickDay(d); }} />)
+              : days.map(d => <Pressable key={d} accessibilityRole="button" accessibilityState={{ selected: current === d }}
               onPress={() => { setAll(false); pickDay(d); }}
               style={({pressed}) => [styles.day, current === d && styles.selected, pressed && styles.pressed]}>
               <Text style={{ ...font.body, paddingVertical: space.sm, color: current === d ? colors.surface : colors.text }}>
@@ -87,7 +93,42 @@ export function Calendar({ dates, current, times, time, pickDay, pickTime }: Pro
     </View> : null)}
   </View>;
 }
-const styles = StyleSheet.create({
+function Month({ monthKey, days, current, select }: {
+  monthKey: string; days: string[]; current: string | null; select: (day: string) => void;
+}) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const first = new Date(monthKey + '-01T00:00:00Z');
+  const offset = (first.getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth()+1, 0)).getUTCDate();
+  const heading = first.toLocaleDateString('ru-RU',{month:'long', year:'numeric', timeZone:'UTC'});
+  return <View style={{gap:space.sm}}>
+    <Text accessibilityRole="header" style={font.h2}>{heading}</Text>
+    <View style={{flexDirection:'row'}}>
+      {['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(d => <Text key={d} style={{...font.small,flex:1,textAlign:'center'}}>{d}</Text>)}
+    </View>
+    {Array.from({length:Math.ceil((offset + count)/7)},(_,week) => <View key={week} style={{flexDirection:'row'}}>
+      {Array.from({length:7},(_,i) => {
+        const n = week*7 + i - offset + 1;
+        const day = monthKey + '-' + String(n).padStart(2,'0');
+        const selected = current === day;
+        if (n < 1 || n > count) return <View key={i} style={{flex:1}} />;
+        return days.includes(day) ?
+          <Pressable key={day} accessibilityRole="button" accessibilityLabel={full.format(new Date(day+'T00:00:00Z'))}
+            accessibilityState={{selected}} onPress={() => select(day)}
+            style={({pressed}) => [styles.cell, {backgroundColor:colors.tint},selected && styles.selected,pressed && styles.pressed]}>
+            <Text style={{...font.body,fontWeight:'700',color:selected ? colors.surface : colors.primary}}>{n}</Text>
+          </Pressable> :
+          <View key={day} style={styles.cell} accessible={false} importantForAccessibility="no-hide-descendants">
+            <Text style={{...font.small,color:colors.textMuted}}>{n}</Text>
+          </View>;
+      })}
+    </View>)}
+  </View>;
+}
+
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
+  cell: {flex:1,minHeight:46,alignItems:'center',justifyContent:'center',borderRadius:14},
   list: { gap:space.sm },
   allDates: { flexDirection: 'row', alignItems: 'center', minHeight: 44, justifyContent: 'space-between', gap: space.sm },
   row: { flexDirection:'row', gap:space.sm },
@@ -97,4 +138,4 @@ const styles = StyleSheet.create({
     justifyContent:'center', alignItems:'center', borderWidth:1, borderColor:colors.tint },
   selected: { backgroundColor: colors.primary, borderColor:colors.primary },
   pressed: { opacity:0.65 },
-});
+}));

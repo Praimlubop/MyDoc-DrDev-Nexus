@@ -1,13 +1,14 @@
+import { withinStep } from '../patient/rules';
 import { Calendar } from './Calendar';
-import { Icon } from '../../ui/Identity';
+import { Placeholder } from '../../ui/PatientMotion';
 import { Confirm } from './Confirm';
 import { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CareStep, DataSource, Doctor, Service } from '../../../../contracts/api';
 import { useDoctors, useSlots } from '../../api/public';
-import { Empty, ErrorState, Loading } from '../../ui/States';
+import { Empty, ErrorState } from '../../ui/States';
 import { SourceBadge } from '../../ui/SourceBadge';
-import { colors, font, radius, space } from '../../ui/theme';
+import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 
 export function priceLabel(service: Service, doctor?: Doctor) {
   const amount = doctor?.price ?? service.priceMin;
@@ -24,6 +25,7 @@ export function dayLabel(date: string) {
 }
 
 function Portrait({ doctor }: { doctor: Doctor }) {
+  const styles = useStyles();
   const [failed, setFailed] = useState(false);
   if (doctor.photoUrl?.startsWith('https://') && !failed) {
     return <Image source={{ uri: doctor.photoUrl }} style={styles.photo} onError={() => setFailed(true)} />;
@@ -33,8 +35,10 @@ function Portrait({ doctor }: { doctor: Doctor }) {
 }
 
 export function Doctors({ service, choose, sources }: { sources: DataSource[]; service: Service; choose: (doctor: Doctor) => void }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const query = useDoctors(service.branchId, [service.id]);
-  if (query.isPending) return <Loading />;
+  if (query.isPending) return <Placeholder />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   return (
     <>
@@ -47,12 +51,10 @@ export function Doctors({ service, choose, sources }: { sources: DataSource[]; s
           <View style={styles.details}>
             <Text style={font.h2}>{doctor.fullName}</Text>
             {!!doctor.position && <Text style={font.small}>{doctor.position}</Text>}
-            {doctor.rating != null && doctor.reviewsCount > 0 && (
-              <Text style={font.small}>★ {doctor.rating} · Отзывов {doctor.reviewsCount}</Text>
-            )}
+            <Text style={font.small}>Ближайшее время →</Text>
             <Text style={styles.accent}>{priceLabel(service, doctor)} · {doctor.durationMin ?? service.durationMin} мин</Text>
           </View>
-          <Icon name="Далее" />
+
         </Pressable>
       ))}
     </>
@@ -60,13 +62,14 @@ export function Doctors({ service, choose, sources }: { sources: DataSource[]; s
 }
 
 export function Schedule({ service, doctor, sources, step }: { step?: CareStep; sources: DataSource[]; service: Service; doctor: Doctor }) {
+  const styles = useStyles();
   const [date, setDate] = useState<string>();
   const [time, setTime] = useState<string>();
   const query = useSlots(service.branchId, [service.id], doctor.id, date);
-  if (query.isPending) return <Loading />;
+  if (query.isPending) return <Placeholder />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   const slots = query.data.data;
-  const within = (d: string) => (!step?.dueFrom || d >= step.dueFrom) && (!step?.dueTo || d <= step.dueTo);
+  const within = (d: string) => !step || withinStep(d, step);
   const current = date ?? slots.date;
   const dates = [...new Set([...slots.availableDates, ...(current ? [current] : [])])].filter(within).sort();
   const starts = current && within(current) && slots.serviceIds.length === 1 && slots.serviceIds[0] === service.id && current === slots.date && doctor.id === slots.doctorId ? slots.starts : [];
@@ -75,6 +78,7 @@ export function Schedule({ service, doctor, sources, step }: { step?: CareStep; 
   return (
     <>
       {!sources.includes(query.data.meta.source) && <SourceBadge source={query.data.meta.source} />}
+      {!!starts.length && current && !date && <Text style={styles.accent}>Первое окно · {dayLabel(current)}, {[...starts].sort()[0]}</Text>}
       <Calendar current={current} dates={dates} times={starts} time={time}
         pickDay={day => { setDate(day); setTime(undefined); }} pickTime={setTime} />
       {selection && (
@@ -84,7 +88,7 @@ export function Schedule({ service, doctor, sources, step }: { step?: CareStep; 
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   row: {
     flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface,
     padding: space.lg, gap: space.md, borderRadius: radius.lg, borderColor: colors.border, borderWidth: 1,
@@ -93,4 +97,4 @@ const styles = StyleSheet.create({
   photo: { width: 58, height: 58, backgroundColor: colors.tint, borderRadius: 29, justifyContent: 'center', alignItems: 'center' },
   details: { flex: 1, gap: space.xs },
   accent: { ...font.body, fontWeight: '600', color: colors.primary },
-});
+}));

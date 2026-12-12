@@ -1,3 +1,4 @@
+import { AppearanceLink } from '../ui/AppearanceLink';
 /**
  * Профиль: кто вошёл, в какой роли, откуда данные. Переключение роли и выход.
  * Вход — функция шлюза приложения, профиль — данные MyDoc (видно в блоке «Источник»).
@@ -10,14 +11,16 @@ import { logout, switchRole, useMe } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
-import { SourceBadge } from '../ui/SourceBadge';
+import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
 import { ErrorState, Loading } from '../ui/States';
-import { colors, font, radius, space } from '../ui/theme';
+import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
 const ROLE: Record<Role, string> = { patient: 'Пациент', doctor: 'Врач' };
 const METHOD = { password: 'по паролю', otp: 'по коду', demo: 'демо-вход' } as const;
 
 export default function ProfileScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const session = useSession((s) => s.session);
   const ready = useSession((s) => s.ready);
   const me = useMe();
@@ -48,6 +51,7 @@ export default function ProfileScreen() {
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
+      <AppearanceLink />
       <View style={styles.head}>
         <View style={styles.avatar}>
           <Text style={styles.avatarText}>{initials(name)}</Text>
@@ -97,10 +101,15 @@ export default function ProfileScreen() {
         </Card>
       ) : null}
 
+      {data.activeRole === 'patient' && <Pressable accessibilityRole="button" onPress={() => router.push('/patient')}
+        style={({ pressed }) => ({ backgroundColor: colors.primary, padding: 16, borderRadius: radius.lg, opacity: pressed ? 0.75 : 1 })}>
+        <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>К визитам и маршруту</Text>
+      </Pressable>}
+
       <Card title="Источник">
         <View style={styles.sourceRow}>
           <Text style={[font.body, styles.flex]}>Вход: шлюз приложения, {data.auth ? METHOD[data.auth.method] : 'сессия'}</Text>
-          {data.auth?.demo ? <SourceBadge source="local" /> : null}
+          {data.auth?.demo ? <DemoBadge /> : null}
         </View>
         <View style={styles.sourceRow}>
           <Text style={[font.body, styles.flex]}>Данные профиля: МИС MyDoc</Text>
@@ -132,6 +141,8 @@ export default function ProfileScreen() {
 }
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.card}>
       <Text style={font.h2}>{title}</Text>
@@ -141,6 +152,7 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
 }
 
 function Row({ label, value }: { label: string; value: string }) {
+  const styles = useStyles();
   return (
     <View style={styles.row}>
       <Text style={styles.rowLabel}>{label}</Text>
@@ -163,7 +175,7 @@ function formatDate(iso: string): string {
   return `${d}.${m}.${y}`;
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex: { flex: 1 },
   page: { padding: space.xl, gap: space.lg, maxWidth: 560, width: '100%', alignSelf: 'center' },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
@@ -184,4 +196,4 @@ const styles = StyleSheet.create({
   logout: { borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: space.md, alignItems: 'center', minHeight: 48, justifyContent: 'center' },
   logoutText: { color: colors.danger, fontSize: 16, fontWeight: '600' },
   pressed: { opacity: 0.8 },
-});
+}));

@@ -91,7 +91,8 @@ export class MyDocClient {
     this.token = opts.token;
     this.minIntervalMs = opts.minIntervalMs ?? 2000;
     this.timeoutMs = opts.timeoutMs ?? 15000;
-    this.fetchImpl = opts.fetchImpl ?? fetch;
+    // В Workers глобальный fetch нельзя вызывать как метод чужого объекта («Illegal invocation») — оборачиваем.
+    this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }

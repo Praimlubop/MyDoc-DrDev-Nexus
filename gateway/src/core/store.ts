@@ -57,6 +57,14 @@ export class Store {
     return n;
   }
 
+  /** Записать на диск сейчас: при остановке процесса отложенная запись (200 мс) иначе потеряется. */
+  flushNow(): void {
+    if (!this.persistence) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.persistence.save(this.data);
+  }
+
   private flush() {
     if (!this.persistence || this.timer) return;
     this.timer = setTimeout(() => {

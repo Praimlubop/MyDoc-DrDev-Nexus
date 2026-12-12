@@ -1,4 +1,6 @@
-import { Plan } from '../care/Plan';
+import { Reminders } from './Reminders';
+import { ProtocolView } from '../../ui/ProtocolView';
+import { dayMonth, dateTimeAlmaty } from '../../ui/format';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Text, View } from 'react-native';
@@ -7,23 +9,22 @@ import { api, ApiError } from '../../api/client';
 import { Card, ChoiceChip } from '../../ui/Controls';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { colors, font, radius, space } from '../../ui/theme';
+import { space, useTheme } from '../../ui/theme';
 import { belongs, type RecordKey } from './rules';
 
 const sections = {
-  protocols: 'Протоколы', documents: 'Документы и исследования', payments: 'Платежи',
+  protocols: 'Протоколы', documents: 'Результаты и документы', payments: 'Платежи',
   bonuses: 'Бонусы', notifications: 'Уведомления',
 };
 export type Section = keyof typeof sections;
 
-export function Records({ owner, protocol, clear, active, select }: { active: Section | 'plan'; select: (key: Section | 'plan') => void; owner: RecordKey; protocol?: string; clear: () => void }) {
-  const plan = active === 'plan';
+export function Records({ owner, protocol, clear, active, select, openVisits, openPlan, upcoming }: { openPlan: () => void; upcoming: () => void; openVisits: () => void; active: Section; select: (key: Section) => void; owner: RecordKey; protocol?: string; clear: () => void }) {
+  const { font } = useTheme();
   const [expanded, setExpanded] = useState<string>();
-  const [linked, setLinked] = useState<string>();
-  const id = protocol ?? linked;
-  const section = active === 'plan' ? 'protocols' : active;
+  const id = protocol;
+  const section = active;
   const query = useQuery({
-    queryKey: ['card', owner, section], enabled: !plan, gcTime: 0, retry: false,
+    queryKey: ['card', owner, section], gcTime: 0, retry: false,
     queryFn: async () => {
       const suffix = '?branchId=' + owner.branchId;
       switch (section) {
@@ -37,26 +38,24 @@ export function Records({ owner, protocol, clear, active, select }: { active: Se
   });
   const result = query.data;
   const protocols = result?.section === 'protocols' ? result.data.filter(p => p.final && belongs(p, owner) && (!id || p.id === id)) : [];
-  const items = result?.section === 'protocols' ? protocols.map(p =>
+  const items = result?.section === 'protocols' ? protocols.sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map(p =>
     <Card key={p.id}>
-      <SourceBadge source={p.source} />
-      <Text style={font.h2}>{p.title}</Text>
-      <Text style={font.small}>{p.doctorName} · {p.createdAt.slice(0,10)}</Text>
-      {p.source === 'local' && !p.syncedToMis && <Text style={font.small}>Хранится отдельно от МИС</Text>}
-      {!id && protocols.length > 1 &&
-        <ChoiceChip label={expanded === p.id ? 'Свернуть' : 'Читать протокол'} selected={expanded === p.id}
-          onPress={() => setExpanded(expanded === p.id ? undefined : p.id)} />}
-      {(expanded === p.id || protocols.length === 1) && [...p.sections].sort((a,b) => a.order - b.order).map(s => <View key={s.order} style={{ gap: space.sm, padding: space.md, backgroundColor: colors.tint, borderRadius: radius.md }}>
-        <Text style={{ ...font.h2, color: colors.primary }}>{s.title}</Text>
-        {s.fields.filter(f => f.value?.trim()).map(f => <View key={f.key}>
-          <Text style={font.small}>{f.label}</Text>
-          <Text style={font.body}>{f.value}{f.unit ? ' ' + f.unit : ''}</Text>
-        </View>)}
-      </View>)}
+      {expanded === p.id || protocols.length === 1 ? <ProtocolView protocol={p} /> : <>
+        <Text style={font.h2}>{p.title}</Text>
+        <Text style={font.small}>{dateTimeAlmaty(p.createdAt)} · {p.doctorName}</Text>
+        <SourceBadge source={p.source} />
+      </>}
+      {protocols.length > 1 && <ChoiceChip label={expanded === p.id ? 'Свернуть' : 'Читать протокол'}
+        selected={expanded === p.id} onPress={() => setExpanded(expanded === p.id ? undefined : p.id)} />}
     </Card>) :
-    result?.section === 'documents' ? result.data.filter(d => d.branchId === owner.branchId).map(d =>
-      <Card key={d.id}><SourceBadge source={d.source} /><Text style={font.h2}>{d.title}</Text>
-        <Text style={font.small}>{d.date} · {d.mimeType} · Предпросмотр недоступен</Text></Card>) :
+    result?.section === 'documents' ? result.data.filter(d => d.branchId === owner.branchId)
+      .sort((a,b) => b.date.localeCompare(a.date)).map((d,i,list) =>
+      <View key={d.id} style={{gap:space.sm}}>
+        {list[i-1]?.date !== d.date && <Text accessibilityRole="header" style={font.h2}>{dayMonth(d.date)} {d.date.slice(0,4)}</Text>}
+        <Card><SourceBadge source={d.source} /><Text style={font.h2}>{d.title}</Text>
+          <Text style={font.small}>{d.kind === 'study_media' ? 'Исследование' : d.kind === 'receipt' ? 'Чек' : 'Документ'} · Просмотр файла пока недоступен</Text>
+        </Card>
+      </View>) :
     result?.section === 'payments' ? result.data.filter(p => p.branchId === owner.branchId).map(p =>
       <Card key={p.id}><SourceBadge source={p.source} /><Text style={font.h2}>
         {({ income: 'Оплата', refund: 'Возврат', expense: 'Расход' })[p.kind]} · {p.amount.toLocaleString('ru-RU')} ₸</Text>
@@ -68,18 +67,17 @@ export function Records({ owner, protocol, clear, active, select }: { active: Se
       <Card key={n.id}><Text style={font.h2}>{n.title}</Text><Text style={font.body}>{n.body}</Text>
         <Text style={font.small}>{n.createdAt.slice(0,10)}</Text></Card>) : [];
   return <>
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-      <ChoiceChip label="Мой план" selected={plan} onPress={() => { clear(); setLinked(undefined); select('plan'); }} />
-      {(Object.keys(sections) as Section[]).map(k => <ChoiceChip key={k} label={sections[k]} selected={!plan && section === k} onPress={() => { clear(); setLinked(undefined); select(k); }} />)}
-    </View>
-    {plan ? <Plan owner={owner} openProtocol={pid => { setLinked(pid); select('protocols'); }} /> : <>
-    {!!id && <ChoiceChip label="Все протоколы" selected={false} onPress={() => { clear(); setLinked(undefined); }} />}
-    {section === 'notifications' && <Text style={font.small}>По всем филиалам аккаунта</Text>}
+    {!id && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
+      <ChoiceChip label="История визитов" selected={false} onPress={openVisits} />
+      {(Object.keys(sections) as Section[]).map(k => <ChoiceChip key={k} label={sections[k]} selected={section === k} onPress={() => { clear(); setExpanded(undefined); select(k); }} />)}
+    </View>}
+    {!!id && <ChoiceChip label="Все протоколы" selected={false} onPress={() => { clear(); }} />}
+    {section === 'notifications' && query.isSuccess && <Text style={font.small}>По всем филиалам аккаунта</Text>}
     {query.isPending ? <Loading /> : query.isError ?
-      query.error instanceof ApiError && query.error.status === 404 ? <Empty text="Раздел пока недоступен. Уточните информацию в клинике." /> :
+      query.error instanceof ApiError && query.error.status === 404 ? section === 'notifications' ?
+        <Reminders owner={owner} openPlan={openPlan} upcoming={upcoming} /> : <Empty text="Раздел пока недоступен. Уточните информацию в клинике." /> :
         <ErrorState error={query.error} onRetry={() => query.refetch()} /> :
       items.length ? <>{section === 'notifications' && result && <SourceBadge source={result.meta.source} />}{items}</> :
         <>{result && <SourceBadge source={result.meta.source} />}<Empty text={id ? 'Этот протокол пока недоступен в выбранном филиале.' : 'Пока нет данных в этом разделе.'} /></>}
-    </>}
   </>;
 }

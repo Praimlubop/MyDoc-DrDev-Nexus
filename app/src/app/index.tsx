@@ -1,50 +1,76 @@
+import { todayAlmaty, dayNumber, weekdayShort } from '../ui/format';
+import { AppearanceLink } from '../ui/AppearanceLink';
+import { useHealth } from '../api/auth';
 import { Hero, Icon } from '../ui/Identity';
 import { useSession } from '../auth/session';
 /** Гостевой вход: список клиник без регистрации («пусть заходят все»). */
-import { router } from 'expo-router';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Redirect, router } from 'expo-router';
+import { FlatList, Pressable, useWindowDimensions, StyleSheet, Text, View } from 'react-native';
 import { useClinics } from '../api/public';
-import { SourceBadge } from '../ui/SourceBadge';
+import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../ui/States';
-import { colors, font, radius, space } from '../ui/theme';
+import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
 export default function ClinicsScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / fontScale < 340;
+  const today = todayAlmaty();
   const patient = useSession(s => s.session?.activeRole === 'patient');
+  const doctor = useSession(s => s.session?.activeRole === 'doctor');
+  const ready = useSession(s => s.ready);
+  const health = useHealth();
   const q = useClinics();
+  if (!ready) return <Loading />;
+  if (doctor) return <Redirect href="/doctor" />;
   if (q.isPending) return <Loading />;
-  if (q.isError) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
+  if (q.isError) return <View style={{flex:1,padding:space.lg}}>
+    <AppearanceLink />
+    <ErrorState error={q.error} onRetry={() => q.refetch()} />
+  </View>;
   const clinics = q.data.data;
   return (
     <FlatList
       contentContainerStyle={styles.list}
       data={clinics}
       keyExtractor={(c) => `${c.tenantId}:${c.branchId}`}
+      ListFooterComponent={<View style={{marginTop:space.xl}}><AppearanceLink /></View>}
       ListEmptyComponent={<Empty text="Клиники пока не подключены." />}
       ListHeaderComponent={
-        <View style={{ gap: space.lg }}>
-          <Hero>
-            <Text accessibilityRole="header" style={{ ...font.title, color: colors.surface }}>{patient ? 'Ваши визиты' : 'Запись на приём'}</Text>
-            {patient ? <>
-              <Pressable accessibilityRole="button" onPress={() => router.push('/patient')} style={({ pressed }) => [styles.entry, pressed && { opacity: 0.8 }]}>
-                <Text style={{ ...font.body, fontWeight: '700' }}>Мой кабинет</Text><Icon name="Далее" />
-              </Pressable>
-            </> : <Text style={{ ...font.body, color: colors.surface }}>Выберите врача и время. Войти можно при подтверждении.</Text>}
-          </Hero>
+        <View style={{ gap: space.lg, marginBottom:space.md }}>
+          <Text accessibilityRole="header" style={font.large}>{patient ? 'Ваше здоровье' : 'Запись на приём'}</Text>
+          {health.data?.data.instance === 'backup' && <Text style={font.small}>Резервный сервер</Text>}
+          {patient ? <Hero>
+            <Pressable accessibilityRole="button" onPress={() => router.push('/patient')} style={({ pressed }) => [styles.entry, pressed && { opacity: 0.8 }]}>
+              <Text style={{ ...font.body, flex:1, fontWeight:'600' }}>К визитам и маршруту</Text><Icon name="Далее" />
+            </Pressable>
+          </Hero> :
+          <View style={styles.intro}>
+            <View style={{flex:1,gap:space.sm}}>
+              <Text style={{ ...font.h2, color:colors.onJourney }}>Без регистрации</Text>
+              <Text style={{ ...font.body, color:colors.onJourney }}>Выберите врача и время. Войти можно при подтверждении.</Text>
+            </View>
+            {!compact && <View accessible accessibilityLabel={'Сегодня по времени клиники, ' + today} style={styles.calendar}>
+              <View style={styles.cap}><Text style={{ ...font.small,color:colors.primaryText,fontWeight:'700' }}>{weekdayShort(today).toUpperCase()}</Text></View>
+              <Text style={{...font.large,color:colors.text}}>{dayNumber(today)}</Text>
+            </View>}
+          </View>}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
             <Text style={font.h2}>Выберите филиал</Text>
-            <SourceBadge source={q.data.meta.source} />
+            {health.data?.data.demoMode ? <DemoBadge /> : <SourceBadge source={q.data.meta.source} />}
           </View>
         </View>
       }
-      renderItem={({ item }) => (
-        <Pressable onPress={() => router.push({ pathname: '/clinic/[branchId]', params: { branchId: String(item.branchId) } })} style={({ pressed }) => [styles.card, pressed && { backgroundColor: colors.tint }]} accessibilityRole="button">
+      renderItem={({ item, index }) => (
+        <Pressable onPress={() => router.push({ pathname: '/clinic/[branchId]', params: { branchId: String(item.branchId) } })} style={({ pressed }) => [styles.card, index === 0 && styles.top, index === clinics.length - 1 && styles.bottom, pressed && { backgroundColor: colors.tint }]} accessibilityRole="button">
             <View style={styles.mark}><Icon name="Плюс" color={item.accentColor} /></View>
-            <View style={styles.cardBody}>
+            <View style={[styles.cardBody, index > 0 && styles.separator]}>
               <Text style={font.h2}>{item.name}</Text>
               <Text style={font.small}>{item.tenantName}</Text>
               {!!item.address && <Text style={font.body}>{item.address}</Text>}
             </View>
-            <Icon name="Далее" />
+            <Icon name="Далее" color={colors.textMuted} />
           </Pressable>
 
       )}
@@ -52,18 +78,22 @@ export default function ClinicsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  list: { padding: space.lg, paddingBottom: 55, gap: space.md },
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
+  list: { padding: space.lg, paddingBottom: 55, paddingTop:space.sm },
+  intro: { backgroundColor:colors.journey, padding:20, borderRadius:24, gap:16, flexDirection:'row',alignItems:'center' },
+  calendar: { width:68, paddingBottom:6, alignItems:'center', gap:3, borderRadius:16,
+    transform:[{rotate:'7deg'}], backgroundColor:colors.surface, boxShadow:'0 5px 12px rgba(43,24,52,0.12)' },
+  cap:{backgroundColor:colors.primary, width:'100%',paddingVertical:3,alignItems:'center',borderTopLeftRadius:16,borderTopRightRadius:16},
+  top:{borderTopLeftRadius:radius.lg,borderTopRightRadius:radius.lg},
+  bottom:{borderBottomLeftRadius:radius.lg,borderBottomRightRadius:radius.lg},
+  separator:{borderTopColor:colors.border,borderTopWidth:StyleSheet.hairlineWidth},
   mark: { padding: space.sm, backgroundColor: colors.tint, borderRadius: radius.md },
   entry: { flexDirection: 'row', justifyContent: 'space-between', minHeight: 50, alignItems: 'center', backgroundColor: colors.mint, borderRadius: radius.md, paddingHorizontal: space.lg },
   card: {
     alignItems: 'center', paddingHorizontal: space.md,
     flexDirection: 'row',
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
     overflow: 'hidden',
   },
-  cardBody: { padding: space.lg, gap: space.xs, flex: 1 },
-});
+  cardBody: { marginLeft:space.md, paddingVertical: space.lg, gap: space.xs, flex: 1 },
+}));

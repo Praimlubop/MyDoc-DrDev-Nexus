@@ -13,6 +13,9 @@ import { TenantRegistry, type Env } from './core/tenants.ts';
 import { MyDocError } from './mydoc/client.ts';
 import { authRoutes } from './routes/auth.ts';
 import { bookingRoutes } from './routes/booking.ts';
+import { protocolRoutes } from './routes/protocols.ts';
+import { doctorRoutes } from './routes/doctor.ts';
+import { careRoutes } from './routes/care.ts';
 import { publicRoutes } from './routes/public.ts';
 
 export interface AppDeps {
@@ -42,7 +45,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const demoPassword = env.DEMO_PASSWORD && env.DEMO_PASSWORD.length >= 8 ? env.DEMO_PASSWORD : undefined;
   if (demoMode && env.DEMO_PASSWORD && !demoPassword) console.warn('DEMO_PASSWORD короче 8 символов: демо-пароль выключен.');
   if (demoMode && demoPhones.size === 0) console.warn('DEMO_PHONES пуст: демо-доступ не работает ни для одного номера.');
-  const trustProxy = env.TRUST_PROXY === '1';
+  const trustProxy = env.TRUST_PROXY === 'cloudflare' ? 'cloudflare' : env.TRUST_PROXY === '1';
   const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
 
@@ -71,6 +74,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
           ...(demoMode
             ? { demo: { patientLogin: !!demoAccounts.patient, doctorLogin: !!demoAccounts.doctor, ...(demoGuestPhone ? { guestPhone: demoGuestPhone } : {}) } }
             : {}),
+          instance: env.GATEWAY_INSTANCE === 'backup' ? 'backup' : 'primary',
           tenants: registry.all().map((t) => ({ id: t.config.id, stats: t.client.stats })),
         },
         { source: 'live' },
@@ -84,6 +88,10 @@ export function createApp(env: Env, deps: AppDeps = {}) {
     '/v1',
     bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 5), now: deps.now }),
   );
+
+  app.route('/v1', protocolRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', doctorRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', careRoutes({ registry, sessions, store, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));
 

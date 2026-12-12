@@ -1,4 +1,4 @@
-import type { Appointment, CareStep, PatientProfile, Service, SlotOffer } from '../../../../contracts/api';
+import type { Appointment, CareStep, PatientProfile, Service } from '../../../../contracts/api';
 
 export type RecordKey = PatientProfile['records'][number];
 export function belongs(row: RecordKey, owner: RecordKey) {
@@ -13,17 +13,32 @@ export function canMove(visit: Appointment, now: number) {
 
 export function matchedService(step: CareStep, owner: RecordKey, catalog: Service[]) {
   const match = step.match;
-  if (!belongs(step, owner) || step.status !== 'confirmed' || step.appointmentId ||
+  if (!belongs(step, owner) || step.status !== 'confirmed' || step.appointmentId != null || !step.id || !validRange(step) ||
       !step.quote.trim() || !match || match.branchId !== owner.branchId) return null;
   const services = catalog.filter(s => s.online && s.branchId === owner.branchId &&
     s.id === match.serviceId && s.name === match.serviceName);
   return services.length === 1 ? services[0] : null;
 }
 
-export function eligible(offer: SlotOffer, step: CareStep, service: Service, now: number) {
-  return offer.status === 'open' && Date.parse(offer.expiresAt) > now &&
-    Date.parse(offer.day + 'T' + offer.timeFrom + ':00+05:00') > now &&
-    offer.stepId === step.id && offer.branchId === step.branchId && offer.serviceId === service.id &&
-    offer.serviceName === service.name && (!step.dueFrom || offer.day >= step.dueFrom) &&
-    (!step.dueTo || offer.day <= step.dueTo);
+function validDate(value: string) {
+  const time = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+export function validRange(step: CareStep) {
+  return (step.dueFrom == null || validDate(step.dueFrom)) &&
+    (step.dueTo == null || validDate(step.dueTo)) &&
+    (!step.dueFrom || !step.dueTo || step.dueFrom <= step.dueTo);
+}
+
+export function withinStep(day: string, step: CareStep) {
+  return validRange(step) && validDate(day) && (!step.dueFrom || day >= step.dueFrom) &&
+    (!step.dueTo || day <= step.dueTo);
+}
+
+export function patientSteps(steps: CareStep[], owner: RecordKey) {
+  const priority = { overdue: 0, confirmed: 1, booked: 2, done: 3, suggested: 4, dismissed: 5 };
+  return steps.filter(s => belongs(s, owner) && ['confirmed','overdue','booked','done'].includes(s.status))
+    .sort((a,b) => priority[a.status] - priority[b.status] ||
+      (a.dueTo || '9999-12-31').localeCompare(b.dueTo || '9999-12-31'));
 }

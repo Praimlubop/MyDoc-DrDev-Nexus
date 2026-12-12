@@ -3,13 +3,13 @@ import { dayLabel, Schedule } from '../booking/Schedule';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Text, View } from 'react-native';
-import type { Appointment, CancelRequest, RescheduleRequest } from '../../../../contracts/api';
+import type { Protocol, Appointment, CancelRequest, RescheduleRequest } from '../../../../contracts/api';
 import { api } from '../../api/client';
 import { useDoctors, useServices, useSlots } from '../../api/public';
 import { Button, Card, ChoiceChip } from '../../ui/Controls';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { colors, font, space } from '../../ui/theme';
+import { space, useTheme } from '../../ui/theme';
 import { waitForResponse } from '../booking/recovery';
 
 import { belongs, canMove, type RecordKey } from './rules';
@@ -18,9 +18,10 @@ const status = { waiting: 'Запланирован', confirmed: 'Подтвер
   cancelled: 'Отменён', no_show: 'Пропущен', prepaid: 'Предоплачен' };
 const row = { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm } as const;
 
-export function Visits({ owner, home }: { owner: RecordKey; home: boolean }) {
+export function Visits({ owner, home, initialPast = false, address, openProtocol }: { address?: string | null; openProtocol: (id:string) => void; initialPast?: boolean; owner: RecordKey; home: boolean }) {
+  const { colors, font } = useTheme();
   const [cancelled, setCancelled] = useState<Appointment>();
-  const [past, setPast] = useState(false);
+  const [past, setPast] = useState(initialPast);
   const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState('');
   const scope = past ? 'past' : 'upcoming';
@@ -28,12 +29,18 @@ export function Visits({ owner, home }: { owner: RecordKey; home: boolean }) {
     queryKey: ['visits', owner, scope], gcTime: 0, retry: false,
     queryFn: () => waitForResponse(api.get<Appointment[]>('/patient/appointments?scope=' + scope + '&branchId=' + owner.branchId)),
   });
-  const visits = (query.data?.data ?? []).filter(a => belongs(a, owner));
+  const protocols = useQuery({
+    queryKey: ['card', owner, 'protocols'], enabled: past, gcTime: 0, retry: false,
+    queryFn: async () => ({ section: 'protocols' as const, ...await api.get<Protocol[]>('/patient/protocols?branchId=' + owner.branchId) }),
+  });
+  const visits = (query.data?.data ?? []).filter(a => belongs(a, owner))
+    .sort((a,b) => (past ? -1 : 1) * (a.day + a.timeFrom).localeCompare(b.day + b.timeFrom));
   return <>
     {home ? <Text style={font.h2}>Ближайший приём</Text> : <View style={row}>
       <ChoiceChip label="Предстоящие" selected={!past} onPress={() => { setPast(false); setNotice(''); setCancelled(undefined); }} />
       <ChoiceChip label="История" selected={past} onPress={() => { setPast(true); setNotice(''); setCancelled(undefined); }} />
     </View>}
+    {past && protocols.isError && <ErrorState error={protocols.error} onRetry={() => protocols.refetch()} />}
     {!!notice && <View style={{ gap: space.sm }}>
       <Text accessibilityLiveRegion="polite" style={font.body}>{notice}</Text>
       {failed && <Button label="Обновить записи" busy={query.isFetching} onPress={() => {
@@ -47,13 +54,18 @@ export function Visits({ owner, home }: { owner: RecordKey; home: boolean }) {
       <ChoiceChip label="Закрыть расписание" selected={false} onPress={() => setCancelled(undefined)} />
     </Card>}
     {query.isPending ? <Loading /> : query.isError ? <ErrorState error={query.error} onRetry={() => query.refetch()} /> :
-      !visits.length ? cancelled ? null : <><SourceBadge source={query.data.meta.source} /><Empty text={past ? 'В истории пока нет записей.' : 'Нет ближайших записей в этом филиале.'} /></> :
+      !visits.length ? cancelled ? null : home ? <Text style={font.small}>В этом филиале пока нет предстоящих визитов.</Text> : <><SourceBadge source={query.data.meta.source} /><Empty text={past ? 'В истории пока нет записей.' : 'Нет ближайших записей в этом филиале.'} /></> :
       visits.slice(0, home ? 1 : undefined).map(a => <Card key={a.id}>
         <SourceBadge source={a.source} />
         <Text style={{ ...font.h2, color: colors.primary }}>{dayLabel(a.day)} {a.day.slice(0,4)} · {a.timeFrom}–{a.timeTo}</Text>
         <Text style={font.h2}>{a.services.map(s => s.name).join(', ')}</Text>
         <Text style={font.body}>{a.doctorName}</Text>
         <Text style={font.small}>{a.visitState === 'completed' ? 'Завершён' : status[a.status]} · {a.totalPrice.toLocaleString('ru-RU')} ₸</Text>
+        {!past && !!address && <Text style={font.small}>{address}</Text>}
+        {past && protocols.data?.data.filter(p => p.final && belongs(p,owner) && p.appointmentId === a.id &&
+          (p.appointmentLink === 'exact' || p.appointmentLink === 'inferred')).map(p =>
+          <ChoiceChip key={p.id} label={p.title + (p.appointmentLink === 'inferred' ? ' · по дате и врачу' : ' · протокол')}
+            selected={false} onPress={() => openProtocol(p.id)} />)}
         {!past && !query.isFetching && canMove(a, query.dataUpdatedAt) &&
           <Change visit={a} notify={(text, error) => { setNotice(text); setFailed(!!error); }} onCancel={setCancelled} />}
       </Card>)}
@@ -62,10 +74,11 @@ export function Visits({ owner, home }: { owner: RecordKey; home: boolean }) {
 
 type Reason = NonNullable<CancelRequest['reason']>;
 const reasons: Record<Reason,string> = {
-  patient_changed_plans: 'Изменились планы', feeling_better: 'Стало лучше', other: 'Другая причина',
+  inconvenient_time: 'Неудобное время', patient_changed_plans: 'Изменились планы', feeling_better: 'Стало лучше', other: 'Другая причина',
 };
 
 function Change({ visit, notify, onCancel }: { onCancel: (v?: Appointment) => void; visit: Appointment; notify: (text: string, error?: boolean) => void }) {
+  const { font } = useTheme();
   const [reason, setReason] = useState<Reason>();
   const [mode, setMode] = useState<'move' | 'cancel'>();
   const [busy, setBusy] = useState(false);
@@ -88,7 +101,7 @@ function Change({ visit, notify, onCancel }: { onCancel: (v?: Appointment) => vo
       notify('Изменение не подтверждено. Проверьте актуальное время в списке записей или свяжитесь с клиникой.', true);
     } finally {
       setMode(undefined);
-      void Promise.all(['visits','slots'].map(k => cache.invalidateQueries({ queryKey: [k] })));
+      void Promise.all(['visits','slots','plan'].map(k => cache.invalidateQueries({ queryKey: [k] })));
       setBusy(false);
       lock.current = false;
     }
@@ -114,6 +127,7 @@ function Change({ visit, notify, onCancel }: { onCancel: (v?: Appointment) => vo
 }
 
 function Move({ visit, submit }: { visit: Appointment; submit: (body: RescheduleRequest) => void }) {
+  const { font } = useTheme();
   const [date, setDate] = useState<string>();
   const [time, setTime] = useState('');
   const serviceIds = visit.services.map(s => s.id);
@@ -135,6 +149,7 @@ function Move({ visit, submit }: { visit: Appointment; submit: (body: Reschedule
 }
 
 function Rebook({ visit }: { visit: Appointment }) {
+  const { font } = useTheme();
   const services = useServices(visit.branchId);
   const ids = visit.services.map(s => s.id);
   const doctors = useDoctors(visit.branchId, ids);

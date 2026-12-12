@@ -12,16 +12,18 @@ import { api, ApiError } from '../../api/client';
 import { useClinics } from '../../api/public';
 import { useSession } from '../../auth/session';
 import { Button, Card, ChoiceChip, Field } from '../../ui/Controls';
-import { SourceBadge } from '../../ui/SourceBadge';
-import { colors, font, space } from '../../ui/theme';
+import { DemoBadge, SourceBadge } from '../../ui/SourceBadge';
+import { space, useTheme } from '../../ui/theme';
 
 type Props = { slot: Omit<CreateAppointmentRequest, 'idempotencyKey'>; summary: string; close: () => void; demo: boolean };
 
 export function Confirm({ slot, summary, close, demo }: Props) {
+  const { colors, font } = useTheme();
   const reduced = useReducedMotion();
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
   const health = useHealth();
+  const training = health.data?.data.demoMode ?? demo;
   const clinic = useClinics().data?.data.find(c => c.branchId === slot.branchId);
   const cache = useQueryClient();
   const [phone, setPhone] = useState('');
@@ -118,7 +120,7 @@ export function Confirm({ slot, summary, close, demo }: Props) {
 
   const done = () => {
     close();
-    for (const k of ['visits', 'plan', 'offers']) void cache.invalidateQueries({ queryKey: [k] });
+    for (const k of ['visits', 'plan']) void cache.invalidateQueries({ queryKey: [k] });
     router.replace({ pathname: '/patient', params: { branchId: slot.branchId } });
   };
   const back = () => { if (!lock.current) { if (result) done(); else { close(); if (taken) void cache.invalidateQueries({ queryKey: ['slots', slot.branchId] }); } } };
@@ -127,13 +129,14 @@ export function Confirm({ slot, summary, close, demo }: Props) {
       <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
         <Text style={font.title}>{found ? 'Запись найдена' : result ? 'Запись создана' : 'Подтверждение записи'}</Text>
         <Card>
-          {result ? <SourceBadge source={result.source} /> : demo && <SourceBadge source="local" />}
+          {training && <DemoBadge />}
+          {result && <SourceBadge source={result.source} />}
           <View style={{ borderLeftWidth: 4, borderLeftColor: clinic?.accentColor ?? colors.primary, paddingLeft: space.sm }}>
             <Text style={font.small}>{clinic ? clinic.tenantName + ' · ' + clinic.name : 'Филиал ' + slot.branchId}</Text>
             <Text style={font.h2}>{summary}</Text>
           </View>
-          <Text style={font.small}>{(result ? result.source !== 'live' : demo) ? 'Учебный сценарий. Используйте только вымышленные данные.' :
-            result ? 'Запись зарегистрирована в клинике.' : 'После подтверждения запись поступит в клинику.'}</Text>
+          <Text style={font.small}>{training ? 'Учебный сценарий. Используйте только вымышленные данные.' :
+            result ? result.source === 'live' ? 'Запись зарегистрирована в клинике.' : 'Запись сохранена в приложении.' : 'После подтверждения запись поступит в клинику.'}</Text>
         </Card>
         {result ? <Button label="Мои записи" onPress={done} /> : <>
           {session?.activeRole === 'doctor' ? <Text style={font.body}>Переключитесь на роль пациента в профиле.</Text> : <>

@@ -1,6 +1,7 @@
-import { AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
+import { selectionAsync } from 'expo-haptics';
+import { useWindowDimensions, AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
-import { colors, font, space } from './theme';
+import { space, makeStyles, useTheme } from './theme';
 
 export function useReducedMotion() {
   const [reduced, setReduced] = useState(true);
@@ -16,9 +17,11 @@ export function useReducedMotion() {
   return reduced;
 }
 
-export const tabs = ['Главная', 'Записи', 'Медкарта', 'Профиль'] as const;
+export const tabs = ['Главная', 'Записи', 'Маршрут', 'Медкарта', 'Профиль'] as const;
 type IconName = typeof tabs[number] | 'Плюс' | 'Далее';
-export function Icon({ name, color = colors.primary }: { name: IconName; color?: string }) {
+export function Icon({ name, color: supplied }: { name: IconName; color?: string }) {
+  const { colors } = useTheme();
+  const color = supplied ?? colors.primary;
   const line = (x: number, y: number, width: number, angle = 0) =>
     <View style={{ position: 'absolute', left: x, top: y, width, height: 2, borderRadius: 2,
       transform: [{ rotate: angle + 'deg' }], backgroundColor: color }} />;
@@ -27,6 +30,7 @@ export function Icon({ name, color = colors.primary }: { name: IconName; color?:
   return <View accessible={false} importantForAccessibility="no-hide-descendants" style={{ width: 24, height: 24 }}>
     {name === 'Главная' ? <>{line(0,6,14,-40)}{line(10,6,14,40)}{line(-2,15,12,90)}{line(14,15,12,90)}{line(3,20,18)}{line(9,17,6,90)}</> :
       name === 'Записи' ? <>{box(2,4,20,18,4)}{line(4,3,6,90)}{line(14,3,6,90)}{line(3,9,18)}{line(7,14,4)}</> :
+      name === 'Маршрут' ? <>{box(1,15,7,7,4)}{box(16,2,7,7,4)}{line(5,11,14,-44)}</> :
       name === 'Медкарта' ? <>{box(3,2,18,20,4)}{line(8,11,8)}{line(8,11,8,90)}</> :
       name === 'Профиль' ? <>{box(7,1,10,10,5)}{box(3,13,18,9,5)}</> :
       name === 'Далее' ? <>{line(7,8,10,45)}{line(7,14,10,-45)}</> :
@@ -35,6 +39,8 @@ export function Icon({ name, color = colors.primary }: { name: IconName; color?:
 }
 
 export function Hero({ children }: { children: ReactNode }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   return <View style={styles.hero}>
     {[0,1,2].map(i => <View pointerEvents="none" key={i} style={[styles.orbit, { right: -96 + i * 13 }]} />)}
     <View style={styles.brand}>
@@ -46,25 +52,30 @@ export function Hero({ children }: { children: ReactNode }) {
 }
 
 export function TabBar({ active, select }: { active: string; select: (tab: string) => void }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
+  const reduced = useReducedMotion();
+  const {width,fontScale} = useWindowDimensions();
+  const iconOnly = width / fontScale < 316;
   return <View style={{ flexDirection: 'row' }}>
     {tabs.map(t => {
       const selected = t === active;
       const color = selected ? colors.primary : colors.textMuted;
       return <Pressable key={t} accessibilityRole="tab" accessibilityLabel={t} accessibilityState={{ selected }}
-        onPress={() => select(t)} style={({ pressed }) => [styles.tab, pressed && { opacity: 0.65 }]}>
+        onPress={() => { if (!reduced && !selected) void selectionAsync().catch(() => {}); select(t); }} style={({ pressed }) => [styles.tab, pressed && { opacity: 0.65 }]}>
         <View style={[styles.icon, selected && { backgroundColor: colors.tint }]}><Icon name={t} color={color} /></View>
-        <Text style={{ color, fontSize: 13, textAlign: 'center', fontWeight: selected ? '700' : '500' }}>{t}</Text>
+        {!iconOnly && <Text style={{ color, fontSize: 12, textAlign: 'center', fontWeight: selected ? '700' : '500' }}>{t === 'Записи' ? 'Запись' : t}</Text>}
       </Pressable>;
     })}
   </View>;
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   hero: { padding: 20, gap: space.md, backgroundColor: colors.ink, borderRadius: 24, overflow: 'hidden' },
   orbit: { position: 'absolute', top: -50, width: 169, height: 226, borderRadius: 100, borderWidth: 2,
-    borderColor: '#20616A', transform: [{ rotate: '33deg' }] },
+    borderColor: colors.ornament, transform: [{ rotate: '33deg' }] },
   brand: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   logo: { backgroundColor: colors.mint, borderRadius: 9, padding: 2 },
-  tab: { flex: 1, minHeight: 54, alignItems: 'center', gap: 3 },
-  icon: { paddingHorizontal: 15, paddingVertical: 4, borderRadius: 20 },
-});
+  tab: { flex: 1, minHeight: 54, justifyContent: 'center', alignItems: 'center', gap: 3 },
+  icon: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20 },
+}));

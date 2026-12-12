@@ -8,12 +8,15 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import type { Role } from '../../../contracts/api';
 import { demoLogin, formatPhone, loginWithPassword, normalizePhone, requestCode, useHealth, verifyCode } from '../api/auth';
 import { ApiError } from '../api/client';
-import { SourceBadge } from '../ui/SourceBadge';
-import { colors, font, radius, space } from '../ui/theme';
+import { useSession } from '../auth/session';
+import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
+import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
 type Mode = 'password' | 'code';
 
 export default function LoginScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const health = useHealth();
   const demo = health.data?.data.demo;
   const [role, setRole] = useState<Role>('patient');
@@ -41,7 +44,8 @@ export default function LoginScreen() {
     }
   }
 
-  const done = () => router.replace('/profile');
+  // Врач попадает сразу в расписание, пациент — в профиль.
+  const done = () => router.replace(useSession.getState().session?.activeRole === 'doctor' ? '/doctor' : '/profile');
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -176,7 +180,7 @@ export default function LoginScreen() {
           <View style={styles.demoCard}>
             <View style={styles.row}>
               <Text style={font.h2}>Проверка для жюри</Text>
-              <SourceBadge source="local" />
+              <DemoBadge />
             </View>
             <Text style={font.small}>Вход без пароля в тестовые аккаунты стенда MyDoc. Данные синтетические, реальных пациентов здесь нет.</Text>
             {demo.patientLogin ? (
@@ -193,6 +197,8 @@ export default function LoginScreen() {
 }
 
 function PrimaryButton({ title, onPress, disabled, busy }: { title: string; onPress: () => void; disabled?: boolean; busy?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable
       onPress={onPress}
@@ -207,6 +213,8 @@ function PrimaryButton({ title, onPress, disabled, busy }: { title: string; onPr
 }
 
 function SecondaryButton({ title, onPress, disabled, busy }: { title: string; onPress: () => void; disabled?: boolean; busy?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable
       onPress={onPress}
@@ -220,7 +228,7 @@ function SecondaryButton({ title, onPress, disabled, busy }: { title: string; on
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex: { flex: 1 },
   page: { padding: space.xl, gap: space.lg, maxWidth: 480, width: '100%', alignSelf: 'center' },
   segment: { flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.md, padding: 3 },
@@ -253,4 +261,4 @@ const styles = StyleSheet.create({
   linkText: { color: colors.primary, fontSize: 15, fontWeight: '500' },
   error: { color: colors.danger, fontSize: 15, textAlign: 'center' },
   demoCard: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: space.lg, gap: space.md, marginTop: space.sm },
-});
+}));
