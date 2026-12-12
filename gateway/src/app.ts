@@ -13,6 +13,8 @@ import { TenantRegistry, type Env } from './core/tenants.ts';
 import { MyDocError } from './mydoc/client.ts';
 import { authRoutes } from './routes/auth.ts';
 import { bookingRoutes } from './routes/booking.ts';
+import { protocolRoutes } from './routes/protocols.ts';
+import { doctorRoutes } from './routes/doctor.ts';
 import { publicRoutes } from './routes/public.ts';
 
 export interface AppDeps {
@@ -84,6 +86,9 @@ export function createApp(env: Env, deps: AppDeps = {}) {
     '/v1',
     bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 5), now: deps.now }),
   );
+
+  app.route('/v1', protocolRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', doctorRoutes({ registry, sessions, store, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));
 
