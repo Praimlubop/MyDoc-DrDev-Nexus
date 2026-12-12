@@ -19,8 +19,10 @@ import type {
   OtpVerifyRequest,
   PasswordLoginRequest,
   Role,
+  SetPasswordRequest,
 } from '../../../contracts/api.ts';
-import { checkPassword, hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
+import { getCredential, passwordProblem, setCredential, verifyCredential } from '../core/credentials.ts';
+import { hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope } from '../core/http.ts';
 import { doctorProfile, patientProfile, resolveIdentity, type Identity } from '../core/identity.ts';
 import { sessionOf, unauthenticated, type AuthVars, type Sessions } from '../core/session.ts';
@@ -44,13 +46,14 @@ export interface AuthDeps {
 }
 
 const LOCK = { maxFails: 5, lockMs: 5 * 60_000 };
+/** Сколько после входа по коду можно задать пароль без текущего. */
+const FRESH_OTP_MS = 15 * 60_000;
 const OTP = { ttlMs: 5 * 60_000, maxAttempts: 5, maxPerWindow: 3, windowMs: 10 * 60_000 };
 export const BOOKING_TICKET_TTL_MS = 20 * 60_000;
 
 interface Attempts { fails: number; lockedUntil: number }
 interface OtpRecord { id: string; phone: string; role: Role; purpose: 'login' | 'booking'; hash: string; expiresAt: number; attempts: number }
 interface OtpWindow { sent: number[] }
-export interface Credential { phone: string; role: Role; hash: string; updatedAt: number }
 
 const tooMany = () => new GatewayError('RATE_LIMITED', 429, 'Слишком много попыток. Попробуйте через 5 минут.');
 const wrongLogin = () => unauthenticated('Неверный телефон или пароль.');
@@ -105,11 +108,13 @@ export function authRoutes(deps: AuthDeps) {
 
     const identity = await resolveIdentity(deps.registry, phone);
     const exists = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
-    const cred = store.get<Credential>('credentials', `${role}:${phone}`);
     let ok = false;
     let demo = false;
-    if (exists && cred) ok = await checkPassword(password, cred.hash);
-    else if (exists && isDemoPhone(phone) && deps.demoPassword) ok = demo = safeEqual(password, deps.demoPassword);
+    const cred = exists ? getCredential(store, role, phone) : undefined;
+    if (cred) ok = await verifyCredential(store, role, phone, password);
+    // Демо-пароль тестового аккаунта работает, пока у номера нет своего пароля. Временный пароль после записи
+    // выдан автоматически, а не выбран человеком, — он демо-доступ не закрывает.
+    if (exists && !ok && (!cred || cred.temporary) && isDemoPhone(phone) && deps.demoPassword) ok = demo = safeEqual(password, deps.demoPassword);
     if (!ok) {
       fail(key);
       throw wrongLogin();
@@ -184,6 +189,37 @@ export function authRoutes(deps: AuthDeps) {
     return c.json(envelope(session, { source: 'local' }));
   });
 
+  /**
+   * Задать или сменить пароль активной роли. Без текущего пароля — только в первые 15 минут после входа по коду
+   * из WhatsApp (телефон подтверждён только что): так работают и первый пароль, и «Забыли пароль».
+   * Демо-вход без подтверждения телефона пароль не меняет. После смены остальные сессии этого номера закрываются.
+   */
+  r.post('/auth/password', sessions.require(), async (c) => {
+    const s = sessionOf(c);
+    const body = (await c.req.json().catch(() => ({}))) as Partial<SetPasswordRequest>;
+    const next = String(body.newPassword ?? '');
+    const problem = passwordProblem(next, s.phone);
+    if (problem) throw badRequest(problem);
+    if (s.authMethod === 'demo') throw new GatewayError('FORBIDDEN', 403, 'В демо-входе пароль не меняется. Войдите по коду из WhatsApp.');
+    const role = s.activeRole;
+    const key = `password:${role}:${s.phone}`;
+    checkLock(key);
+    const freshOtp = s.authMethod === 'otp' && now() - s.createdAt <= FRESH_OTP_MS;
+    if (!freshOtp) {
+      const current = String(body.currentPassword ?? '');
+      const cred = getCredential(store, role, s.phone);
+      const okCurrent = !!current && (cred ? await verifyCredential(store, role, s.phone, current) : isDemoPhone(s.phone) && !!deps.demoPassword && safeEqual(current, deps.demoPassword));
+      if (!okCurrent) {
+        fail(key);
+        throw new GatewayError('VALIDATION', 400, s.authMethod === 'otp' ? 'Введите текущий пароль или войдите по коду ещё раз.' : 'Неверный текущий пароль.');
+      }
+    }
+    success(key);
+    await setCredential(store, role, s.phone, next, now());
+    sessions.revokeOthers(s.phone, s.sid);
+    return c.json(envelope({ ok: true }, { source: 'local' }));
+  });
+
   r.post('/auth/refresh', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { refreshToken?: string };
     if (!body.refreshToken) throw unauthenticated();
@@ -208,7 +244,7 @@ export function authRoutes(deps: AuthDeps) {
       activeRole: s.activeRole,
       patient: s.roles.includes('patient') ? await patientProfile(deps.registry, s.phone) : undefined,
       doctor: s.roles.includes('doctor') ? await doctorProfile(deps.registry, s.doctors) : undefined,
-      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo },
+      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, hasPassword: !!getCredential(store, s.activeRole, s.phone) },
     };
     return c.json(envelope(me, { source: 'live' }));
   });

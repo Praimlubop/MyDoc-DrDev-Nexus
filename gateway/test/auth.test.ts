@@ -138,6 +138,54 @@ describe('вход по паролю', () => {
   });
 });
 
+describe('свой пароль', () => {
+  async function otpLogin(call: ReturnType<typeof makeApp>['call'], phone: string, role = 'patient') {
+    const otp = await call('POST', '/auth/otp', { phone, role });
+    return (await call('POST', '/auth/otp/verify', { otpId: otp.json.data.otpId, code: otp.json.data.demoCode })).json.data;
+  }
+
+  it('после входа по коду пациент задаёт пароль и входит им, остальные сессии закрываются', async () => {
+    const { call } = makeApp({ DEMO_MODE: '1' });
+    const other = await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' });
+    const s = await otpLogin(call, PATIENT_PHONE);
+    expect((await call('GET', '/me', undefined, s.accessToken)).json.data.auth.hasPassword).toBe(false);
+    for (const [bad, msg] of [['short1', '8 символов'], ['onlyletters', 'и цифры'], ['a0000001x', 'номер телефона']] as const) {
+      const r = await call('POST', '/auth/password', { newPassword: bad }, s.accessToken);
+      expect(r.status).toBe(400);
+      expect(r.json.error.message).toContain(msg);
+    }
+    expect((await call('POST', '/auth/password', { newPassword: 'Sunny-day-42' }, s.accessToken)).status).toBe(200);
+    expect((await call('GET', '/me', undefined, s.accessToken)).json.data.auth.hasPassword).toBe(true);
+    expect((await call('GET', '/me', undefined, other.json.data.accessToken)).status).toBe(401);
+    const login = await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'Sunny-day-42' });
+    expect(login.status).toBe(200);
+    // Свой пароль закрывает общий демо-пароль для этого номера.
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(401);
+  });
+
+  it('без свежего входа по коду нужен текущий пароль; демо-вход пароль не меняет', async () => {
+    const { call } = makeApp({ DEMO_MODE: '0' });
+    const { call: demoCall } = makeApp({ DEMO_PATIENT_PHONE: PATIENT_PHONE });
+    const demo = await demoCall('POST', '/auth/demo', { role: 'patient' });
+    expect((await demoCall('POST', '/auth/password', { newPassword: 'Sunny-day-42' }, demo.json.data.accessToken)).status).toBe(403);
+
+    const { call: c2 } = makeApp();
+    const s = await otpLogin(c2, DOCTOR_PHONE, 'doctor');
+    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-1' }, s.accessToken)).status).toBe(200);
+    clock += 16 * 60_000;
+    const login = await c2('POST', '/auth/login', { role: 'doctor', phone: DOCTOR_PHONE, password: 'Doctor-pass-1' });
+    expect(login.status).toBe(200);
+    const t = login.json.data.accessToken;
+    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-2' }, t)).status).toBe(400);
+    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-2', currentPassword: 'wrong-pass-1' }, t)).status).toBe(400);
+    expect((await c2('POST', '/auth/password', { newPassword: 'Doctor-pass-2', currentPassword: 'Doctor-pass-1' }, t)).status).toBe(200);
+    expect((await c2('POST', '/auth/login', { role: 'doctor', phone: DOCTOR_PHONE, password: 'Doctor-pass-1' })).status).toBe(401);
+    // Пароль врача не открывает роль пациента.
+    expect((await c2('POST', '/auth/login', { role: 'patient', phone: DOCTOR_PHONE, password: 'Doctor-pass-2' })).status).toBe(401);
+    void call;
+  });
+});
+
 describe('вход по коду', () => {
   it('код даёт обе роли тому, кто и врач, и пациент; роль переключается', async () => {
     const { call } = makeApp();
@@ -253,7 +301,7 @@ describe('демо-доступ только для тестовых аккау�
     expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(401);
     const own = await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'own-pass-123' });
     const me = await call('GET', '/me', undefined, own.json.data.accessToken);
-    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'password', demo: false });
+    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'password', demo: false, hasPassword: true });
   });
 
   it('вход демо-паролем помечен как демо; вход — локальный, профиль — из MyDoc', async () => {
@@ -261,7 +309,7 @@ describe('демо-доступ только для тестовых аккау�
     const { token } = await loginAs(ctx, 'patient', PATIENT_PHONE);
     const me = await ctx.call('GET', '/me', undefined, token);
     expect(me.json.meta.source).toBe('live');
-    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'password', demo: true });
+    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'password', demo: true, hasPassword: false });
     expect((await ctx.call('GET', '/health')).json.data.auth).toBe('gateway-local');
   });
 

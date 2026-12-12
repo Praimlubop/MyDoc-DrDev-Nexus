@@ -117,6 +117,11 @@ export class Sessions {
     this.deps.store.delete(COL, sid);
   }
 
+  /** Закрыть остальные сессии номера (после смены пароля). */
+  revokeOthers(phone: string, keepSid: string) {
+    for (const r of this.deps.store.values<SessionRecord>(COL)) if (r.phone === phone && r.sid !== keepSid) this.deps.store.delete(COL, r.sid);
+  }
+
   async fromAccessToken(token: string): Promise<SessionRecord> {
     const p = await verifyToken<{ sid: string; exp: number; t: string }>(this.deps.secret, token);
     if (!p || p.t !== 'a' || p.exp < this.now()) throw unauthenticated('Сессия истекла. Войдите снова.');

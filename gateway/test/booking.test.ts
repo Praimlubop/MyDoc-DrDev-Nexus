@@ -239,6 +239,8 @@ describe('запись гостя: личность проверяется до 
     expect(r.json.data.passwordIssued).toBe(true);
     expect(r.json.data.demoPassword).toMatch(/^[a-z2-9]{10}$/);
     expect((await call('POST', '/auth/login', { role: 'patient', phone: GUEST, password: r.json.data.demoPassword })).status).toBe(200);
+    // Автоматический временный пароль не закрывает демо-пароль тестового номера.
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: GUEST, password: 'demo-pass' })).status).toBe(200);
     expect(r.json.data.appointment).toMatchObject({ day: DAY, timeFrom: '12:00', doctorName: 'Врач Тестовый', status: 'waiting' });
     const post = writes.find((w) => w.method === 'POST')!;
     expect(post.body).toMatchObject({ cl_need_update: 0, cl_phone: GUEST, cl_iin: IIN_NEW, source: 55, service_ids: '10' });
@@ -441,7 +443,7 @@ describe('быстрый демо-вход', () => {
     expect(health.json.data.demo).toEqual({ patientLogin: true, doctorLogin: true, guestPhone: GUEST });
     const p = await call('POST', '/auth/demo', { role: 'patient' });
     const me = await call('GET', '/me', undefined, p.json.data.accessToken);
-    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'demo', demo: true });
+    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'demo', demo: true, hasPassword: false });
     expect(me.json.data.patient.records.map((x: any) => x.patientId)).toEqual([1001]);
     const d = await call('POST', '/auth/demo', { role: 'doctor' });
     expect(d.json.data.roles).toEqual(['doctor']);
