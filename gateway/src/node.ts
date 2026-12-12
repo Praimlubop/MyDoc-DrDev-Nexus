@@ -26,6 +26,15 @@ const store = new Store({
 
 const app = createApp(process.env, { store });
 
-serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
+const server = serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
   console.log(`MyDoc gateway: http://localhost:${info.port}/v1/health`);
 });
+
+// Облачная платформа при деплое шлёт SIGTERM: дописываем протоколы, шаги и сессии на диск до выхода.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(sig, () => {
+    store.flushNow();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}
