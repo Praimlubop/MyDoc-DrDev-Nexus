@@ -603,6 +603,7 @@ export const ROUTES = {
   saveProtocol: 'POST /v1/doctor/protocols', // SaveProtocolRequest → Protocol (local); черновик можно перезаписать, подписанный — 409
   doctorVisitProtocol: 'GET /v1/doctor/appointments/:id/protocol', // Protocol | null — протокол врача к своей записи
   suggestSteps: 'POST /v1/doctor/protocols/:id/care-steps/suggest', // → CareStep[]; id — local:uuid (свой подписанный) или mydoc:N; повтор заменяет только неразобранные
+  addStep: 'POST /v1/doctor/protocols/:id/care-steps', // {title, kind, serviceId?: number|null, dueTo?: ISODate|null} → CareStep (suggested, quote «Добавлено врачом»)
   protocolSteps: 'GET /v1/doctor/protocols/:id/care-steps', // CareStep[] — все шаги протокола с решениями врача
   confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null}]} → CareStep[]
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]

@@ -113,7 +113,7 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect(res.status).toBe(200);
     const steps = res.json.data;
     expect(steps.map((s: any) => s.title)).toEqual(['Общий анализ крови', 'Консультация терапевта']);
-    expect(steps[0]).toMatchObject({ status: 'suggested', quote: 'ОАК через 2 недели.', dueFrom: '2030-01-16', dueTo: '2030-01-22', match: { serviceId: 9419 } });
+    expect(steps[0]).toMatchObject({ status: 'suggested', quote: 'ОАК через 2 недели', dueFrom: '2030-01-16', dueTo: '2030-01-22', match: { serviceId: 9419 } });
     expect(JSON.stringify(steps)).not.toMatch(/Аторвастатин|doctorId|suggested":\{/);
     expect(res.json.meta.source).toBe('local');
     const pat = await login('patient', OWNER);
@@ -153,6 +153,22 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect((await call('GET', '/patient/care-steps', other)).json.data).toEqual([]);
   });
 
+  it('запись до подписи протокола и прошедшая запись без отметки «пришёл» шаг не закрывают', async () => {
+    const { res, login, call, doc } = await suggested();
+    const [lab] = res.json.data;
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed' }] });
+    // Протокол подписан в 10:20; утренняя запись 10:00 того же дня — не ответ на рекомендацию.
+    journal.push(jr(807, 3001, 500, D0, 1, 9419));
+    tick();
+    let pat = await login('patient', OWNER);
+    expect((await call('GET', '/patient/care-steps', pat)).json.data[0]).toMatchObject({ status: 'confirmed', appointmentId: null });
+    // Запись 06.01 прошла, в МИС не отмечено «пришёл» — это не «есть запись» и не «выполнено».
+    journal.push(jr(808, 3001, 500, DAY('2030-01-06'), 1, 9419));
+    nowMs = (DAY('2030-01-07') + 12 * 3600) * 1000;
+    pat = await login('patient', OWNER);
+    expect((await call('GET', '/patient/care-steps', pat)).json.data[0]).toMatchObject({ status: 'confirmed', appointmentId: null });
+  });
+
   it('правки врача: срок и услуга проверяются по прайсу; повторный разбор не дублирует решённое', async () => {
     const { res, call, doc } = await suggested();
     const [lab, consult] = res.json.data;
@@ -169,6 +185,27 @@ describe('шаги после приёма (C-06/C-07)', () => {
     const again = await call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', doc);
     expect(again.json.data).toHaveLength(2);
     expect(again.json.data.filter((s: any) => s.status === 'confirmed').map((s: any) => s.id)).toEqual([consult.id]);
+  });
+
+  it('врач добавляет пропущенный шаг: проверка, повторный разбор его не стирает, метрика пропусков', async () => {
+    const { res, login, call, doc } = await suggested();
+    const add = (b: unknown) => call('POST', '/doctor/protocols/mydoc:701/care-steps', doc, b);
+    expect((await add({ title: '', kind: 'lab' })).status).toBe(400);
+    expect((await add({ title: 'МРТ', kind: 'ct' })).status).toBe(400);
+    expect((await add({ title: 'ОАМ', kind: 'lab', serviceId: 1 })).status).toBe(400);
+    const ok = await add({ title: 'Консультация терапевта', kind: 'specialist', serviceId: 9370, dueTo: '2030-01-20' });
+    expect(ok.status).toBe(200);
+    expect(ok.json.data).toMatchObject({ status: 'suggested', quote: 'Добавлено врачом', match: { serviceId: 9370 }, dueTo: '2030-01-20' });
+    expect(JSON.stringify(ok.json.data)).not.toMatch(/manual|doctorId/);
+    const again = await call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', doc);
+    expect(again.json.data.map((s: any) => s.id)).toContain(ok.json.data.id);
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: ok.json.data.id, status: 'confirmed' }, { id: again.json.data.find((s: any) => s.quote !== 'Добавлено врачом').id, status: 'confirmed' }] });
+    expect(res.json.data.length).toBe(2);
+    const pat = await login('patient', OWNER);
+    expect((await call('GET', '/patient/care-steps', pat)).json.data.map((s: any) => s.title)).toContain('Консультация терапевта');
+    const m = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
+    expect(m.added_manually.value).toBe(1);
+    expect(m.steps_suggested.value).toBe(2);
   });
 
   it('права: пациент не предлагает шаги, чужой пациент и чужой шаг — 404', async () => {
@@ -204,5 +241,17 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect(m.revenue_pending).toMatchObject({ value: 2500, basis: 'estimate' });
     expect(m.admin_hours.basis).toBe('estimate');
     expect(Object.values(m).every((x: any) => x.formula.length > 10)).toBe(true);
+
+    // Запись, созданная до отправки шага, выручкой функции не считается; созданная после — считается.
+    journal.push({ ...jr(809, 3001, 500, DAY('2030-01-28'), 1, 9419), dateadd: D0 });
+    tick();
+    let m2 = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
+    expect(m2.booked_or_done.value).toBe(100);
+    expect(m2.revenue_booked.value).toBe(0);
+    journal[journal.length - 1] = { ...jr(809, 3001, 500, DAY('2030-01-28'), 1, 9419), dateadd: DAY('2030-01-25') + 13 * 3600 };
+    tick();
+    m2 = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
+    expect(m2.booked_after_step.value).toBe(1);
+    expect(m2.revenue_booked.value).toBeGreaterThan(0);
   });
 });

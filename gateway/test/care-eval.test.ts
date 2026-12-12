@@ -38,3 +38,18 @@ describe('шаги после приёма: оценка на размеченн
     expect(due).toBeGreaterThanOrEqual(0.9);
   });
 });
+
+describe('тексты шагов для врача', () => {
+  it('срок не попадает в название, у обрывка списка цитата — весь пункт', async () => {
+    const { stripDue } = await import('../src/care/engine.ts');
+    expect(stripDue('БХС (глюкоза, холестерин) в течение недели.')).toBe('БХС (глюкоза, холестерин)');
+    expect(stripDue('Т4 свободный до 20.01.2030')).toBe('Т4 свободный');
+    const steps = extractSteps(
+      [{ order: 1, title: 'РЕКОМЕНДОВАНО', fields: [{ key: '1', label: '', type: 'textarea', required: false, value: 'УЗИ ОБП, почек.\nЭКГ.' }] }],
+      { date: '2030-01-05', title: 'Прием врача терапевта', specialty: 'Терапевт', services: BRANCH2 },
+    );
+    const kidney = steps.find((s) => s.title === 'УЗИ почек');
+    expect(kidney?.quote).toBe('УЗИ ОБП, почек');
+    expect(steps.find((s) => s.title === 'ЭКГ')?.quote).toBe('ЭКГ');
+  });
+});

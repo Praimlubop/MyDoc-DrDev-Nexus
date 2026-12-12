@@ -21,7 +21,7 @@ import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
 import { extractSteps, type StepDraft } from '../care/engine.ts';
-import { dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
+import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
 import { LOCAL_PROTOCOLS, linkAppointment, parseProtocolId, patientJournal, type LocalProtocol } from './protocols.ts';
 
 export const CARE_STEPS = 'care_steps';
@@ -30,6 +30,10 @@ export const CARE_STEPS = 'care_steps';
 export interface StoredStep extends CareStep {
   doctorId: number;
   protocolDate: ISODate;
+  /** Момент подписи протокола: записи до него шагу не засчитываются. */
+  protocolAt?: string;
+  /** Добавлен врачом вручную (движок не нашёл). */
+  manual?: boolean;
   /** Запись, на которой написан протокол: её саму не считаем выполнением шага. */
   sourceAppointmentId: number | null;
   concept: string;
@@ -53,7 +57,7 @@ const MAX_STEPS = 30;
 const ADMIN_MIN_PER_STEP = 4;
 
 export function publicStep(s: StoredStep): CareStep {
-  const { doctorId, protocolDate, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, ...pub } = s;
+  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, ...pub } = s;
   return pub;
 }
 
@@ -61,10 +65,21 @@ export function publicStep(s: StoredStep): CareStep {
  * Статус по журналу MyDoc. Ищем неотменённую запись пациента в том же филиале на услугу шага,
  * не раньше дня протокола и не саму исходную запись.
  */
-export function liveStatus(step: StoredStep, journal: RawJournal[], today: ISODate): { status: CareStep['status']; appointmentId: number | null } {
+export function liveStatus(step: StoredStep, journal: RawJournal[], nowMs: number): { status: CareStep['status']; appointmentId: number | null } {
+  const { status, appointmentId } = liveRow(step, journal, nowMs);
+  return { status, appointmentId };
+}
+
+/** То же, что liveStatus, плюс строка журнала — для метрик (когда создана запись). Наружу строку не отдаём. */
+function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { status: CareStep['status']; appointmentId: number | null; row?: RawJournal } {
   if (step.status !== 'confirmed') return { status: step.status, appointmentId: step.appointmentId ?? null };
+  const today = todayAlmaty(nowMs);
   const serviceId = step.match?.serviceId;
   if (serviceId) {
+    // Засчитываем только записи, которые начинаются после подписи протокола: прошедшая утром запись — не ответ на рекомендацию вечера.
+    const from = step.protocolAt ? Date.parse(step.protocolAt) : Date.parse(`${step.protocolDate}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000;
+    const startMs = (r: RawJournal) => (r.day + r.timefrom) * 1000;
+    const endMs = (r: RawJournal) => (r.day + Math.max(r.timeto, r.timefrom)) * 1000;
     const rows = journal
       .filter(
         (r) =>
@@ -72,14 +87,15 @@ export function liveStatus(step: StoredStep, journal: RawJournal[], today: ISODa
           r.branch_id === step.branchId &&
           r.rec_status !== 0 &&
           r.id !== step.sourceAppointmentId &&
-          dayTsToISO(r.day) >= step.protocolDate &&
+          startMs(r) >= from &&
           (r.details ?? []).some((d) => d.service_id === serviceId && d.detail_status !== 0),
       )
-      .sort((a, b) => a.day - b.day || a.timefrom - b.timefrom);
-    const done = rows.find((r) => r.status === 2 && dayTsToISO(r.day) <= today);
-    if (done) return { status: 'done', appointmentId: done.id };
-    const upcoming = rows.find((r) => r.status !== 3 && dayTsToISO(r.day) >= today);
-    if (upcoming) return { status: 'booked', appointmentId: upcoming.id };
+      .sort((a, b) => startMs(a) - startMs(b));
+    const done = rows.find((r) => r.status === 2 && startMs(r) <= nowMs);
+    if (done) return { status: 'done', appointmentId: done.id, row: done };
+    // Предстоящая — ещё не закончилась. Прошедшая без отметки «пришёл» шаг не закрывает.
+    const upcoming = rows.find((r) => r.status !== 3 && endMs(r) > nowMs);
+    if (upcoming) return { status: 'booked', appointmentId: upcoming.id, row: upcoming };
   }
   if (step.dueTo && step.dueTo < today) return { status: 'overdue', appointmentId: null };
   return { status: 'confirmed', appointmentId: null };
@@ -163,6 +179,7 @@ export function careRoutes(deps: CareDeps) {
     updatedAt: stamp,
     doctorId: doctor.userId,
     protocolDate,
+    protocolAt: p.createdAt,
     sourceAppointmentId: p.appointmentId ?? null,
     concept: d.concept,
     suggested: { title: d.title, serviceId: d.match?.serviceId ?? null, dueFrom: d.dueFrom, dueTo: d.dueTo },
@@ -183,14 +200,54 @@ export function careRoutes(deps: CareDeps) {
     const protocolDate = todayAlmaty(Date.parse(protocol.createdAt));
     const drafts = extractSteps(protocol.sections, { date: protocolDate, title: protocol.title, specialty, services });
     const existing = stepsOfProtocol(tenant.config.id, protocol.id);
-    for (const old of existing) if (old.status === 'suggested') store.delete(CARE_STEPS, old.id);
-    const decided = existing.filter((x) => x.status !== 'suggested');
+    // Добавленные врачом вручную шаги повторный разбор не трогает.
+    for (const old of existing) if (old.status === 'suggested' && !old.manual) store.delete(CARE_STEPS, old.id);
+    const decided = existing.filter((x) => x.status !== 'suggested' || x.manual);
     const same = (d: StepDraft, x: StoredStep) => x.concept === d.concept && x.suggested.serviceId === (d.match?.serviceId ?? null) && x.quote === d.quote;
     const stamp = new Date(now()).toISOString();
     const fresh = drafts.filter((d) => !decided.some((x) => same(d, x))).map((d) => toStored(d, protocol, doctor, protocolDate, stamp));
     for (const st of fresh) store.set(CARE_STEPS, st.id, st);
     const list = [...decided, ...fresh].map(publicStep);
     return c.json(envelope(list, { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
+  });
+
+  /**
+   * Шаг, который врач добавил сам (движок его не нашёл). Попадает в неразобранные и уходит пациенту вместе с остальными.
+   * Сколько шагов добавлено вручную — метрика пропусков разбора на реальных протоколах.
+   */
+  r.post('/doctor/protocols/:id/care-steps', sessions.require('doctor'), async (c) => {
+    const s = sessionOf(c);
+    const { protocol, tenant, doctor } = await protocolForDoctor(s, c.req.param('id'));
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const title = typeof body?.title === 'string' ? body.title.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim() : '';
+    if (!title || Array.from(title).length > 120) throw badRequest('Название шага: от 1 до 120 символов.');
+    const kinds = ['follow_up', 'diagnostic', 'lab', 'specialist'] as const;
+    const kind = kinds.find((k) => k === body?.kind);
+    if (!kind) throw badRequest('Тип шага: follow_up, diagnostic, lab или specialist.');
+    const dueTo = body?.dueTo ?? null;
+    if (dueTo !== null && (typeof dueTo !== 'string' || !ISO_DAY.test(dueTo) || Number.isNaN(Date.parse(dueTo)))) throw badRequest('Срок в формате ГГГГ-ММ-ДД.');
+    let match: ServiceMatch | null = null;
+    if (body?.serviceId !== undefined && body.serviceId !== null) {
+      const svc = (await branchServices(tenant, protocol.branchId)).find((x) => x.id === Number(body.serviceId) && x.online !== false);
+      if (!svc) throw badRequest('Такой услуги нет в прайсе филиала.');
+      match = { serviceId: svc.id, serviceName: svc.name, branchId: svc.branchId, confidence: 1, method: 'exact' };
+    }
+    if (stepsOfProtocol(tenant.config.id, protocol.id).length >= MAX_STEPS) throw badRequest('У протокола уже 30 шагов.');
+    const stamp = new Date(now()).toISOString();
+    const draft: StepDraft = {
+      kind,
+      concept: 'manual',
+      quote: 'Добавлено врачом',
+      title,
+      dueFrom: null,
+      dueTo: dueTo as ISODate | null,
+      dueReason: dueTo ? 'Срок выбран врачом.' : 'Срок не указан.',
+      match,
+      noMatchReason: match ? undefined : 'Услугу подберёт администратор.',
+    };
+    const st = { ...toStored(draft, protocol, doctor, todayAlmaty(Date.parse(protocol.createdAt)), stamp), manual: true };
+    store.set(CARE_STEPS, st.id, st);
+    return c.json(envelope(publicStep(st), { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
   });
 
   /** Шаги протокола (для повторного открытия экрана врача). */
@@ -275,7 +332,6 @@ export function careRoutes(deps: CareDeps) {
     const q = c.req.query('branchId');
     const branchId = q ? Number(q) : undefined;
     if (branchId !== undefined && (!Number.isInteger(branchId) || branchId <= 0)) throw badRequest('Неверный филиал.');
-    const today = todayAlmaty(now());
     const out: CareStep[] = [];
     for (const rec of ownPatientRecords(s)) {
       const tenant = registry.get(rec.tenantId);
@@ -285,7 +341,7 @@ export function careRoutes(deps: CareDeps) {
         .filter((x) => x.tenantId === rec.tenantId && x.patientId === rec.patientId && x.status === 'confirmed' && (branchId === undefined || x.branchId === branchId));
       if (steps.length === 0) continue;
       const journal = await patientJournal(tenant, rec.patientId);
-      for (const st of steps) out.push({ ...publicStep(st), ...liveStatus(st, journal, today) });
+      for (const st of steps) out.push({ ...publicStep(st), ...liveStatus(st, journal, now()) });
     }
     const rank: Record<string, number> = { overdue: 0, confirmed: 1, booked: 2, done: 3 };
     out.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || (a.dueTo ?? '9999').localeCompare(b.dueTo ?? '9999'));
@@ -300,10 +356,13 @@ export function careRoutes(deps: CareDeps) {
       .filter((x) => x.tenantId === tenant.config.id && x.branchId === branchId && x.doctorId === doctor.userId && x.status === 'confirmed');
     const byPatient = new Map<number, StoredStep[]>();
     for (const st of steps) byPatient.set(st.patientId, [...(byPatient.get(st.patientId) ?? []), st]);
-    const out: Array<{ step: StoredStep; live: ReturnType<typeof liveStatus> }> = [];
+    const out: Array<{ step: StoredStep; live: ReturnType<typeof liveStatus>; row?: RawJournal }> = [];
     for (const [pid, list] of byPatient) {
       const journal = await patientJournal(tenant, pid);
-      for (const st of list) out.push({ step: st, live: liveStatus(st, journal, today) });
+      for (const st of list) {
+        const { row, ...live } = liveRow(st, journal, now());
+        out.push({ step: st, live, row });
+      }
     }
     return { today, out };
   };
@@ -337,7 +396,10 @@ export function careRoutes(deps: CareDeps) {
     const s = sessionOf(c);
     const branchId = Number(c.req.query('branchId'));
     const { doctor, tenant } = doctorInBranch(s, branchId);
-    const all = store.values<StoredStep>(CARE_STEPS).filter((x) => x.tenantId === tenant.config.id && x.branchId === branchId && x.doctorId === doctor.userId);
+    const mine = store.values<StoredStep>(CARE_STEPS).filter((x) => x.tenantId === tenant.config.id && x.branchId === branchId && x.doctorId === doctor.userId);
+    // Качество разбора считаем только по предложенным шагам; добавленные врачом — отдельная метрика пропусков.
+    const all = mine.filter((x) => !x.manual);
+    const manualCount = mine.filter((x) => x.manual).length;
     const decided = all.filter((x) => x.status === 'confirmed' || x.status === 'dismissed');
     const confirmed = all.filter((x) => x.status === 'confirmed');
     const asIs = confirmed.filter((x) => !x.edited);
@@ -347,17 +409,21 @@ export function careRoutes(deps: CareDeps) {
     const count = (st: CareStep['status']) => out.filter((o) => o.live.status === st).length;
     const pct = (a: number, b: number) => (b === 0 ? 0 : Math.round((100 * a) / b));
     const booked = out.filter((o) => o.live.status === 'booked' || o.live.status === 'done');
+    // Выручку приписываем шагам, только если запись создана после того, как врач отправил шаг. Записи, которые уже были, — не заслуга функции.
+    const afterStep = booked.filter((o) => o.row && o.step.decidedAt && o.row.dateadd * 1000 >= Date.parse(o.step.decidedAt));
     const pending = out.filter((o) => o.live.status === 'confirmed' || o.live.status === 'overdue');
     const matchedConfirmed = confirmed.filter((x) => x.match);
 
     const metrics: ClinicMetric[] = [
       { key: 'steps_suggested', label: 'Шагов предложено из протоколов', value: all.length, unit: 'шт', basis: 'measured', formula: 'Все шаги, найденные в подписанных протоколах врача.' },
       { key: 'accepted_as_is', label: 'Врач принял без правок', value: pct(asIs.length, decided.length), unit: '%', basis: 'measured', formula: 'Подтверждено без изменений ÷ все решения врача (подтверждено + отклонено).' },
+      { key: 'added_manually', label: 'Добавлено врачом вручную', value: manualCount, unit: 'шт', basis: 'measured', formula: 'Шаги, которые разбор не нашёл и врач добавил сам. Мера пропусков на реальных протоколах.' },
       { key: 'dismissed', label: 'Отклонено врачом', value: pct(decided.length - confirmed.length, decided.length), unit: '%', basis: 'measured', formula: 'Отклонено ÷ все решения врача.' },
       { key: 'auto_matched', label: 'Услуга подобрана автоматически', value: pct(matchedConfirmed.filter((x) => x.match?.method !== 'exact' || x.match.confidence < 1).length, confirmed.length), unit: '%', basis: 'measured', formula: 'Подтверждённые шаги, где услугу не пришлось выбирать вручную ÷ подтверждённые шаги.' },
       { key: 'booked_or_done', label: 'Шагов с записью или выполнено', value: pct(booked.length, out.length), unit: '%', basis: 'measured', formula: 'Есть запись или визит состоялся (по журналу MyDoc) ÷ подтверждённые шаги.' },
       { key: 'overdue', label: 'Просрочено без записи', value: count('overdue'), unit: 'шт', basis: 'measured', formula: 'Срок прошёл, записи на услугу шага в журнале нет.' },
-      { key: 'revenue_booked', label: 'Выручка по записям из шагов', value: booked.reduce((sum, o) => sum + priceOf(o.step), 0), unit: '₸', basis: 'measured', formula: 'Сумма цен услуг из прайса MyDoc по шагам, у которых есть запись или визит.' },
+      { key: 'booked_after_step', label: 'Записались после шага', value: afterStep.length, unit: 'шт', basis: 'measured', formula: 'Шаги, запись на которые появилась в журнале MyDoc после того, как врач отправил шаг. Записи, сделанные раньше, не считаем.' },
+      { key: 'revenue_booked', label: 'Выручка по записям после шага', value: afterStep.reduce((sum, o) => sum + priceOf(o.step), 0), unit: '₸', basis: 'measured', formula: 'Цены услуг из прайса MyDoc по записям, созданным после отправки шага. Это связь по времени, а не доказанная причина: пациент мог записаться и сам.' },
       { key: 'revenue_pending', label: 'Ожидает записи', value: pending.reduce((sum, o) => sum + priceOf(o.step), 0), unit: '₸', basis: 'estimate', formula: 'Сумма цен услуг по подтверждённым шагам без записи — если пациенты запишутся.' },
       { key: 'admin_hours', label: 'Время администратора', value: Math.round((matchedConfirmed.length * ADMIN_MIN_PER_STEP) / 6) / 10, unit: 'ч', basis: 'estimate', formula: `Шаги с подобранной услугой × ${ADMIN_MIN_PER_STEP} мин (найти рекомендацию в протоколе, подобрать услугу и срок). Норматив — гипотеза для пилота.` },
     ];
