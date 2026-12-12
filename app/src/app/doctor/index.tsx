@@ -6,7 +6,7 @@ import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Appointment } from '../../../../contracts/api';
-import { useDoctorBranches, useSchedule, useScheduleDays } from '../../api/doctor';
+import { useCareGaps, useDoctorBranches, useSchedule, useScheduleDays } from '../../api/doctor';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { STATUS_COLOR, STATUS_LABEL, addDays, dayNumber, relativeDay, todayAlmaty, weekdayShort } from '../../ui/format';
 import { RoleGate } from '../../auth/RoleGate';
@@ -34,6 +34,8 @@ function DoctorSchedule() {
   const busy = useScheduleDays(branchId, addDays(todayAlmaty(), -2));
   const busyMap = useMemo(() => new Map((busy.data?.data ?? []).map((d) => [d.date, d.count])), [busy.data]);
   const nextBusy = (busy.data?.data ?? []).find((d) => d.date > date);
+  const gaps = useCareGaps(branchId);
+  const gapCount = gaps.data?.data.length ?? 0;
 
 
   if (branches.isPending) return <Loading />;
@@ -74,6 +76,21 @@ function DoctorSchedule() {
           ) : (
             <Text style={font.small}>{current.name}</Text>
           )}
+          <Pressable
+            style={[styles.care, gapCount > 0 && styles.careAlert]}
+            onPress={() => router.push({ pathname: '/doctor/care', params: { branchId: String(current.branchId) } })}
+            accessibilityRole="button"
+            accessibilityLabel={gapCount > 0 ? `Шаги пациентов: требуют внимания ${gapCount}` : 'Шаги пациентов'}
+          >
+            <View style={styles.flex1}>
+              <Text style={styles.careTitle}>Шаги пациентов после приёма</Text>
+              <Text style={font.small}>
+                {gaps.isPending ? 'Проверяем записи…' : gapCount > 0 ? `Без записи и срок вышел или подходит: ${gapCount}` : 'Все отправленные шаги в срок или записаны'}
+              </Text>
+            </View>
+            {gapCount > 0 ? <Text style={styles.careBadge}>{gapCount}</Text> : null}
+            <Text style={styles.chevron}>›</Text>
+          </Pressable>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.days}>
             {days.map((d) => {
               const selected = d === date;
@@ -171,6 +188,12 @@ function plural(n: number, one: string, few: string, many: string) {
 }
 
 const styles = StyleSheet.create({
+  flex1: { flex: 1 },
+  care: { flexDirection: 'row', alignItems: 'center', gap: space.md, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.md, borderWidth: 1, borderColor: colors.border },
+  careAlert: { borderColor: colors.warning },
+  careTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
+  careBadge: { minWidth: 24, textAlign: 'center', color: colors.primaryText, backgroundColor: colors.warning, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2, fontWeight: '700', overflow: 'hidden' },
+  chevron: { fontSize: 22, color: colors.textMuted },
   list: { padding: space.lg, gap: space.md, flexGrow: 1 },
   header: { gap: space.md, marginBottom: space.xs },
   segment: { flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.md, padding: 3, gap: 3 },

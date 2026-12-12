@@ -1,0 +1,487 @@
+/**
+ * «Шаги для пациента» после подписи протокола (инновация «Ни одного потерянного визита»).
+ * Шлюз разбирает рекомендации и предлагает шаги с цитатой, услугой из прайса и сроком.
+ * Пациент увидит только то, что врач отметил и отправил: без решения врача шаг не публикуется.
+ */
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { CareStep, CareStepKind, ISODate, Protocol } from '../../../../contracts/api';
+import { ApiError } from '../../api/client';
+import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useSuggestSteps } from '../../api/doctor';
+import { addDays, dayMonth } from '../../ui/format';
+import { SourceBadge } from '../../ui/SourceBadge';
+import { colors, font, radius, space } from '../../ui/theme';
+
+const KIND: Record<CareStepKind, string> = {
+  follow_up: 'Повторный приём',
+  diagnostic: 'Обследование',
+  lab: 'Анализы',
+  specialist: 'Консультация',
+};
+
+const METHOD: Record<string, string> = {
+  exact: 'точное совпадение с прайсом',
+  rules: 'подобрано по правилам',
+  fuzzy: 'похожее название — проверьте',
+  ai: 'подобрано моделью — проверьте',
+};
+
+/** Быстрые сроки от даты протокола: на телефоне удобнее, чем календарь. */
+const QUICK_DUE: Array<{ label: string; days: number | null }> = [
+  { label: '2 нед.', days: 14 },
+  { label: '1 мес.', days: 30 },
+  { label: '3 мес.', days: 91 },
+  { label: '6 мес.', days: 182 },
+  { label: '1 год', days: 365 },
+  { label: 'Без срока', days: null },
+];
+
+interface Draft {
+  include: boolean;
+  title: string;
+  serviceId: number | null;
+  serviceName: string | null;
+  dueFrom: ISODate | null;
+  dueTo: ISODate | null;
+  dueEdited: boolean;
+}
+
+function draftOf(s: CareStep): Draft {
+  return {
+    include: true,
+    title: s.title,
+    serviceId: s.match?.serviceId ?? null,
+    serviceName: s.match?.serviceName ?? null,
+    dueFrom: s.dueFrom,
+    dueTo: s.dueTo,
+    dueEdited: false,
+  };
+}
+
+export function dueText(from: ISODate | null, to: ISODate | null): string {
+  if (from && to) return from === to ? `до ${dayMonth(to)}` : `с ${dayMonth(from)} по ${dayMonth(to)}`;
+  if (to) return `до ${dayMonth(to)}`;
+  if (from) return `с ${dayMonth(from)}`;
+  return 'срок не указан';
+}
+
+export function CareStepsReview({ protocol }: { protocol: Protocol }) {
+  const steps = useProtocolSteps(protocol.id);
+  const suggest = useSuggestSteps(protocol.id);
+  const confirm = useConfirmSteps(protocol.id, protocol.branchId);
+  const asked = useRef(false);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [sent, setSent] = useState<number | null>(null);
+
+  const list = steps.data?.data ?? [];
+  const pending = useMemo(() => list.filter((s) => s.status === 'suggested'), [list]);
+  const decided = useMemo(() => list.filter((s) => s.status !== 'suggested'), [list]);
+
+  // Первый вход после подписи: разбираем рекомендации один раз.
+  useEffect(() => {
+    if (asked.current || steps.isPending || steps.isError || list.length > 0) return;
+    asked.current = true;
+    suggest.mutate();
+  }, [steps.isPending, steps.isError, list.length, suggest]);
+
+  useEffect(() => {
+    setDrafts((old) => {
+      const next: Record<string, Draft> = {};
+      for (const s of pending) next[s.id] = old[s.id] ?? draftOf(s);
+      return next;
+    });
+  }, [pending]);
+
+  const update = (id: string, patch: Partial<Draft>) => setDrafts((old) => ({ ...old, [id]: { ...old[id], ...patch } }));
+
+  const send = () => {
+    const decisions: StepDecision[] = pending.map((s) => {
+      const d = drafts[s.id] ?? draftOf(s);
+      if (!d.include) return { id: s.id, status: 'dismissed' };
+      const out: StepDecision = { id: s.id, status: 'confirmed' };
+      const title = d.title.trim();
+      if (title && title !== s.title) out.title = title;
+      if (d.serviceId !== (s.match?.serviceId ?? null)) out.serviceId = d.serviceId;
+      if (d.dueEdited) {
+        out.dueFrom = d.dueFrom;
+        out.dueTo = d.dueTo;
+      }
+      return out;
+    });
+    const n = decisions.filter((d) => d.status === 'confirmed').length;
+    confirm.mutate(decisions, { onSuccess: () => setSent(n) });
+  };
+
+  if (steps.isPending || (suggest.isPending && list.length === 0)) {
+    return (
+      <View style={styles.box}>
+        <Header />
+        <View style={styles.row}>
+          <ActivityIndicator color={colors.primary} />
+          <Text style={font.small}>Разбираем рекомендации протокола…</Text>
+        </View>
+      </View>
+    );
+  }
+  const loadError = steps.error ?? suggest.error;
+  if (loadError) {
+    return (
+      <View style={styles.box}>
+        <Header />
+        <Text style={styles.error}>{loadError instanceof ApiError ? loadError.message : 'Не удалось получить шаги. Проверьте связь.'}</Text>
+        <Pressable onPress={() => (steps.isError ? steps.refetch() : suggest.mutate())} accessibilityRole="button">
+          <Text style={styles.link}>Повторить</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (list.length === 0) {
+    return (
+      <View style={styles.box}>
+        <Header />
+        <Text style={font.body}>В рекомендациях нет обследований, анализов или повторных приёмов, на которые пациенту нужно записаться.</Text>
+        <Text style={font.small}>Лекарства, режим и советы по образу жизни шагами не становятся — они остаются в тексте протокола.</Text>
+        <AddStep protocol={protocol} />
+      </View>
+    );
+  }
+
+  const included = pending.filter((s) => drafts[s.id]?.include ?? true).length;
+  const sendError = confirm.error instanceof ApiError ? confirm.error.message : confirm.error ? 'Не удалось отправить. Повторите.' : '';
+
+  return (
+    <View style={styles.box}>
+      <Header />
+      {pending.length > 0 ? (
+        <Text style={font.small}>
+          Предложено по тексту рекомендаций. Пациент увидит только отмеченные шаги — после того как вы нажмёте «Отправить». Проверьте услугу и срок.
+        </Text>
+      ) : null}
+      {sent !== null && pending.length === 0 ? (
+        <Text style={styles.done}>{sent > 0 ? `Отправлено пациенту: ${sent}. Шаг закроется сам, когда пациент запишется или придёт.` : 'Шаги отклонены, пациент их не увидит.'}</Text>
+      ) : null}
+
+      {pending.map((s) => (
+        <StepEditor key={s.id} step={s} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s.id, p)} />
+      ))}
+
+      {decided.length > 0 ? (
+        <View style={styles.decided}>
+          {pending.length > 0 ? <Text style={styles.subTitle}>Уже решено</Text> : null}
+          {decided.map((s) => (
+            <View key={s.id} style={styles.decidedRow}>
+              <Text style={[font.body, styles.flex, s.status === 'dismissed' && styles.struck]}>{s.title}</Text>
+              <Text style={[styles.pill, s.status === 'dismissed' ? styles.pillMuted : styles.pillOk]}>
+                {s.status === 'dismissed' ? 'Отклонён' : 'У пациента'}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      <AddStep protocol={protocol} />
+
+      {pending.length > 0 ? (
+        <View style={styles.footer}>
+          {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
+          <Pressable style={[styles.primary, confirm.isPending && styles.dim]} onPress={send} disabled={confirm.isPending} accessibilityRole="button">
+            {confirm.isPending ? (
+              <ActivityIndicator color={colors.primaryText} />
+            ) : (
+              <Text style={styles.primaryText}>{included > 0 ? `Отправить пациенту: ${included} из ${pending.length}` : 'Отклонить все предложения'}</Text>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Врач добавляет шаг, который разбор не нашёл. Шаг попадает в список и уходит пациенту вместе с остальными. */
+function AddStep({ protocol }: { protocol: Protocol }) {
+  const add = useAddStep(protocol.id);
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [kind, setKind] = useState<CareStepKind>('diagnostic');
+  const [service, setService] = useState<{ id: number; name: string } | null>(null);
+  const [dueTo, setDueTo] = useState<ISODate | null>(null);
+  const [q, setQ] = useState('');
+  const services = useBranchServices(protocol.branchId, open);
+  const base = new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10);
+  const options = (services.data?.data.services ?? [])
+    .filter((x) => x.online !== false && q.trim().length > 0 && x.name.toLowerCase().includes(q.trim().toLowerCase()))
+    .slice(0, 6);
+  const reset = () => {
+    setTitle('');
+    setService(null);
+    setDueTo(null);
+    setQ('');
+    setOpen(false);
+  };
+  if (!open) {
+    return (
+      <Pressable onPress={() => setOpen(true)} accessibilityRole="button" hitSlop={6}>
+        <Text style={styles.link}>+ Добавить шаг, которого нет в списке</Text>
+      </Pressable>
+    );
+  }
+  const error = add.error instanceof ApiError ? add.error.message : add.error ? 'Не удалось добавить. Повторите.' : '';
+  return (
+    <View style={styles.step}>
+      <Text style={styles.subTitle}>Новый шаг</Text>
+      <TextInput value={title} onChangeText={setTitle} placeholder="Например: МРТ поясничного отдела" placeholderTextColor={colors.textMuted} maxLength={120} style={styles.input} accessibilityLabel="Название шага" />
+      <View style={styles.chips}>
+        {(Object.keys(KIND) as CareStepKind[]).map((k) => (
+          <Pressable key={k} onPress={() => setKind(k)} style={[styles.chip, kind === k && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: kind === k }}>
+            <Text style={[styles.chipText, kind === k && styles.chipTextOn]}>{KIND[k]}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {service ? (
+        <View style={styles.line}>
+          <Text style={styles.label}>Услуга</Text>
+          <Text style={[font.body, styles.flex]}>{service.name}</Text>
+          <Pressable onPress={() => setService(null)} accessibilityRole="button" hitSlop={6}>
+            <Text style={styles.link}>Убрать</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          <TextInput value={q} onChangeText={setQ} placeholder="Услуга из прайса (необязательно)" placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel="Поиск услуги" />
+          {options.map((x) => (
+            <Pressable key={x.id} style={styles.option} onPress={() => { setService({ id: x.id, name: x.name }); if (!title.trim()) setTitle(x.name); }} accessibilityRole="button">
+              <Text style={font.body}>{x.name}</Text>
+            </Pressable>
+          ))}
+        </>
+      )}
+      <View style={styles.chips}>
+        {QUICK_DUE.map((o) => {
+          const v = o.days === null ? null : addDays(base, o.days);
+          const on = dueTo === v;
+          return (
+            <Pressable key={o.label} onPress={() => setDueTo(v)} style={[styles.chip, on && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}>
+              <Text style={[styles.chipText, on && styles.chipTextOn]}>{o.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      <View style={styles.actions}>
+        <Pressable
+          onPress={() => add.mutate({ title: title.trim(), kind, serviceId: service?.id ?? null, dueTo }, { onSuccess: reset })}
+          disabled={!title.trim() || add.isPending}
+          accessibilityRole="button"
+          hitSlop={6}
+        >
+          <Text style={[styles.link, (!title.trim() || add.isPending) && styles.dim]}>{add.isPending ? 'Добавляем…' : 'Добавить'}</Text>
+        </Pressable>
+        <Pressable onPress={reset} accessibilityRole="button" hitSlop={6}>
+          <Text style={styles.cancel}>Отмена</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function Header() {
+  return (
+    <View style={styles.header}>
+      <Text style={[font.h2, styles.flex]}>Шаги для пациента</Text>
+      <SourceBadge source="local" />
+    </View>
+  );
+}
+
+function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
+  const [editTitle, setEditTitle] = useState(false);
+  const [pickService, setPickService] = useState(false);
+  const [editDue, setEditDue] = useState(false);
+  const [q, setQ] = useState('');
+  const services = useBranchServices(step.branchId, pickService);
+  const options = (services.data?.data.services ?? [])
+    .filter((x) => x.online !== false)
+    .filter((x) => !q.trim() || x.name.toLowerCase().includes(q.trim().toLowerCase()))
+    .slice(0, 12);
+  const changedService = draft.serviceId !== (step.match?.serviceId ?? null);
+  const off = !draft.include;
+
+  return (
+    <View style={[styles.step, off && styles.stepOff]}>
+      <Pressable
+        style={styles.stepTop}
+        onPress={() => onChange({ include: !draft.include })}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: draft.include }}
+        accessibilityLabel={`Отправить пациенту: ${draft.title}`}
+      >
+        <View style={[styles.check, draft.include && styles.checkOn]}>{draft.include ? <Text style={styles.checkMark}>✓</Text> : null}</View>
+        <View style={styles.flex}>
+          <Text style={styles.kind}>{KIND[step.kind]}</Text>
+          <Text style={[styles.title, off && styles.struck]}>{draft.title}</Text>
+        </View>
+      </Pressable>
+
+      <Text style={styles.quote}>{step.quote === 'Добавлено врачом' ? 'Добавлено вами вручную' : `Из протокола: «${step.quote}»`}</Text>
+
+      {!off ? (
+        <>
+          {editTitle ? (
+            <TextInput
+              value={draft.title}
+              onChangeText={(v) => onChange({ title: v })}
+              onBlur={() => setEditTitle(false)}
+              autoFocus
+              maxLength={120}
+              style={styles.input}
+              accessibilityLabel="Название шага для пациента"
+            />
+          ) : null}
+
+          <View style={styles.line}>
+            <Text style={styles.label}>Услуга</Text>
+            <View style={styles.flex}>
+              {draft.serviceId ? (
+                <Text style={font.body}>{draft.serviceName}</Text>
+              ) : (
+                <Text style={styles.warn}>{step.noMatchReason ?? 'Услугу подберёт администратор.'}</Text>
+              )}
+              {draft.serviceId && step.match && !changedService ? (
+                <Text style={font.small}>
+                  {METHOD[step.match.method] ?? ''}
+                  {step.match.method === 'fuzzy' ? ` (${Math.round(step.match.confidence * 100)}%)` : ''}
+                </Text>
+              ) : null}
+              {changedService ? <Text style={font.small}>выбрано врачом</Text> : null}
+            </View>
+          </View>
+
+          {step.alternatives?.length && !changedService ? (
+            <View style={styles.chips}>
+              <Text style={font.small}>Подходит несколько — выберите:</Text>
+              {step.alternatives.map((a) => {
+                const on = draft.serviceId === a.serviceId;
+                return (
+                  <Pressable key={a.serviceId} onPress={() => onChange({ serviceId: a.serviceId, serviceName: a.serviceName })} style={[styles.chip, on && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}>
+                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{a.serviceName}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+
+          <View style={styles.line}>
+            <Text style={styles.label}>Срок</Text>
+            <View style={styles.flex}>
+              <Text style={font.body}>{dueText(draft.dueFrom, draft.dueTo)}</Text>
+              <Text style={font.small}>{draft.dueEdited ? 'выбран врачом' : step.dueReason ?? ''}</Text>
+            </View>
+          </View>
+
+          {editDue ? (
+            <View style={styles.chips}>
+              {QUICK_DUE.map((o) => (
+                <Pressable
+                  key={o.label}
+                  style={styles.chip}
+                  onPress={() => {
+                    onChange({ dueFrom: null, dueTo: o.days === null ? null : addDays(protocolDate, o.days), dueEdited: true });
+                    setEditDue(false);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.chipText}>{o.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          {pickService ? (
+            <View style={styles.picker}>
+              <TextInput value={q} onChangeText={setQ} placeholder="Поиск по прайсу филиала" placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel="Поиск услуги" />
+              {services.isPending ? <ActivityIndicator color={colors.primary} /> : null}
+              {options.map((x) => (
+                <Pressable
+                  key={x.id}
+                  style={styles.option}
+                  onPress={() => {
+                    onChange({ serviceId: x.id, serviceName: x.name });
+                    setPickService(false);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={font.body}>{x.name}</Text>
+                </Pressable>
+              ))}
+              <Pressable
+                style={styles.option}
+                onPress={() => {
+                  onChange({ serviceId: null, serviceName: null });
+                  setPickService(false);
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.warn}>Без услуги — запишет администратор</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          <View style={styles.actions}>
+            <Pressable onPress={() => setEditTitle((v) => !v)} accessibilityRole="button" hitSlop={6}>
+              <Text style={styles.link}>Название</Text>
+            </Pressable>
+            <Pressable onPress={() => setPickService((v) => !v)} accessibilityRole="button" hitSlop={6}>
+              <Text style={styles.link}>Другая услуга</Text>
+            </Pressable>
+            <Pressable onPress={() => setEditDue((v) => !v)} accessibilityRole="button" hitSlop={6}>
+              <Text style={styles.link}>Срок</Text>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  box: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.md, borderWidth: 1, borderColor: colors.border },
+  header: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  row: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  step: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.sm, backgroundColor: colors.bg },
+  stepOff: { opacity: 0.6 },
+  stepTop: { flexDirection: 'row', gap: space.md, alignItems: 'flex-start' },
+  check: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  checkOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  checkMark: { color: colors.primaryText, fontWeight: '700', fontSize: 14 },
+  kind: { fontSize: 12, fontWeight: '600', color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.4 },
+  title: { fontSize: 16, fontWeight: '600', color: colors.text },
+  struck: { textDecorationLine: 'line-through', color: colors.textMuted },
+  quote: { fontSize: 13, color: colors.textMuted, fontStyle: 'italic' },
+  line: { flexDirection: 'row', gap: space.md },
+  label: { width: 56, fontSize: 13, color: colors.textMuted, paddingTop: 2 },
+  warn: { fontSize: 14, color: colors.warning },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' },
+  chip: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 6, backgroundColor: colors.surface },
+  chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipText: { fontSize: 14, color: colors.text },
+  chipTextOn: { color: colors.primaryText, fontWeight: '600' },
+  picker: { gap: 2 },
+  option: { paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: space.md, paddingVertical: 10, fontSize: 16, color: colors.text, backgroundColor: colors.surface },
+  actions: { flexDirection: 'row', gap: space.lg, paddingTop: 2 },
+  link: { color: colors.primary, fontWeight: '600', fontSize: 14 },
+  decided: { gap: space.sm },
+  subTitle: { fontSize: 13, fontWeight: '700', color: colors.textMuted },
+  decidedRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  pill: { fontSize: 12, fontWeight: '600', paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.pill, overflow: 'hidden' },
+  pillOk: { color: colors.success, backgroundColor: '#E7F5EF' },
+  pillMuted: { color: colors.textMuted, backgroundColor: colors.bg },
+  done: { fontSize: 14, color: colors.success },
+  footer: { gap: space.sm },
+  primary: { backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: 14, alignItems: 'center' },
+  primaryText: { color: colors.primaryText, fontWeight: '700', fontSize: 16, textAlign: 'center' },
+  dim: { opacity: 0.6 },
+  cancel: { color: colors.textMuted, fontWeight: '600', fontSize: 14 },
+  error: { color: colors.danger, fontSize: 14 },
+});

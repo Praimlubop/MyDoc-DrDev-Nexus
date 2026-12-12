@@ -16,9 +16,12 @@ import { RoleGate } from '../../../auth/RoleGate';
 import { colors, font, radius, space } from '../../../ui/theme';
 
 export default function VisitScreenScreen() {
+  // Ключ по записи: при переходе к другой записи экран создаётся заново.
+  // Без ключа роутер может переиспользовать экран, и шаблон с данными прошлого пациента остаётся в форме.
+  const { id, branchId } = useLocalSearchParams<{ id: string; branchId: string }>();
   return (
     <RoleGate role="doctor">
-      <VisitScreen />
+      <VisitScreen key={`${id}:${branchId}`} />
     </RoleGate>
   );
 }

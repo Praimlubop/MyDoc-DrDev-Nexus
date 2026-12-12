@@ -1,6 +1,6 @@
 /** Запросы кабинета врача. Права проверяет шлюз; приложение передаёт только филиал и номера из своих же ответов. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Appointment, Clinic, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest } from '../../../contracts/api';
+import type { Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service } from '../../../contracts/api';
 import { api } from './client';
 
 export type VisitState = NonNullable<Appointment['visitState']>;
@@ -13,7 +13,21 @@ export const dk = {
   history: (branchId: number, patientId: number) => ['doctor', 'history', branchId, patientId] as const,
   templates: (branchId: number) => ['doctor', 'templates', branchId] as const,
   visitProtocol: (appointmentId: number) => ['doctor', 'visitProtocol', appointmentId] as const,
+  steps: (protocolId: string) => ['doctor', 'steps', protocolId] as const,
+  services: (branchId: number) => ['doctor', 'services', branchId] as const,
+  gaps: (branchId: number) => ['doctor', 'gaps', branchId] as const,
+  metrics: (branchId: number) => ['doctor', 'metrics', branchId] as const,
 };
+
+/** Решение врача по одному шагу. Поля правок передаём, только если врач их изменил. */
+export interface StepDecision {
+  id: string;
+  status: 'confirmed' | 'dismissed';
+  title?: string;
+  dueFrom?: ISODate | null;
+  dueTo?: ISODate | null;
+  serviceId?: number | null;
+}
 
 export function useDoctorBranches() {
   return useQuery({ queryKey: dk.branches, queryFn: () => api.get<Clinic[]>('/doctor/branches'), staleTime: 10 * 60_000 });
@@ -90,6 +104,73 @@ export function useSaveProtocol(appointmentId: number) {
       void qc.invalidateQueries({ queryKey: ['doctor', 'history'] });
       void qc.invalidateQueries({ queryKey: ['doctor', 'schedule'] });
     },
+  });
+}
+
+/** Шаги протокола с решениями врача. */
+export function useProtocolSteps(protocolId: string) {
+  return useQuery({
+    queryKey: dk.steps(protocolId),
+    queryFn: () => api.get<CareStep[]>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps`),
+  });
+}
+
+/** Разобрать рекомендации протокола: шлюз предлагает шаги, решает врач. */
+export function useSuggestSteps(protocolId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<CareStep[]>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps/suggest`, {}),
+    onSuccess: (res) => qc.setQueryData(dk.steps(protocolId), res),
+  });
+}
+
+/** Шаг, который врач добавляет сам. */
+export function useAddStep(protocolId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: { title: string; kind: CareStep['kind']; serviceId?: number | null; dueTo?: ISODate | null }) =>
+      api.post<CareStep>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps`, b),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: dk.steps(protocolId) }),
+  });
+}
+
+export function useConfirmSteps(protocolId: string, branchId: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (steps: StepDecision[]) => api.post<CareStep[]>('/doctor/care-steps/confirm', { steps }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: dk.steps(protocolId) });
+      void qc.invalidateQueries({ queryKey: dk.gaps(branchId) });
+      void qc.invalidateQueries({ queryKey: dk.metrics(branchId) });
+    },
+  });
+}
+
+/** Прайс онлайн-записи филиала — для выбора другой услуги в шаге. */
+export function useBranchServices(branchId: number, enabled: boolean) {
+  return useQuery({
+    queryKey: dk.services(branchId),
+    queryFn: () => api.get<{ services: Service[] }>(`/clinics/${branchId}/services`),
+    enabled,
+    staleTime: 10 * 60_000,
+  });
+}
+
+export function useCareGaps(branchId: number | null) {
+  return useQuery({
+    queryKey: dk.gaps(branchId ?? 0),
+    queryFn: () => api.get<CareGapRow[]>(`/doctor/care-gaps?branchId=${branchId}`),
+    enabled: !!branchId,
+    staleTime: 60_000,
+  });
+}
+
+export function useClinicMetrics(branchId: number | null) {
+  return useQuery({
+    queryKey: dk.metrics(branchId ?? 0),
+    queryFn: () => api.get<ClinicMetric[]>(`/clinic/metrics?branchId=${branchId}`),
+    enabled: !!branchId,
+    staleTime: 60_000,
   });
 }
 

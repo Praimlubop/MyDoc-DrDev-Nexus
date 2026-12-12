@@ -9,15 +9,19 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import type { ProtocolField } from '../../../../../contracts/api';
 import { ApiError } from '../../../api/client';
 import { toSections, useSaveProtocol, useTemplates, useVisitProtocol } from '../../../api/doctor';
+import { CareStepsReview } from '../../../features/doctor/CareStepsReview';
 import { ProtocolView } from '../../../ui/ProtocolView';
 import { Empty, ErrorState, Loading } from '../../../ui/States';
 import { RoleGate } from '../../../auth/RoleGate';
 import { colors, font, radius, space } from '../../../ui/theme';
 
 export default function ProtocolScreenScreen() {
+  // Ключ по записи: при переходе к другой записи экран создаётся заново.
+  // Без ключа роутер может переиспользовать экран, и шаблон с данными прошлого пациента остаётся в форме.
+  const { id, branchId } = useLocalSearchParams<{ id: string; branchId: string }>();
   return (
     <RoleGate role="doctor">
-      <ProtocolScreen />
+      <ProtocolScreen key={`${id}:${branchId}`} />
     </RoleGate>
   );
 }
@@ -58,6 +62,7 @@ function ProtocolScreen() {
       <ScrollView contentContainerStyle={styles.page}>
         <Stack.Screen options={{ title: 'Протокол' }} />
         <ProtocolView protocol={own} />
+        <CareStepsReview protocol={own} />
       </ScrollView>
     );
   }
