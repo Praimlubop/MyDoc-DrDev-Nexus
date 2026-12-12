@@ -420,7 +420,9 @@ export function bookingRoutes(deps: BookingDeps) {
     assertChangeable(row);
     const commitDemoWrite = demoWriteGuard(s.phone);
     const text = ['Отмена пациентом в приложении', reason ? REASONS[reason] : '', comment].filter(Boolean).join('. ');
-    await tenant.client.delete(`appointments/${id}`, { branch_id: row.branch_id, comment: text });
+    // calling_res — поле «Результат звонка» на странице «Отменённые записи» кабинета:
+    // администратор видит, что пациент отменил сам, и не тратит звонок на выяснение причины.
+    await tenant.client.delete(`appointments/${id}`, { branch_id: row.branch_id, calling_res: text, comment: text });
     commitDemoWrite();
     tenant.client.invalidate('journal');
     const fresh = (await journalOf(tenant, row.patient_id)).find((x) => x.id === id);

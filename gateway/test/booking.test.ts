@@ -311,6 +311,8 @@ describe('записи пациента', () => {
     expect(r.json.data.status).toBe('cancelled');
     expect(writes).toHaveLength(1);
     expect(writes[0].query).toMatchObject({ branch_id: '2' });
+    // Причина уходит в «Результат звонка» списка отмен кабинета (проверено на стенде 12.12).
+    expect(writes[0].query?.calling_res).toContain('Стало лучше');
     expect((await call('DELETE', '/patient/appointments/501', undefined, token)).status).toBe(409);
   });
 
