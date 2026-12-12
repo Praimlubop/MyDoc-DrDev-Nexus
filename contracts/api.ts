@@ -179,7 +179,7 @@ export interface MeResponse {
    * Как выполнен вход. Вход — локальная функция шлюза (в API MyDoc методов входа нет),
    * данные профиля — из MyDoc. demo: true — вход по демо-доступу тестового стенда.
    */
-  auth?: { provider: 'gateway'; method: 'password' | 'otp' | 'demo'; demo: boolean };
+  auth?: { provider: 'gateway'; method: 'password' | 'otp' | 'demo'; demo: boolean; /** У активной роли задан свой пароль. */ hasPassword?: boolean };
 }
 
 /** Вход по паролю (пациент и врач). */
@@ -188,6 +188,15 @@ export interface PasswordLoginRequest {
   /** Только цифры с кодом страны: 77771234567 */
   phone: string;
   password: string;
+}
+
+/**
+ * Задать или сменить пароль активной роли. currentPassword не нужен в первые 15 минут после входа по коду
+ * (первый пароль и «Забыли пароль»). Демо-вход пароль не меняет (403). Остальные сессии номера закрываются.
+ */
+export interface SetPasswordRequest {
+  newPassword: string;
+  currentPassword?: string;
 }
 
 /** Код в WhatsApp. Доставка — mock: в демо-режиме код приходит в ответе как `demoCode`. */
@@ -218,6 +227,8 @@ export interface HealthResponse {
   };
   /** primary — основной шлюз (облако); backup — резервный шлюз на компьютере команды через туннель. Свои сессии и локальные данные у каждого, записи в MyDoc — общие. */
   instance?: 'primary' | 'backup';
+  /** Версия правил разбора рекомендаций (шаги после приёма). */
+  engineVersion?: string;
 }
 
 export interface OtpRequestResponse {
@@ -258,6 +269,8 @@ export interface GuestBookingResponse {
   appointment: Appointment;
   session: Session;
   isNewPatient: boolean;
+  /** Выдан временный пароль (своего ещё не было). Доставка в WhatsApp — имитация (mock). */
+  passwordIssued?: boolean;
   /** Только демо-стенд: временный пароль, который в пилоте уходит в WhatsApp. */
   demoPassword?: string;
 }
@@ -507,6 +520,8 @@ export interface ClinicMetric {
 
 export interface Payment {
   id: number;
+  /** Клиника (подписчик): номера филиалов разных клиник могут совпасть. */
+  tenantId?: string;
   branchId: number;
   appointmentId: number | null;
   amount: number;
@@ -515,6 +530,22 @@ export interface Payment {
   hasReceipt: boolean;
   receiptUrl?: string | null;
   source: DataSource;
+}
+
+/** Имитация оплаты Kaspi/WebKassa: деньги не списываются, в кассу MyDoc ничего не передаётся. */
+export interface CheckoutRequest {
+  appointmentId: number;
+}
+
+export interface CheckoutResponse {
+  appointmentId: number;
+  /** already_paid — уже оплачено в приложении (имитация) или по данным клиники. */
+  status: 'paid' | 'already_paid';
+  amount: number;
+  provider: 'kaspi';
+  paidAt: string | null;
+  source: 'mock';
+  note: string;
 }
 
 export interface BonusAccount {
@@ -566,6 +597,7 @@ export const ROUTES = {
 
   // Вход
   login: 'POST /v1/auth/login', // PasswordLoginRequest → Session
+  setPassword: 'POST /v1/auth/password', // SetPasswordRequest → {ok}
   otpRequest: 'POST /v1/auth/otp', // OtpRequest → OtpRequestResponse
   otpVerify: 'POST /v1/auth/otp/verify', // OtpVerifyRequest → Session | {bookingTicket}
   refresh: 'POST /v1/auth/refresh', // {refreshToken} → Session
@@ -592,7 +624,8 @@ export const ROUTES = {
   patientOffers: 'GET /v1/patient/offers', // SlotOffer[]
   acceptOffer: 'POST /v1/patient/offers/:id/accept', // {idempotencyKey} → Appointment
   declineOffer: 'POST /v1/patient/offers/:id/decline',
-  payMock: 'POST /v1/patient/payments/checkout', // {appointmentId} → {status} (mock Kaspi/WebKassa)
+  payMock: 'POST /v1/patient/payments/checkout', // CheckoutRequest → CheckoutResponse (mock Kaspi/WebKassa)
+  documentFile: 'GET /v1/files/document?t=', // HTML-образец документа по подписанной ссылке из PatientDocument.url (15 минут)
 
   // Врач
   doctorBranches: 'GET /v1/doctor/branches', // Clinic[]
