@@ -32,6 +32,9 @@ export default function RootLayout() {
         <Stack.Screen name="login" options={{ title: 'Вход' }} />
         <Stack.Screen name="profile" options={{ title: 'Профиль' }} />
         <Stack.Screen name="clinic/[branchId]" options={{ title: 'Услуги' }} />
+        <Stack.Screen name="doctor/index" options={{ title: 'Приёмы', headerRight: () => <AccountButton /> }} />
+        <Stack.Screen name="doctor/visit/[id]" options={{ title: 'Приём' }} />
+        <Stack.Screen name="doctor/protocol/[id]" options={{ title: 'Протокол' }} />
       </Stack>
     </QueryClientProvider>
   );

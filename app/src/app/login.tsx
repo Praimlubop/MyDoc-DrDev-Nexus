@@ -8,7 +8,8 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollVie
 import type { Role } from '../../../contracts/api';
 import { demoLogin, formatPhone, loginWithPassword, normalizePhone, requestCode, useHealth, verifyCode } from '../api/auth';
 import { ApiError } from '../api/client';
-import { SourceBadge } from '../ui/SourceBadge';
+import { useSession } from '../auth/session';
+import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
 import { colors, font, radius, space } from '../ui/theme';
 
 type Mode = 'password' | 'code';
@@ -41,7 +42,8 @@ export default function LoginScreen() {
     }
   }
 
-  const done = () => router.replace('/profile');
+  // Врач попадает сразу в расписание, пациент — в профиль.
+  const done = () => router.replace(useSession.getState().session?.activeRole === 'doctor' ? '/doctor' : '/profile');
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -176,7 +178,7 @@ export default function LoginScreen() {
           <View style={styles.demoCard}>
             <View style={styles.row}>
               <Text style={font.h2}>Проверка для жюри</Text>
-              <SourceBadge source="local" />
+              <DemoBadge />
             </View>
             <Text style={font.small}>Вход без пароля в тестовые аккаунты стенда MyDoc. Данные синтетические, реальных пациентов здесь нет.</Text>
             {demo.patientLogin ? (

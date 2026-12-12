@@ -10,7 +10,7 @@ import { logout, switchRole, useMe } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
-import { SourceBadge } from '../ui/SourceBadge';
+import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
 import { ErrorState, Loading } from '../ui/States';
 import { colors, font, radius, space } from '../ui/theme';
 
@@ -100,7 +100,7 @@ export default function ProfileScreen() {
       <Card title="Источник">
         <View style={styles.sourceRow}>
           <Text style={[font.body, styles.flex]}>Вход: шлюз приложения, {data.auth ? METHOD[data.auth.method] : 'сессия'}</Text>
-          {data.auth?.demo ? <SourceBadge source="local" /> : null}
+          {data.auth?.demo ? <DemoBadge /> : null}
         </View>
         <View style={styles.sourceRow}>
           <Text style={[font.body, styles.flex]}>Данные профиля: МИС MyDoc</Text>
