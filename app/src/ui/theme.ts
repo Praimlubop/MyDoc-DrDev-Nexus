@@ -10,12 +10,12 @@ export const colors = {
   border: '#E4E7EE',
   primary: '#2457D6',
   primaryText: '#FFFFFF',
-  success: '#12805C',
-  warning: '#B25E09',
+  success: '#106B50',
+  warning: '#92480B',
   danger: '#C4320A',
-  live: '#12805C',
+  live: '#106B50',
   local: '#7A4CC2',
-  mock: '#B25E09',
+  mock: '#92480B',
 };
 
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 };
