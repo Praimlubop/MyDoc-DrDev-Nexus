@@ -305,6 +305,34 @@ export interface CreateAppointmentRequest {
   carePlanStepId?: string;
 }
 
+/** Окно для переноса или повторной записи (`GET /v1/patient/appointments/:id/alternatives`). */
+export interface SlotSuggestion {
+  tenantId: string;
+  branchId: number;
+  doctorId: number;
+  doctorName: string;
+  serviceIds: number[];
+  day: ISODate;
+  timeFrom: HHMM;
+  durationMin: number | null;
+  /** true — тот же врач, что в исходной записи. */
+  sameDoctor: boolean;
+}
+
+export interface AlternativesResponse {
+  appointmentId: number;
+  /** Ближайшие окна того же врача на те же услуги: до limit, по два начала на день. */
+  suggestions: SlotSuggestion[];
+  /**
+   * Только при otherDoctors=1: ближайшее окно у других врачей (до трёх) на ту же услугу.
+   * Совет приложению: сначала запрос без otherDoctors (быстро), затем отдельный с otherDoctors=1 —
+   * окна того же врача шлюз отдаст из кэша, ждать придётся только других врачей.
+   */
+  otherDoctors: SlotSuggestion[];
+  /** true — шлюз остановился по лимиту запросов или времени либо MyDoc не ответил по части врачей; список неполный. */
+  partial?: boolean;
+}
+
 export interface RescheduleRequest {
   day: ISODate;
   timeFrom: HHMM;
@@ -313,7 +341,7 @@ export interface RescheduleRequest {
 }
 
 export interface CancelRequest {
-  reason?: 'patient_changed_plans' | 'feeling_better' | 'other';
+  reason?: 'patient_changed_plans' | 'feeling_better' | 'inconvenient_time' | 'other';
   comment?: string;
 }
 
@@ -354,6 +382,11 @@ export interface Protocol {
   doctorId: number;
   doctorName: string;
   appointmentId?: number | null;
+  /**
+   * Как найдена запись: exact — протокол врача из приложения, заполнен из записи;
+   * inferred — протокол MyDoc, связи в API нет, запись подобрана по пациенту, врачу, филиалу и дню.
+   */
+  appointmentLink?: 'exact' | 'inferred' | null;
   title: string;
   createdAt: string; // ISO
   /** Только status=1 показываем пациенту (ответ заказчика). */
@@ -543,9 +576,10 @@ export const ROUTES = {
   patientAppointments: 'GET /v1/patient/appointments?scope=upcoming|past&branchId=', // Appointment[]
   createAppointment: 'POST /v1/patient/appointments', // CreateAppointmentRequest → Appointment
   reschedule: 'PATCH /v1/patient/appointments/:id', // RescheduleRequest → Appointment
+  alternatives: 'GET /v1/patient/appointments/:id/alternatives?limit=6&otherDoctors=1', // → AlternativesResponse (своя запись, в т.ч. отменённая)
   cancel: 'DELETE /v1/patient/appointments/:id', // CancelRequest(query) → Appointment
   patientProtocols: 'GET /v1/patient/protocols?branchId=', // Protocol[] (final only)
-  patientProtocol: 'GET /v1/patient/protocols/:id', // Protocol
+  patientProtocol: 'GET /v1/patient/protocols/:id?tenantId=', // Protocol; id — mydoc:N или local:uuid; tenantId — из списка, номера разных клиник могут совпасть
   patientPayments: 'GET /v1/patient/payments?branchId=', // Payment[]
   patientBonuses: 'GET /v1/patient/bonuses', // BonusAccount[] (mock)
   patientDocuments: 'GET /v1/patient/documents?branchId=', // PatientDocument[]
@@ -563,7 +597,8 @@ export const ROUTES = {
   doctorPatientHistory: 'GET /v1/doctor/patients/:patientId/history?branchId=', // {appointments, protocols}
   visitState: 'POST /v1/doctor/appointments/:id/state', // {state} → Appointment (local)
   templates: 'GET /v1/doctor/templates?branchId=', // ProtocolTemplate[]
-  saveProtocol: 'POST /v1/doctor/protocols', // SaveProtocolRequest → Protocol (local)
+  saveProtocol: 'POST /v1/doctor/protocols', // SaveProtocolRequest → Protocol (local); черновик можно перезаписать, подписанный — 409
+  doctorVisitProtocol: 'GET /v1/doctor/appointments/:id/protocol', // Protocol | null — протокол врача к своей записи
   suggestSteps: 'POST /v1/doctor/protocols/:id/care-steps/suggest', // → CareStep[] (suggested)
   confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: CareStep[]} → CareStep[]
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]

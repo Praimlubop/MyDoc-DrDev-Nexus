@@ -5,6 +5,7 @@ import { iinCheckDigit, parseIin } from '../src/core/iin.ts';
 import { Store } from '../src/core/store.ts';
 import { TENANTS, TenantRegistry } from '../src/core/tenants.ts';
 import { MyDocClient } from '../src/mydoc/client.ts';
+import { altBudget, cancelNote } from '../src/routes/booking.ts';
 
 // Синтетические данные. Телефоны и ИИН выдуманы; ИИН собраны с верной контрольной цифрой.
 const SECRET = 'x'.repeat(32);
@@ -35,6 +36,8 @@ let journal: Row[];
 let writes: Array<{ method: string; path: string; body?: any; query?: Record<string, string> }>;
 /** Имитация гонки: поиск по ИИН ничего не находит, а MyDoc при записи находит существующую карточку. */
 let hideIinSearch = false;
+/** Врач, по которому /bookingavailability отвечает ошибкой MyDoc. */
+let failAvailFor: number | null = null;
 let clock = Date.UTC(2030, 0, 1);
 
 const REF: Record<string, unknown> = {
@@ -50,6 +53,7 @@ const REF: Record<string, unknown> = {
 function reset() {
   clock = Date.UTC(2030, 0, 1);
   hideIinSearch = false;
+  failAvailFor = null;
   writes = [];
   patients = [
     { id: 1001, branch_id: 2, fio: 'Владелец Карточки', dob: '04.03.1985', sex: 1, phone: OWNER, iin: IIN_OWNER, online_access: 1, last_update_time: '' },
@@ -97,6 +101,21 @@ function fakeFetch(): typeof fetch {
         return ok({ id: row.id });
       }
       return new Response(JSON.stringify({ IsSuccess: false, Error: 'не найден', Data: null }), { status: 200 });
+    }
+    if (path === 'bookingavailability') {
+      // Врач 437: окна 09:00–12:00 и 14:00–16:00 по дням из списка; врач 438 — только 03.01 10:00–11:00.
+      const staff = Number(q.get('staff_id'));
+      if (staff === failAvailFor) return new Response(JSON.stringify({ IsSuccess: false, Error: 'сбой', Data: null }), { status: 200 });
+      const dates = staff === 437 ? ['2030-01-02', '2030-01-04', '2030-01-05'] : ['2030-01-03'];
+      const date = q.get('datetime') ?? dates[0];
+      const has = dates.includes(date);
+      const slots = !has ? [] : staff === 437
+        ? [{ from: 32400, to: 43200, from_time: '09:00', to_time: '12:00' }, { from: 50400, to: 57600, from_time: '14:00', to_time: '16:00' }]
+        : [{ from: 36000, to: 39600, from_time: '10:00', to_time: '11:00' }];
+      return ok({ date, date_ts: null, master_id: staff, service_ids: [10], min_duration: 1800, slots, available_dates: dates });
+    }
+    if (path === 'bookingstaff') {
+      return ok([437, 438].map((id) => ({ id, fullname: `Врач ${id}`, position: 'Терапевт', photo: null, reviews_count: 0, rating: null, duration: 1800, cost: 8000, sort: null })));
     }
     let data: unknown = REF[path] ?? [];
     if (path === 'patients') {
@@ -312,7 +331,8 @@ describe('записи пациента', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0].query).toMatchObject({ branch_id: '2' });
     // Причина уходит в «Результат звонка» списка отмен кабинета (проверено на стенде 12.12).
-    expect(writes[0].query?.calling_res).toContain('Стало лучше');
+    expect(writes[0].query?.calling_res).toMatch(/^Звонка не было/);
+    expect(writes[0].query?.calling_res).toContain('стало лучше');
     expect((await call('DELETE', '/patient/appointments/501', undefined, token)).status).toBe(409);
   });
 
@@ -363,5 +383,108 @@ describe('быстрый демо-вход', () => {
     const real = TENANTS.map((t) => ({ ...t, testStand: false }));
     const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, real, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch() }));
     expect(() => createApp({ SESSION_SECRET: SECRET, DEMO_MODE: '1' }, { registry, store: new Store() })).toThrow(/testStand/);
+  });
+});
+
+describe('текст отмены для кабинета клиники', () => {
+  it('прямо говорит, что звонка не было, и не путается с итогом обзвона', () => {
+    const n = cancelNote('inconvenient_time', 'Перенесу позже');
+    expect(n.callingRes).toBe('Звонка не было: пациент сам отменил запись в мобильном приложении. Причина: неудобное время. Комментарий пациента: «Перенесу позже».');
+    expect(n.comment).toMatch(/^Отменено пациентом в мобильном приложении\./);
+  });
+  it('неизвестную причину не пишет, комментарий чистит и обрезает', () => {
+    const n = cancelNote('<script>', 'a\nb\u0007c' + 'x'.repeat(300));
+    expect(n.callingRes).not.toContain('Причина');
+    expect(n.callingRes).not.toMatch(/[\n\u0007]/);
+    expect(n.callingRes.length).toBeLessThan(320);
+    for (const proto of ['toString', '__proto__', 'constructor', 'hasOwnProperty']) expect(cancelNote(proto).callingRes).not.toContain('Причина');
+    expect(cancelNote().callingRes).toBe('Звонка не было: пациент сам отменил запись в мобильном приложении.');
+  });
+});
+
+describe('текст отмены: эмодзи и невидимые символы', () => {
+  it('обрезка не режет эмодзи пополам, адрес для MyDoc собирается', () => {
+    const n = cancelNote('other', 'а'.repeat(199) + '😀😀');
+    expect(() => encodeURIComponent(n.callingRes)).not.toThrow();
+    expect(n.callingRes).toContain('😀»');
+  });
+  it('управляющие C1 и смена направления текста удаляются', () => {
+    const n = cancelNote(undefined, 'abc\u0085def\u202Eghi\u200B');
+    expect(n.callingRes).toContain('«abc def ghi»');
+  });
+});
+
+describe('бюджет маршрута альтернатив', () => {
+  it('останавливается по числу запросов и по времени', () => {
+    const b = altBudget(2, 1000, () => 0);
+    expect([b.take(), b.take(), b.take()]).toEqual([true, true, false]);
+    expect(b.exhausted).toBe(true);
+    let t = 0;
+    const timed = altBudget(10, 1000, () => t);
+    expect(timed.take()).toBe(true);
+    t = 1000;
+    expect(timed.take()).toBe(false);
+  });
+});
+
+describe('альтернативные окна: перенос и повторная запись', () => {
+  async function login() {
+    const ctx = makeApp();
+    const r = await ctx.call('POST', '/auth/login', { role: 'patient', phone: OWNER, password: 'demo-pass' });
+    return { ...ctx, token: r.json.data.accessToken as string };
+  }
+
+  it('ближайшие дни того же врача, по два начала на день: утро и позже', async () => {
+    const { call, token } = await login();
+    const r = await call('GET', '/patient/appointments/501/alternatives?limit=6', undefined, token);
+    expect(r.status).toBe(200);
+    const s = r.json.data.suggestions.map((x: any) => `${x.day} ${x.timeFrom}`);
+    expect(s).toEqual(['2030-01-02 09:00', '2030-01-02 14:00', '2030-01-04 09:00', '2030-01-04 14:00', '2030-01-05 09:00', '2030-01-05 14:00']);
+    expect(r.json.data.suggestions.every((x: any) => x.sameDoctor && x.doctorId === 437 && x.serviceIds[0] === 10)).toBe(true);
+    expect(r.json.data.otherDoctors).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+
+  it('с otherDoctors=1 — ближайшее окно у другого врача; после отмены тоже работает', async () => {
+    const { call, token } = await login();
+    expect((await call('DELETE', '/patient/appointments/501', undefined, token)).status).toBe(200);
+    const r = await call('GET', '/patient/appointments/501/alternatives?limit=2&otherDoctors=1', undefined, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.suggestions).toHaveLength(2);
+    expect(r.json.data.otherDoctors.map((x: any) => [x.doctorId, x.day, x.timeFrom, x.sameDoctor])).toEqual([[438, '2030-01-03', '10:00', false]]);
+  });
+
+  it('сбой MyDoc по другому врачу не ломает ответ: окна своего врача остаются, partial=true', async () => {
+    const { call, token } = await login();
+    failAvailFor = 438;
+    const r = await call('GET', '/patient/appointments/501/alternatives?limit=2&otherDoctors=1', undefined, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.suggestions).toHaveLength(2);
+    expect(r.json.data.otherDoctors).toEqual([]);
+    expect(r.json.data.partial).toBe(true);
+  });
+
+  it('дробный limit округляется вниз; снятые с записи услуги не переносятся', async () => {
+    const { call, token } = await login();
+    const row = journal.find((x) => x.id === 501)!;
+    row.details.push({ ...row.details[0], detail_id: 9999, service_id: 77, detail_status: 0 });
+    const r = await call('GET', '/patient/appointments/501/alternatives?limit=2.5', undefined, token);
+    expect(r.json.data.suggestions).toHaveLength(2);
+    expect(r.json.data.suggestions.every((x: any) => x.serviceIds.join() === '10')).toBe(true);
+  });
+
+  it('чужая запись — 404, без входа — 401', async () => {
+    const { call, token } = await login();
+    expect((await call('GET', '/patient/appointments/900/alternatives', undefined, token)).status).toBe(404);
+    expect((await call('GET', '/patient/appointments/501/alternatives')).status).toBe(401);
+  });
+
+  it('перенос в предложенное окно сохраняет номер записи', async () => {
+    const { call, token } = await login();
+    const alt = (await call('GET', '/patient/appointments/501/alternatives', undefined, token)).json.data.suggestions[0];
+    const r = await call('PATCH', '/patient/appointments/501', { day: alt.day, timeFrom: alt.timeFrom, doctorId: alt.doctorId, serviceIds: alt.serviceIds }, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.id).toBe(501);
+    expect(writes.map((w) => w.method)).toEqual(['PATCH']);
   });
 });
