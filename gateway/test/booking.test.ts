@@ -38,6 +38,8 @@ let writes: Array<{ method: string; path: string; body?: any; query?: Record<str
 let hideIinSearch = false;
 /** Врач, по которому /bookingavailability отвечает ошибкой MyDoc. */
 let failAvailFor: number | null = null;
+/** Запрос через другой шлюз, который успевает раньше: выполняется прямо перед нашей записью в MyDoc. */
+let otherGatewayFirst: (() => void) | null = null;
 let clock = Date.UTC(2030, 0, 1);
 
 const REF: Record<string, unknown> = {
@@ -48,12 +50,24 @@ const REF: Record<string, unknown> = {
   positions: [{ id: 5, branch_id: 2, name: 'Терапевт' }],
   patientsources: [{ id: 55, name: 'Интернет' }],
   countries: [{ id: 1 }],
+  // Фильтр API по client_id/patient_id поддельный MyDoc не применяет: шлюз обязан отфильтровать сам.
+  journalpayments: [
+    { id: 801, parent_id: 0, operation_type: 'income', record_id: 502, client_id: 1001, money: '8000.00', status: 1, date: DAY_TS - 30 * 86400, branch_id: 2, check_id: 901 },
+    { id: 802, parent_id: 801, operation_type: 'refund', record_id: 502, client_id: 1001, money: '2000.00', status: 1, date: DAY_TS - 29 * 86400, branch_id: 2, check_id: null },
+    { id: 803, parent_id: 0, operation_type: 'income', record_id: 503, client_id: 1001, money: '5000.00', status: 0, date: DAY_TS - 20 * 86400, branch_id: 2 },
+    { id: 804, parent_id: 0, operation_type: 'income', record_id: 900, client_id: 1999, money: '9000.00', status: 1, date: DAY_TS - 10 * 86400, branch_id: 2, check_id: 902 },
+  ],
+  paymentchecks: [
+    { id: 901, parent_id: 0, number: '312000001', patient_id: 1001, money: 8000, type: 2, time: DAY_TS - 30 * 86400, url: 'https://consumer.oofd.kz?i=1', status: 1, branch_id: 2 },
+    { id: 902, parent_id: 0, number: '312000002', patient_id: 1999, money: 9000, type: 2, time: DAY_TS - 10 * 86400, url: 'https://consumer.oofd.kz?i=2', status: 1, branch_id: 2 },
+  ],
 };
 
 function reset() {
   clock = Date.UTC(2030, 0, 1);
   hideIinSearch = false;
   failAvailFor = null;
+  otherGatewayFirst = null;
   writes = [];
   patients = [
     { id: 1001, branch_id: 2, fio: 'Владелец Карточки', dob: '04.03.1985', sex: 1, phone: OWNER, iin: IIN_OWNER, online_access: 1, last_update_time: '' },
@@ -69,6 +83,7 @@ const ok = (data: unknown) => new Response(JSON.stringify({ IsSuccess: true, Err
 
 function fakeFetch(): typeof fetch {
   return async (input, init) => {
+    await new Promise((r) => setTimeout(r, 1)); // настоящая сеть: ответы приходят не сразу, запросы перемежаются
     const url = new URL(String(input));
     const path = url.pathname.replace('/api/', '');
     const q = url.searchParams;
@@ -77,6 +92,14 @@ function fakeFetch(): typeof fetch {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       writes.push({ method, path, body, query: Object.fromEntries(q) });
       if (method === 'POST' && path === 'appointments') {
+        otherGatewayFirst?.();
+        otherGatewayFirst = null;
+        // MyDoc не даёт занять одно время у врача дважды (GET_LOCK и проверка пересечений).
+        const [fh, fm] = String(body.time_from).split(':').map(Number);
+        const fday = Date.UTC(Number(body.day.slice(0, 4)), Number(body.day.slice(5, 7)) - 1, Number(body.day.slice(8, 10))) / 1000 - 5 * 3600;
+        if (journal.some((r) => r.rec_status !== 0 && r.master_id === body.master_id && r.day === fday && r.timefrom === fh * 3600 + fm * 60)) {
+          return new Response(JSON.stringify({ IsSuccess: false, Error: 'Выбранное время уже занято', Data: null }), { status: 200 });
+        }
         let patient = body.cl_id ? patients.find((p) => p.id === body.cl_id) : patients.find((p) => p.iin && p.iin === body.cl_iin);
         const isNew = !patient;
         if (!patient) {
@@ -195,12 +218,27 @@ describe('ИИН', () => {
 });
 
 describe('запись гостя: личность проверяется до записи', () => {
+  it('два одновременных запроса гостя по одному билету: одна запись, второй получает отказ', async () => {
+    const { call } = makeApp();
+    const ticket = await ticketByOtp(call, GUEST);
+    const [a, b] = await Promise.all([
+      call('POST', '/booking/guest', guestBody(ticket, { idempotencyKey: 'key-00000093' })),
+      call('POST', '/booking/guest', guestBody(ticket, { idempotencyKey: 'key-00000094' })),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 401]);
+    expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+  });
+
   it('новый пациент: запись, карточка без обновления чужих данных, сессия', async () => {
     const { call } = makeApp();
     const ticket = await ticketByOtp(call, GUEST);
     const r = await call('POST', '/booking/guest', guestBody(ticket));
     expect(r.status).toBe(200);
     expect(r.json.data.isNewPatient).toBe(true);
+    // Временный пароль: тестовому номеру — в ответе (в пилоте — в WhatsApp), им можно войти.
+    expect(r.json.data.passwordIssued).toBe(true);
+    expect(r.json.data.demoPassword).toMatch(/^[a-z2-9]{10}$/);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: GUEST, password: r.json.data.demoPassword })).status).toBe(200);
     expect(r.json.data.appointment).toMatchObject({ day: DAY, timeFrom: '12:00', doctorName: 'Врач Тестовый', status: 'waiting' });
     const post = writes.find((w) => w.method === 'POST')!;
     expect(post.body).toMatchObject({ cl_need_update: 0, cl_phone: GUEST, cl_iin: IIN_NEW, source: 55, service_ids: '10' });
@@ -328,6 +366,29 @@ describe('записи пациента', () => {
     expect(again.status).toBe(200);
     expect(again.json.data.id).not.toBe(501);
     expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+  });
+
+  it('два одновременных запроса с разными ключами на один слот создают одну запись', async () => {
+    const { call, token } = await owner();
+    const body = (k: string) => ({ branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '15:30', idempotencyKey: k });
+    const [a, b] = await Promise.all([call('POST', '/patient/appointments', body('key-00000091'), token), call('POST', '/patient/appointments', body('key-00000092'), token)]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(a.json.data.id).toBe(b.json.data.id);
+    expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+  });
+
+  it('тот же пациент успел записаться через другой шлюз: «время занято» превращается в его запись', async () => {
+    const { call, token } = await owner();
+    const day = DAY_TS;
+    const ownerId = journal.find((x) => x.id === 501)!.patient_id;
+    otherGatewayFirst = () => journal.push({ ...journal.find((x) => x.id === 501)!, id: 777, patient_id: ownerId, day, timefrom: 13 * 3600, timeto: 13 * 3600 + 1800, rec_status: 1 });
+    const r = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '13:00', idempotencyKey: 'key-00000095' }, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.id).toBe(777);
+    // Время занял другой пациент — честная ошибка, а не чужая запись.
+    otherGatewayFirst = () => journal.push({ ...journal.find((x) => x.id === 501)!, id: 778, patient_id: 99999, day, timefrom: 14 * 3600, timeto: 14 * 3600 + 1800, rec_status: 1 });
+    const busy = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '14:00', idempotencyKey: 'key-00000096' }, token);
+    expect(busy.status).toBe(409);
   });
 
   it('чужую запись нельзя отменить или перенести: 404 и ни одного запроса в MyDoc', async () => {
@@ -501,5 +562,73 @@ describe('альтернативные окна: перенос и повтор�
     expect(r.status).toBe(200);
     expect(r.json.data.id).toBe(501);
     expect(writes.map((w) => w.method)).toEqual(['PATCH']);
+  });
+});
+
+describe('платежи, документы, бонусы, оплата и уведомления пациента', () => {
+  async function owner() {
+    const ctx = makeApp();
+    const login = await ctx.call('POST', '/auth/login', { role: 'patient', phone: OWNER, password: 'demo-pass' });
+    return { ...ctx, token: login.json.data.accessToken as string };
+  }
+
+  it('платежи: только свои и действующие, возврат отдельно, чек ОФД привязан', async () => {
+    const { call, token } = await owner();
+    const r = await call('GET', '/patient/payments?branchId=2', undefined, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.map((p: any) => [p.id, p.kind, p.amount, p.hasReceipt])).toEqual([[802, 'refund', 2000, false], [801, 'income', 8000, true]]);
+    expect(r.json.data[1]).toMatchObject({ appointmentId: 502, receiptUrl: 'https://consumer.oofd.kz?i=1', source: 'live', tenantId: 'md' });
+    expect((await call('GET', '/patient/payments?branchId=19', undefined, token)).json.data).toEqual([]);
+    expect((await call('GET', '/patient/payments')).status).toBe(401);
+  });
+
+  it('документы: свой чек (live) и образцы клиники по подписанной ссылке (local)', async () => {
+    const { call, token, app } = await owner() as any;
+    const r = await call('GET', '/patient/documents?branchId=2', undefined, token);
+    const docs = r.json.data;
+    expect(docs.filter((d: any) => d.kind === 'receipt').map((d: any) => d.url)).toEqual(['https://consumer.oofd.kz?i=1']);
+    const consent = docs.find((d: any) => d.kind === 'consent');
+    expect(consent).toMatchObject({ source: 'local', branchId: 2 });
+    const path = new URL(consent.url).pathname + new URL(consent.url).search;
+    const ok = await app.request(path);
+    expect(ok.status).toBe(200);
+    const html = await ok.text();
+    expect(html).toContain('Согласие на обработку персональных данных');
+    expect(html).toContain('Образец документа');
+    // Подделанная и просроченная ссылки не открываются.
+    expect((await app.request(path.replace(/t=([^.]+)/, 't=eyJ0IjoiZG9jIn0'))).status).toBe(404);
+    clock += 16 * 60_000;
+    expect((await app.request(path)).status).toBe(404);
+  });
+
+  it('бонусы — имитация от оплат, возврат списывает', async () => {
+    const { call, token } = await owner();
+    const r = await call('GET', '/patient/bonuses', undefined, token);
+    expect(r.json.meta.source).toBe('mock');
+    expect(r.json.data).toHaveLength(1);
+    expect(r.json.data[0]).toMatchObject({ tenantId: 'md', branchId: 2, balance: 240 - 60, source: 'mock' });
+  });
+
+  it('оплата — имитация: своя запись, повтор не платит дважды, в MyDoc ничего не пишется', async () => {
+    const { call, token } = await owner();
+    const r = await call('POST', '/patient/payments/checkout', { appointmentId: 501 }, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data).toMatchObject({ status: 'paid', amount: 8000, source: 'mock' });
+    expect((await call('POST', '/patient/payments/checkout', { appointmentId: 501 }, token)).json.data.status).toBe('already_paid');
+    // Уже оплачено в клинике.
+    expect((await call('POST', '/patient/payments/checkout', { appointmentId: 502 }, token)).json.data.status).toBe('already_paid');
+    // Чужая запись — как несуществующая.
+    expect((await call('POST', '/patient/payments/checkout', { appointmentId: 900 }, token)).status).toBe(404);
+    expect(writes).toEqual([]);
+  });
+
+  it('уведомления: нейтральный текст без медицинских сведений', async () => {
+    const { call, token } = await owner();
+    const r = await call('GET', '/patient/notifications', undefined, token);
+    expect(r.status).toBe(200);
+    const n = r.json.data.find((x: any) => x.id === 'remind:md:501');
+    expect(n).toMatchObject({ kind: 'reminder', title: 'Напоминание о визите' });
+    expect(n.body).toBe('Визит 05.01.2030 в 10:00, А.');
+    for (const x of r.json.data) expect(`${x.title} ${x.body}`).not.toMatch(/терапевт|Приём терапевта|Врач Тестовый/);
   });
 });
