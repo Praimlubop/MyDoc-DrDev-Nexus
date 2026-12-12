@@ -216,6 +216,8 @@ export interface HealthResponse {
     /** Синтетический номер для записи гостем на демо-стенде (код покажется на экране). */
     guestPhone?: string;
   };
+  /** primary — основной шлюз (облако); backup — резервный шлюз на компьютере команды через туннель. Свои сессии и локальные данные у каждого, записи в MyDoc — общие. */
+  instance?: 'primary' | 'backup';
 }
 
 export interface OtpRequestResponse {

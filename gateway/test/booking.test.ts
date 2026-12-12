@@ -315,6 +315,21 @@ describe('записи пациента', () => {
     expect(writes[0].body.cl_id).toBe(1001);
   });
 
+  it('повтор с новым ключом на тот же слот (ответ потерялся или другой шлюз) не создаёт вторую запись', async () => {
+    const { call, token } = await owner();
+    // Запись 501 уже есть: тот же пациент, врач, филиал, день и 10:00.
+    const r = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '10:00', idempotencyKey: 'key-00000077' }, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.id).toBe(501);
+    expect(writes).toEqual([]);
+    // Отменённая запись на то же время новой не мешает.
+    journal.find((x) => x.id === 501)!.rec_status = 0;
+    const again = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '10:00', idempotencyKey: 'key-00000078' }, token);
+    expect(again.status).toBe(200);
+    expect(again.json.data.id).not.toBe(501);
+    expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+  });
+
   it('чужую запись нельзя отменить или перенести: 404 и ни одного запроса в MyDoc', async () => {
     const { call, token } = await owner();
     expect((await call('DELETE', '/patient/appointments/900', undefined, token)).status).toBe(404);

@@ -242,6 +242,21 @@ export function bookingRoutes(deps: BookingDeps) {
     return row ? toAppointment(tenant, row) : fromCreated(tenant, branchId, serviceIds, c);
   };
 
+  /**
+   * Та же запись уже есть в MyDoc (тот же пациент, филиал, врач, день и время, не отменена)?
+   * Защита от двойной записи, которую ключ идемпотентности не ловит: ответ MyDoc потерялся по сети,
+   * или повтор пришёл через другой шлюз (облако ↔ резервный туннель). MyDoc общий — проверяем по нему.
+   */
+  const sameActive = async (tenant: Tenant, patientId: number, body: { branch_id: number; master_id: number; day: string; time_from: string }) => {
+    tenant.client.invalidate('journal');
+    const dayTs = Date.parse(`${body.day}T00:00:00+05:00`) / 1000;
+    const [hh, mm] = body.time_from.split(':').map(Number);
+    const sec = hh * 3600 + mm * 60;
+    return (await journalOf(tenant, patientId)).find(
+      (r) => r.rec_status !== 0 && r.branch_id === body.branch_id && r.master_id === body.master_id && r.day === dayTs && r.timefrom === sec,
+    );
+  };
+
   /** Своя запись пациента: ищем только среди записей карточек из сессии. */
   const findOwn = async (s: SessionRecord, id: number) => {
     for (const rec of ownPatientRecords(s)) {
@@ -416,6 +431,12 @@ export function bookingRoutes(deps: BookingDeps) {
     const run = idem('patient', s.phone, key);
     if (run.replay) return c.json(envelope(run.replay, { source: 'live' }));
     try {
+      const existing = await sameActive(slot.tenant, rec.patientId, slot.body);
+      if (existing) {
+        const appointment = await toAppointment(slot.tenant, existing);
+        run.finish(appointment);
+        return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
+      }
       const commitDemoWrite = demoWriteGuard(s.phone);
       const created = (await slot.tenant.client.post<RawCreated>('appointments', { ...slot.body, cl_id: rec.patientId })).Data;
       if (!created?.id || created.patient_id !== rec.patientId) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Проверьте список записей.', true);

@@ -392,6 +392,10 @@ export function careRoutes(deps: CareDeps) {
    * Метрики филиала по шагам врача. Каждое число помечено: измерено по данным или оценка, и как посчитано.
    * Персональных данных нет — только счётчики и суммы.
    */
+  /**
+   * Статистика маршрутов для врача: качество разбора и выполнение рекомендаций. Денег здесь нет и не будет:
+   * финансы — модуль analytics/economics.ts для будущего кабинета руководителя (решение пользователя 13.12).
+   */
   r.get('/clinic/metrics', sessions.require('doctor'), async (c) => {
     const s = sessionOf(c);
     const branchId = Number(c.req.query('branchId'));
@@ -402,29 +406,34 @@ export function careRoutes(deps: CareDeps) {
     const manualCount = mine.filter((x) => x.manual).length;
     const decided = all.filter((x) => x.status === 'confirmed' || x.status === 'dismissed');
     const confirmed = all.filter((x) => x.status === 'confirmed');
-    const asIs = confirmed.filter((x) => !x.edited);
+    const edited = mine.filter((x) => x.status === 'confirmed' && x.edited);
     const { out } = await doctorSteps(tenant, doctor, branchId);
-    const prices = new Map((await branchServices(tenant, branchId)).map((x) => [x.id, x.price]));
-    const priceOf = (st: StoredStep) => (st.match ? prices.get(st.match.serviceId) ?? 0 : 0);
     const count = (st: CareStep['status']) => out.filter((o) => o.live.status === st).length;
     const pct = (a: number, b: number) => (b === 0 ? 0 : Math.round((100 * a) / b));
     const booked = out.filter((o) => o.live.status === 'booked' || o.live.status === 'done');
-    // Выручку приписываем шагам, только если запись создана после того, как врач отправил шаг. Записи, которые уже были, — не заслуга функции.
-    const afterStep = booked.filter((o) => o.row && o.step.decidedAt && o.row.dateadd * 1000 >= Date.parse(o.step.decidedAt));
-    const pending = out.filter((o) => o.live.status === 'confirmed' || o.live.status === 'overdue');
+    const done = out.filter((o) => o.live.status === 'done');
+    const open = new Set(out.filter((o) => o.live.status === 'confirmed' || o.live.status === 'overdue').map((o) => o.step.patientId));
+    const repeatDone = done.filter((o) => o.step.kind === 'follow_up').length;
     const matchedConfirmed = confirmed.filter((x) => x.match);
+    // Динамика: визиты по шагам, состоявшиеся за последние 30 дней и за 30 дней до них.
+    const t = now();
+    const startOf = (o: (typeof out)[number]) => (o.row ? (o.row.day + o.row.timefrom) * 1000 : 0);
+    const last30 = done.filter((o) => startOf(o) > t - 30 * 86400_000).length;
+    const prev30 = done.filter((o) => startOf(o) <= t - 30 * 86400_000 && startOf(o) > t - 60 * 86400_000).length;
 
     const metrics: ClinicMetric[] = [
-      { key: 'steps_suggested', label: 'Шагов предложено из протоколов', value: all.length, unit: 'шт', basis: 'measured', formula: 'Все шаги, найденные в подписанных протоколах врача.' },
-      { key: 'accepted_as_is', label: 'Врач принял без правок', value: pct(asIs.length, decided.length), unit: '%', basis: 'measured', formula: 'Подтверждено без изменений ÷ все решения врача (подтверждено + отклонено).' },
-      { key: 'added_manually', label: 'Добавлено врачом вручную', value: manualCount, unit: 'шт', basis: 'measured', formula: 'Шаги, которые разбор не нашёл и врач добавил сам. Мера пропусков на реальных протоколах.' },
-      { key: 'dismissed', label: 'Отклонено врачом', value: pct(decided.length - confirmed.length, decided.length), unit: '%', basis: 'measured', formula: 'Отклонено ÷ все решения врача.' },
-      { key: 'auto_matched', label: 'Услуга подобрана автоматически', value: pct(matchedConfirmed.filter((x) => x.match?.method !== 'exact' || x.match.confidence < 1).length, confirmed.length), unit: '%', basis: 'measured', formula: 'Подтверждённые шаги, где услугу не пришлось выбирать вручную ÷ подтверждённые шаги.' },
-      { key: 'booked_or_done', label: 'Шагов с записью или выполнено', value: pct(booked.length, out.length), unit: '%', basis: 'measured', formula: 'Есть запись или визит состоялся (по журналу MyDoc) ÷ подтверждённые шаги.' },
+      { key: 'steps_confirmed', label: 'Шагов отправлено пациентам', value: out.length, unit: 'шт', basis: 'measured', formula: 'Подтверждённые вами шаги, включая добавленные вручную.' },
+      { key: 'booked_or_done', label: 'Рекомендации выполняются', value: pct(booked.length, out.length), unit: '%', basis: 'measured', formula: 'Шаги, по которым есть запись или визит состоялся (журнал MyDoc), ÷ отправленные шаги.' },
+      { key: 'done', label: 'Выполнено', value: done.length, unit: 'шт', basis: 'measured', formula: 'Визит по шагу состоялся: отметка «пришёл» в MyDoc после подписи протокола.' },
+      { key: 'repeat_visits', label: 'Повторные приёмы состоялись', value: repeatDone, unit: 'шт', basis: 'measured', formula: 'Шаги «повторный приём», по которым пациент пришёл.' },
+      { key: 'open_routes', label: 'Пациентов с незавершённым маршрутом', value: open.size, unit: 'шт', basis: 'measured', formula: 'Пациенты, у которых есть отправленный шаг без записи и без визита.' },
       { key: 'overdue', label: 'Просрочено без записи', value: count('overdue'), unit: 'шт', basis: 'measured', formula: 'Срок прошёл, записи на услугу шага в журнале нет.' },
-      { key: 'booked_after_step', label: 'Записались после шага', value: afterStep.length, unit: 'шт', basis: 'measured', formula: 'Шаги, запись на которые появилась в журнале MyDoc после того, как врач отправил шаг. Записи, сделанные раньше, не считаем.' },
-      { key: 'revenue_booked', label: 'Выручка по записям после шага', value: afterStep.reduce((sum, o) => sum + priceOf(o.step), 0), unit: '₸', basis: 'measured', formula: 'Цены услуг из прайса MyDoc по записям, созданным после отправки шага. Это связь по времени, а не доказанная причина: пациент мог записаться и сам.' },
-      { key: 'revenue_pending', label: 'Ожидает записи', value: pending.reduce((sum, o) => sum + priceOf(o.step), 0), unit: '₸', basis: 'estimate', formula: 'Сумма цен услуг по подтверждённым шагам без записи — если пациенты запишутся.' },
+      { key: 'done_last30', label: 'Выполнено за 30 дней', value: last30, unit: 'шт', basis: 'measured', formula: `Визиты по шагам за последние 30 дней. За предыдущие 30 дней: ${prev30}.` },
+      { key: 'steps_suggested', label: 'Шагов предложено разбором', value: all.length, unit: 'шт', basis: 'measured', formula: 'Шаги, найденные в подписанных протоколах (без добавленных вручную).' },
+      { key: 'accepted_as_is', label: 'Принято без правок', value: pct(confirmed.filter((x) => !x.edited).length, decided.length), unit: '%', basis: 'measured', formula: 'Подтверждено без изменений ÷ все ваши решения (подтверждено + отклонено).' },
+      { key: 'edited', label: 'Исправлено вами', value: edited.length, unit: 'шт', basis: 'measured', formula: 'Подтверждённые шаги, в которых вы меняли название, услугу или срок.' },
+      { key: 'added_manually', label: 'Добавлено вручную', value: manualCount, unit: 'шт', basis: 'measured', formula: 'Шаги, которые разбор не нашёл и вы добавили сами. Мера пропусков разбора.' },
+      { key: 'dismissed', label: 'Отклонено', value: pct(decided.length - confirmed.length, decided.length), unit: '%', basis: 'measured', formula: 'Отклонено ÷ все ваши решения.' },
       { key: 'admin_hours', label: 'Время администратора', value: Math.round((matchedConfirmed.length * ADMIN_MIN_PER_STEP) / 6) / 10, unit: 'ч', basis: 'estimate', formula: `Шаги с подобранной услугой × ${ADMIN_MIN_PER_STEP} мин (найти рекомендацию в протоколе, подобрать услугу и срок). Норматив — гипотеза для пилота.` },
     ];
     return c.json(envelope(metrics, { source: 'local', tenantId: tenant.config.id, branchId }));

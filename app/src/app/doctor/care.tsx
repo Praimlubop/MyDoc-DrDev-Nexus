@@ -12,7 +12,6 @@ import { RoleGate } from '../../auth/RoleGate';
 import { dueText } from '../../features/doctor/CareStepsReview';
 import { ErrorState, Loading } from '../../ui/States';
 import { SourceBadge } from '../../ui/SourceBadge';
-import { money } from '../../ui/format';
 import { colors, font, radius, space } from '../../ui/theme';
 
 export default function CareScreenScreen() {
@@ -55,7 +54,7 @@ function CareScreen({ branchId }: { branchId: number }) {
         gaps.data.data.map((g) => <GapRow key={g.step.id} row={g} />)
       )}
 
-      <Text style={[font.h2, styles.top]}>Что это дало клинике</Text>
+      <Text style={[font.h2, styles.top]}>Как выполняются рекомендации</Text>
       {metrics.isPending ? (
         <Loading />
       ) : metrics.isError ? (
@@ -67,6 +66,9 @@ function CareScreen({ branchId }: { branchId: number }) {
           ))}
         </View>
       )}
+      <Text style={[font.small, styles.top]}>
+        «Факт» — из журнала записей MyDoc: запись или визит после подписи протокола. Связь с шагом — по времени: пациент мог записаться и сам. Насколько шаги повышают выполнение рекомендаций, покажет пилот с контрольной группой.
+      </Text>
     </ScrollView>
   );
 }
@@ -92,7 +94,8 @@ function GapRow({ row }: { row: CareGapRow }) {
 
 function Metric({ m }: { m: ClinicMetric }) {
   const [open, setOpen] = useState(false);
-  const value = m.unit === '₸' ? money(m.value) : m.unit === '%' ? `${Math.round(m.value)}%` : m.unit === 'ч' ? `${m.value.toFixed(1)} ч` : String(m.value);
+  // Денег врачу не показываем (решение 13.12): шлюз их не отдаёт, экран их не форматирует.
+  const value = m.unit === '%' ? `${Math.round(m.value)}%` : m.unit === 'ч' ? `${m.value.toFixed(1).replace('.', ',')} ч` : String(m.value);
   return (
     <Pressable style={styles.metric} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityHint="Показать, как посчитано">
       <Text style={styles.metricValue}>{value}</Text>

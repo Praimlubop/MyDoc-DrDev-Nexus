@@ -356,7 +356,7 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
             </View>
           </View>
 
-          {step.alternatives?.length && !changedService ? (
+          {step.alternatives?.length && (!changedService || step.alternatives.some((a) => a.serviceId === draft.serviceId)) ? (
             <View style={styles.chips}>
               <Text style={font.small}>Подходит несколько — выберите:</Text>
               {step.alternatives.map((a) => {

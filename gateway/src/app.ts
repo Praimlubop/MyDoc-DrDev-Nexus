@@ -45,7 +45,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const demoPassword = env.DEMO_PASSWORD && env.DEMO_PASSWORD.length >= 8 ? env.DEMO_PASSWORD : undefined;
   if (demoMode && env.DEMO_PASSWORD && !demoPassword) console.warn('DEMO_PASSWORD короче 8 символов: демо-пароль выключен.');
   if (demoMode && demoPhones.size === 0) console.warn('DEMO_PHONES пуст: демо-доступ не работает ни для одного номера.');
-  const trustProxy = env.TRUST_PROXY === '1';
+  const trustProxy = env.TRUST_PROXY === 'cloudflare' ? 'cloudflare' : env.TRUST_PROXY === '1';
   const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
 
@@ -74,6 +74,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
           ...(demoMode
             ? { demo: { patientLogin: !!demoAccounts.patient, doctorLogin: !!demoAccounts.doctor, ...(demoGuestPhone ? { guestPhone: demoGuestPhone } : {}) } }
             : {}),
+          instance: env.GATEWAY_INSTANCE === 'backup' ? 'backup' : 'primary',
           tenants: registry.all().map((t) => ({ id: t.config.id, stats: t.client.stats })),
         },
         { source: 'live' },

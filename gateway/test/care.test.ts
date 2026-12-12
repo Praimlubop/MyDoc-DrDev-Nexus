@@ -32,6 +32,8 @@ const jr = (id: number, patientId: number, master: number, day: number, status: 
 const bsvc = (id: number, name: string, cost: number) => ({ id, cat_id: 1, branch_id: 2, name, cost, minCost: cost, maxCost: cost, duration: 1800, isonline: 1, status: 1, slots_count: 5, max_window: 30, first_date: null });
 
 let seeings: ReturnType<typeof seeing>[];
+const requests: string[] = [];
+let payments: Array<{ id: number; client_id: number; record_id: number | null; money: number }> = [];
 let journal: ReturnType<typeof jr>[];
 let nowMs: number;
 /** Кэш журнала в шлюзе — 60 с: «ждём» минуту, чтобы увидеть изменения в MyDoc. */
@@ -41,6 +43,7 @@ function fakeFetch(): typeof fetch {
   return async (input) => {
     const url = new URL(String(input));
     const path = url.pathname.replace('/api/', '');
+    requests.push(path);
     const q = url.searchParams;
     let data: unknown = [];
     if (path === 'patients') {
@@ -59,6 +62,7 @@ function fakeFetch(): typeof fetch {
           (!q.get('master_id') || String(r.master_id) === q.get('master_id')),
       );
     }
+    if (path === 'journalpayments') data = payments.filter((p) => !q.get('client_id') || String(p.client_id) === q.get('client_id'));
     if (path === 'bookingservices') data = { categories: [], services: [bsvc(9419, 'ОАК', 2500), bsvc(9487, 'Консультация кардиолога', 12000), bsvc(9370, 'Консультация врача терапевта', 9000)] };
     if (path === 'users') data = [{ id: 437, fullname: 'Врач Синтетический', username: DOCTOR }];
     if (path === 'userpositions') data = [{ id: 1, user_id: 437, pos_id: '5', branch_id: 2 }];
@@ -233,25 +237,31 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect(gaps).toHaveLength(1);
     expect(gaps[0]).toMatchObject({ patientName: 'Пациент Один', daysOverdue: 3, step: { id: lab.id, status: 'overdue' } });
 
-    const m = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
+    let paymentCalls = 0;
+    const res0 = await call('GET', '/clinic/metrics?branchId=2', doc);
+    const m = Object.fromEntries(res0.json.data.map((x: any) => [x.key, x]));
     expect(m.steps_suggested.value).toBe(2);
+    expect(m.steps_confirmed.value).toBe(1);
     expect(m.accepted_as_is).toMatchObject({ value: 50, basis: 'measured' });
     expect(m.dismissed.value).toBe(50);
     expect(m.overdue.value).toBe(1);
-    expect(m.revenue_pending).toMatchObject({ value: 2500, basis: 'estimate' });
+    expect(m.open_routes.value).toBe(1);
     expect(m.admin_hours.basis).toBe('estimate');
     expect(Object.values(m).every((x: any) => x.formula.length > 10)).toBe(true);
+    // Финансы врачу не отдаются ни в каком виде (решение пользователя 13.12).
+    expect(res0.json.data.some((x: any) => x.unit === '₸' || /revenue|paid|value_booked|выручк|оплат/i.test(x.key + x.label + x.formula))).toBe(false);
 
-    // Запись, созданная до отправки шага, выручкой функции не считается; созданная после — считается.
-    journal.push({ ...jr(809, 3001, 500, DAY('2030-01-28'), 1, 9419), dateadd: D0 });
+    // Визит состоялся — выполнение растёт, маршрут закрыт.
+    journal.push({ ...jr(809, 3001, 500, DAY('2030-01-24'), 2, 9419), dateadd: DAY('2030-01-23') });
+    payments = [{ id: 1, client_id: 3001, record_id: 809, money: 2500 }];
     tick();
-    let m2 = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
+    const m2 = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
     expect(m2.booked_or_done.value).toBe(100);
-    expect(m2.revenue_booked.value).toBe(0);
-    journal[journal.length - 1] = { ...jr(809, 3001, 500, DAY('2030-01-28'), 1, 9419), dateadd: DAY('2030-01-25') + 13 * 3600 };
-    tick();
-    m2 = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc)).json.data.map((x: any) => [x.key, x]));
-    expect(m2.booked_after_step.value).toBe(1);
-    expect(m2.revenue_booked.value).toBeGreaterThan(0);
+    expect(m2.done.value).toBe(1);
+    expect(m2.open_routes.value).toBe(0);
+    expect(m2.done_last30.value).toBe(1);
+    paymentCalls = requests.filter((p) => p === 'journalpayments').length;
+    expect(paymentCalls).toBe(0); // платежи даже не запрашиваются
+    payments = [];
   });
 });

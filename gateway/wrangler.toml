@@ -1,0 +1,24 @@
+# Тестовый шлюз MyDoc Care для модерации хакатона. Только тестовый стенд MyDoc и синтетические данные.
+# Секреты (токен MyDoc, SESSION_SECRET, демо-пароль, демо-номера) — только через `wrangler secret`, не в этом файле.
+name = "mydoc-care-gateway"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+GATEWAY_ENV = "test"
+DEMO_MODE = "1"
+TRUST_PROXY = "cloudflare"
+# Тестовому токену лимит повышен (ментор); в проде — 2000 (1 запрос в 2 с).
+MYDOC_MIN_INTERVAL_MS = "700"
+
+[[durable_objects.bindings]]
+name = "GATEWAY"
+class_name = "Gateway"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gateway"]
+
+[observability]
+enabled = false
