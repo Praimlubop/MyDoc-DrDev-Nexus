@@ -15,6 +15,7 @@ import { authRoutes } from './routes/auth.ts';
 import { bookingRoutes } from './routes/booking.ts';
 import { protocolRoutes } from './routes/protocols.ts';
 import { doctorRoutes } from './routes/doctor.ts';
+import { careRoutes } from './routes/care.ts';
 import { publicRoutes } from './routes/public.ts';
 
 export interface AppDeps {
@@ -89,6 +90,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
 
   app.route('/v1', protocolRoutes({ registry, sessions, store, now: deps.now }));
   app.route('/v1', doctorRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', careRoutes({ registry, sessions, store, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));
 
