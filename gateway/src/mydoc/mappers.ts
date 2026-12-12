@@ -222,7 +222,8 @@ export function mapProtocolField(raw: PhpArray, key: string): ProtocolField {
   const template = String(raw['2'] ?? '');
   const value = cleanText(raw['5']);
   const field: ProtocolField = { key, label, type, required: false, value };
-  if (type === 'select2') field.options = template.split('|').map((o) => cleanText(o)).filter(Boolean);
+  // Варианты в конструкторе MyDoc часто с точкой на конце («антефлексио.») — для кнопок выбора убираем её.
+  if (type === 'select2') field.options = [...new Set(template.split('|').map((o) => cleanText(o).replace(/\.+$/, '').trim()).filter(Boolean))];
   if (type === 'numbers') field.unit = cleanText(template);
   if (type === 'mkb') field.value = value.replace(/\|\d+\|?$/, '').trim();
   return field;

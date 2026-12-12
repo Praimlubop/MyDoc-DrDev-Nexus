@@ -80,7 +80,7 @@ export async function resolveIdentity(registry: TenantRegistry, rawPhone: string
   return { phone, patients: patients.map(({ raw: _raw, ...r }) => r), doctors };
 }
 
-function dobToISO(dob: string | null): ISODate | null {
+export function dobToISO(dob: string | null): ISODate | null {
   if (!dob) return null;
   const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(dob);
   if (m) return `${m[3]}-${m[2]}-${m[1]}`;

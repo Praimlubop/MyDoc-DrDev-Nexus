@@ -47,7 +47,7 @@ describe('mapProtocolSections', () => {
       { detail_id: 3, group_num: 3, group_name: 'Пусто', data: 'a:0:{}' },
     ]);
     expect(sections.map((s) => s.title)).toEqual(['Скрининг', 'Рекомендации', 'Пусто']);
-    expect(sections[0].fields[0]).toMatchObject({ type: 'select2', options: ['1 живой плод.', '2 живых плода.'] });
+    expect(sections[0].fields[0]).toMatchObject({ type: 'select2', options: ['1 живой плод', '2 живых плода'] });
     expect(sections[0].fields[1]).toMatchObject({ type: 'numbers', unit: 'мм', value: '12' });
     expect(sections[1].fields[0].value).toBe('кон-ция гинеколога, УЗИ');
     expect(sections[2].fields).toEqual([]);

@@ -173,7 +173,9 @@ export function fillTemplate(template: ProtocolTemplate, input: ProtocolSection[
     order: s.order,
     title: s.title,
     fields: s.fields.map((f): ProtocolField => {
-      const value = cleanValue(given.get(f.key), f.type === 'textarea');
+      let value = cleanValue(given.get(f.key), f.type === 'textarea');
+      // Черновики до 12.12 хранили вариант с точкой на конце, как в конструкторе MyDoc («антефлексио.»).
+      if (value && f.type === 'select2') value = value.replace(/\.+$/, '').trim();
       if (value && f.type === 'select2' && f.options && !f.options.includes(value)) {
         throw badRequest(`«${f.label}»: выберите вариант из списка.`);
       }

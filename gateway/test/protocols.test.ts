@@ -231,6 +231,16 @@ describe('кабинет врача (C-09)', () => {
     expect((await call('GET', '/doctor/schedule?branchId=2&date=05.01.2030', doc)).status).toBe(400);
   });
 
+  it('дни с приёмами: отменённые и чужие не считаются', async () => {
+    const { call, login } = makeApp();
+    const doc = await login('doctor', DOCTOR);
+    journal.push({ ...journal[0], id: 804, day: DAY_TS + 86400, rec_status: 0 });
+    const r = await call('GET', '/doctor/schedule/days?branchId=2&from=2030-01-01', doc);
+    expect(r.status).toBe(200);
+    expect(r.json.data).toEqual([{ date: '2030-01-05', count: 2 }]);
+    expect((await call('GET', '/doctor/schedule/days?branchId=2&from=bad', doc)).status).toBe(400);
+  });
+
   it('карточка — только при связи врач–пациент, данные маскированы', async () => {
     const { call, login } = makeApp();
     const doc = await login('doctor', DOCTOR);
@@ -314,6 +324,10 @@ describe('протокол врача по шаблону (C-10)', () => {
     expect(ok.status).toBe(200);
     expect(ok.json.data.sections.map((s: any) => s.title)).not.toContain('Чужой раздел');
     expect(ok.json.data.sections[0].fields[0].value).toBe('ok');
+    // Вариант с точкой на конце (черновики до 12.12) принимается и сохраняется без точки.
+    const dotted = await call('POST', '/doctor/protocols', doc, { appointmentId: 801, templateId: t.id, final: false, sections: fill({ '2.1': 'Через месяц.' }) });
+    expect(dotted.status).toBe(200);
+    expect(dotted.json.data.sections[1].fields[1].value).toBe('Через месяц');
   });
 
   it('пациент не сохраняет протоколы', async () => {

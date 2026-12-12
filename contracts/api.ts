@@ -455,6 +455,8 @@ export interface CareStep {
   match: ServiceMatch | null;
   /** Почему нет совпадения: «услуги нет в прайсе филиала». */
   noMatchReason?: string;
+  /** Если подходит несколько услуг: врач выбирает из них (только в ответах врачу). */
+  alternatives?: Array<{ serviceId: number; serviceName: string }>;
   status: CareStepStatus;
   appointmentId?: number | null;
   updatedAt: string;
@@ -593,14 +595,16 @@ export const ROUTES = {
   // Врач
   doctorBranches: 'GET /v1/doctor/branches', // Clinic[]
   doctorSchedule: 'GET /v1/doctor/schedule?branchId=&date=', // Appointment[]
+  doctorScheduleDays: 'GET /v1/doctor/schedule/days?branchId=&from=&to=', // Array<{date, count}> — дни с неотменёнными приёмами
   doctorPatient: 'GET /v1/doctor/patients/:patientId?branchId=', // PatientProfile (в пределах прав)
   doctorPatientHistory: 'GET /v1/doctor/patients/:patientId/history?branchId=', // {appointments, protocols}
   visitState: 'POST /v1/doctor/appointments/:id/state', // {state} → Appointment (local)
   templates: 'GET /v1/doctor/templates?branchId=', // ProtocolTemplate[]
   saveProtocol: 'POST /v1/doctor/protocols', // SaveProtocolRequest → Protocol (local); черновик можно перезаписать, подписанный — 409
   doctorVisitProtocol: 'GET /v1/doctor/appointments/:id/protocol', // Protocol | null — протокол врача к своей записи
-  suggestSteps: 'POST /v1/doctor/protocols/:id/care-steps/suggest', // → CareStep[] (suggested)
-  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: CareStep[]} → CareStep[]
+  suggestSteps: 'POST /v1/doctor/protocols/:id/care-steps/suggest', // → CareStep[]; id — local:uuid (свой подписанный) или mydoc:N; повтор заменяет только неразобранные
+  protocolSteps: 'GET /v1/doctor/protocols/:id/care-steps', // CareStep[] — все шаги протокола с решениями врача
+  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null}]} → CareStep[]
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
   clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
 
