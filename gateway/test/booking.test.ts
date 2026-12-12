@@ -1,0 +1,365 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app.ts';
+import { signToken } from '../src/core/crypto.ts';
+import { iinCheckDigit, parseIin } from '../src/core/iin.ts';
+import { Store } from '../src/core/store.ts';
+import { TENANTS, TenantRegistry } from '../src/core/tenants.ts';
+import { MyDocClient } from '../src/mydoc/client.ts';
+
+// Синтетические данные. Телефоны и ИИН выдуманы; ИИН собраны с верной контрольной цифрой.
+const SECRET = 'x'.repeat(32);
+const GUEST = '77000000055';
+const OWNER = '77000000001';
+const STRANGER = '77000000066'; // не тестовый номер стенда
+const DOCTOR = '77000000002';
+
+function makeIin(yymmdd: string, c: number): string {
+  for (let serial = 0; serial < 10000; serial++) {
+    const first11 = `${yymmdd}${c}${String(serial).padStart(4, '0')}`;
+    const check = iinCheckDigit(first11);
+    if (check !== null) return `${first11}${check}`;
+  }
+  throw new Error('no iin');
+}
+const IIN_NEW = makeIin('900201', 4); // 01.02.1990, женщина
+const IIN_OWNER = makeIin('850304', 3); // 04.03.1985, мужчина — карточка OWNER
+
+const DAY = '2030-01-05';
+const DAY_TS = Date.UTC(2030, 0, 5) / 1000 - 5 * 3600;
+
+interface Patient { id: number; branch_id: number; fio: string; dob: string; sex: number; phone: string; iin: string | null; online_access: number; last_update_time: string }
+interface Row { id: number; patient_id: number; master_id: number; branch_id: number; day: number; timefrom: number; timeto: number; status: number; rec_status: number; dateadd: number; comment: null; last_update_time: string; details: Array<{ detail_id: number; service_id: number; cost: number; serv_cost: number; duration: number; detail_status: number }> }
+
+let patients: Patient[];
+let journal: Row[];
+let writes: Array<{ method: string; path: string; body?: any; query?: Record<string, string> }>;
+/** Имитация гонки: поиск по ИИН ничего не находит, а MyDoc при записи находит существующую карточку. */
+let hideIinSearch = false;
+let clock = Date.UTC(2030, 0, 1);
+
+const REF: Record<string, unknown> = {
+  branches: [{ id: 2, name: 'Филиал А', short_name: 'А', director: '', bin: '' }],
+  services: [{ id: 10, branch_id: 2, cat_id: 1, name: 'Приём терапевта', cost: 8000, duration: 1800, isonline: 1, show_mydoc: 1, status: 1 }],
+  users: [{ id: 437, fullname: 'Врач Тестовый', username: DOCTOR }],
+  userpositions: [{ id: 1, user_id: 437, pos_id: 5, branch_id: 2 }],
+  positions: [{ id: 5, branch_id: 2, name: 'Терапевт' }],
+  patientsources: [{ id: 55, name: 'Интернет' }],
+  countries: [{ id: 1 }],
+};
+
+function reset() {
+  clock = Date.UTC(2030, 0, 1);
+  hideIinSearch = false;
+  writes = [];
+  patients = [
+    { id: 1001, branch_id: 2, fio: 'Владелец Карточки', dob: '04.03.1985', sex: 1, phone: OWNER, iin: IIN_OWNER, online_access: 1, last_update_time: '' },
+  ];
+  journal = [
+    { id: 501, patient_id: 1001, master_id: 437, branch_id: 2, day: DAY_TS, timefrom: 36000, timeto: 37800, status: 1, rec_status: 1, dateadd: 0, comment: null, last_update_time: '', details: [{ detail_id: 1, service_id: 10, cost: 8000, serv_cost: 8000, duration: 1800, detail_status: 1 }] },
+    { id: 502, patient_id: 1001, master_id: 437, branch_id: 2, day: DAY_TS - 30 * 86400, timefrom: 36000, timeto: 37800, status: 2, rec_status: 1, dateadd: 0, comment: null, last_update_time: '', details: [] },
+    { id: 900, patient_id: 1999, master_id: 437, branch_id: 2, day: DAY_TS, timefrom: 39600, timeto: 41400, status: 1, rec_status: 1, dateadd: 0, comment: null, last_update_time: '', details: [] },
+  ];
+}
+
+const ok = (data: unknown) => new Response(JSON.stringify({ IsSuccess: true, Error: null, Data: data }), { status: 200 });
+
+function fakeFetch(): typeof fetch {
+  return async (input, init) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace('/api/', '');
+    const q = url.searchParams;
+    const method = init?.method ?? 'GET';
+    if (method !== 'GET') {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      writes.push({ method, path, body, query: Object.fromEntries(q) });
+      if (method === 'POST' && path === 'appointments') {
+        let patient = body.cl_id ? patients.find((p) => p.id === body.cl_id) : patients.find((p) => p.iin && p.iin === body.cl_iin);
+        const isNew = !patient;
+        if (!patient) {
+          patient = { id: 2000 + patients.length, branch_id: body.branch_id, fio: body.cl_name, dob: body.cl_dob, sex: Number(body.cl_sex), phone: body.cl_phone, iin: body.cl_iin ?? null, online_access: 1, last_update_time: '' };
+          patients.push(patient);
+        } else if (!body.cl_id && body.cl_need_update !== 0) {
+          patient.phone = body.cl_phone; // так MyDoc поступает по умолчанию (cl_need_update=1)
+        }
+        const id = 600 + journal.length;
+        const [h, m] = String(body.time_from).split(':').map(Number);
+        journal.push({ id, patient_id: patient.id, master_id: body.master_id, branch_id: body.branch_id, day: Date.UTC(Number(body.day.slice(0, 4)), Number(body.day.slice(5, 7)) - 1, Number(body.day.slice(8, 10))) / 1000 - 5 * 3600, timefrom: h * 3600 + m * 60, timeto: h * 3600 + m * 60 + 1800, status: 1, rec_status: 1, dateadd: 0, comment: null, last_update_time: '', details: [{ detail_id: 9, service_id: 10, cost: 8000, serv_cost: 8000, duration: 1800, detail_status: 1 }] });
+        return ok({ id, day: body.day, time_from: body.time_from, time_to: '10:30', master_id: body.master_id, patient_id: patient.id, is_new_patient: isNew, total_cost: 8000, duration: 1800 });
+      }
+      const m = /^appointments\/(\d+)$/.exec(path);
+      const row = m ? journal.find((r) => r.id === Number(m[1])) : undefined;
+      if (method === 'DELETE' && row) {
+        row.rec_status = 0;
+        return ok({ id: row.id, status: 0 });
+      }
+      if (method === 'PATCH' && row) {
+        row.timefrom = Number(body.time_from.slice(0, 2)) * 3600;
+        return ok({ id: row.id });
+      }
+      return new Response(JSON.stringify({ IsSuccess: false, Error: 'не найден', Data: null }), { status: 200 });
+    }
+    let data: unknown = REF[path] ?? [];
+    if (path === 'patients') {
+      data = patients.filter(
+        (p) =>
+          (!q.get('phone') || p.phone === q.get('phone')) &&
+          (!q.get('id') || String(p.id) === q.get('id')) &&
+          (!q.get('iin') || (!hideIinSearch && p.iin === q.get('iin'))),
+      );
+    }
+    if (path === 'journal') data = journal.filter((r) => !q.get('patient_id') || String(r.patient_id) === q.get('patient_id'));
+    return ok(data);
+  };
+}
+
+function makeApp(env: Record<string, string> = {}) {
+  const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, TENANTS, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch(), now: () => clock }));
+  const store = new Store();
+  const app = createApp(
+    {
+      SESSION_SECRET: SECRET,
+      DEMO_MODE: '1',
+      DEMO_PASSWORD: 'demo-pass',
+      DEMO_PHONES: [GUEST, OWNER, DOCTOR].join(','),
+      DEMO_PATIENT_PHONE: OWNER,
+      DEMO_DOCTOR_PHONE: DOCTOR,
+      DEMO_GUEST_PHONE: GUEST,
+      ...env,
+    },
+    { registry, store, now: () => clock },
+  );
+  const call = async (method: string, path: string, body?: unknown, token?: string) => {
+    const res = await app.request(`/v1${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  return { app, store, call };
+}
+
+const ticketFor = (phone: string, exp = clock + 20 * 60_000) => signToken(SECRET, { phone, t: 'booking', exp });
+
+async function ticketByOtp(call: ReturnType<typeof makeApp>['call'], phone: string) {
+  const otp = await call('POST', '/auth/otp', { phone, purpose: 'booking' });
+  const v = await call('POST', '/auth/otp/verify', { otpId: otp.json.data.otpId, code: otp.json.data.demoCode });
+  return v.json.data.bookingTicket as string;
+}
+
+const guestBody = (ticket: string, over: Record<string, unknown> = {}) => ({
+  bookingTicket: ticket,
+  branchId: 2,
+  doctorId: 437,
+  serviceIds: [10],
+  day: DAY,
+  timeFrom: '12:00',
+  fullName: 'Гостева Анна',
+  birthDate: '01.02.1990',
+  sex: 'female',
+  resident: true,
+  iin: IIN_NEW,
+  idempotencyKey: 'key-00000001',
+  ...over,
+});
+
+beforeEach(reset);
+
+describe('ИИН', () => {
+  it('проверяет контрольную цифру, дату и пол', () => {
+    expect(parseIin(IIN_NEW)).toEqual({ birthDate: '1990-02-01', sex: 'female' });
+    const broken = IIN_NEW.slice(0, 11) + String((Number(IIN_NEW[11]) + 1) % 10);
+    expect(parseIin(broken)).toBeNull();
+    expect(parseIin('123456789012')).toBeNull();
+    expect(parseIin('12345')).toBeNull();
+  });
+});
+
+describe('запись гостя: личность проверяется до записи', () => {
+  it('новый пациент: запись, карточка без обновления чужих данных, сессия', async () => {
+    const { call } = makeApp();
+    const ticket = await ticketByOtp(call, GUEST);
+    const r = await call('POST', '/booking/guest', guestBody(ticket));
+    expect(r.status).toBe(200);
+    expect(r.json.data.isNewPatient).toBe(true);
+    expect(r.json.data.appointment).toMatchObject({ day: DAY, timeFrom: '12:00', doctorName: 'Врач Тестовый', status: 'waiting' });
+    const post = writes.find((w) => w.method === 'POST')!;
+    expect(post.body).toMatchObject({ cl_need_update: 0, cl_phone: GUEST, cl_iin: IIN_NEW, source: 55, service_ids: '10' });
+    const me = await call('GET', '/me', undefined, r.json.data.session.accessToken);
+    expect(me.json.data.patient.fullName).toBe('Гостева Анна');
+    const list = await call('GET', '/patient/appointments?scope=upcoming', undefined, r.json.data.session.accessToken);
+    expect(list.json.data.map((a: any) => a.id)).toEqual([r.json.data.appointment.id]);
+  });
+
+  it('чужой ИИН со своим телефоном: отказ, в MyDoc ничего не записано, сессии нет', async () => {
+    const { call } = makeApp();
+    const ticket = await ticketByOtp(call, GUEST);
+    const r = await call('POST', '/booking/guest', guestBody(ticket, { iin: IIN_OWNER, birthDate: '04.03.1985', sex: 'male', fullName: 'Владелец Карточки' }));
+    expect(r.status).toBe(409);
+    expect(r.json.error.code).toBe('IDENTITY_MISMATCH');
+    expect(writes).toEqual([]);
+    expect(patients.find((p) => p.id === 1001)!.phone).toBe(OWNER);
+    expect(JSON.stringify(r.json)).not.toContain('accessToken');
+  });
+
+  it('свой ИИН и свой телефон: запись на существующую карточку без передачи личных данных', async () => {
+    const { call } = makeApp();
+    const ticket = await ticketByOtp(call, OWNER);
+    const r = await call('POST', '/booking/guest', guestBody(ticket, { iin: IIN_OWNER, birthDate: '04.03.1985', sex: 'male', fullName: 'Владелец Карточки' }));
+    expect(r.status).toBe(200);
+    expect(r.json.data.isNewPatient).toBe(false);
+    const post = writes.find((w) => w.method === 'POST')!;
+    expect(post.body.cl_id).toBe(1001);
+    expect(post.body.cl_name).toBeUndefined();
+  });
+
+  it('если MyDoc всё же привязал запись к чужой карточке — запись отменяется, сессии нет', async () => {
+    const { call } = makeApp();
+    hideIinSearch = true;
+    const ticket = await ticketByOtp(call, GUEST);
+    const r = await call('POST', '/booking/guest', guestBody(ticket, { iin: IIN_OWNER, birthDate: '04.03.1985', sex: 'male', fullName: 'Владелец Карточки' }));
+    expect(r.status).toBe(409);
+    expect(r.json.error.code).toBe('IDENTITY_MISMATCH');
+    expect(writes.map((w) => w.method)).toEqual(['POST', 'DELETE']);
+    expect(patients.find((p) => p.id === 1001)!.phone).toBe(OWNER); // благодаря cl_need_update=0
+  });
+
+  it('ошибки в ИИН, дате рождения, поле и времени отклоняются до обращения к MyDoc', async () => {
+    const { call } = makeApp();
+    const ticket = await ticketByOtp(call, GUEST);
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ iin: '123456789012' }, /ИИН/],
+      [{ birthDate: '02.02.1990' }, /не совпадает с ИИН/],
+      [{ sex: 'male' }, /Пол не совпадает/],
+      [{ fullName: 'A' }, /фамилию и имя/],
+      [{ day: '2029-12-31' }, /уже прошло/],
+      [{ serviceIds: [] }, /услуг/],
+      [{ idempotencyKey: 'x' }, /ключа/],
+    ];
+    for (const [over, msg] of cases) {
+      const r = await call('POST', '/booking/guest', guestBody(ticket, over));
+      expect(r.status, JSON.stringify(over)).toBe(400);
+      expect(r.json.error.message).toMatch(msg);
+    }
+    expect(writes).toEqual([]);
+  });
+
+  it('повтор того же нажатия не создаёт вторую запись; билет одноразовый', async () => {
+    const { call } = makeApp();
+    const ticket = await ticketByOtp(call, GUEST);
+    const a = await call('POST', '/booking/guest', guestBody(ticket));
+    const b = await call('POST', '/booking/guest', guestBody(ticket));
+    expect(b.json.data.appointment.id).toBe(a.json.data.appointment.id);
+    expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+    const c = await call('POST', '/booking/guest', guestBody(ticket, { idempotencyKey: 'key-00000002', timeFrom: '14:00' }));
+    expect(c.status).toBe(401);
+  });
+
+  it('просроченный или поддельный билет не принимается', async () => {
+    const { call } = makeApp();
+    expect((await call('POST', '/booking/guest', guestBody(await ticketFor(GUEST, clock - 1)))).status).toBe(401);
+    expect((await call('POST', '/booking/guest', guestBody(await signToken('y'.repeat(32), { phone: GUEST, t: 'booking', exp: clock + 60_000 })))).status).toBe(401);
+    expect(writes).toEqual([]);
+  });
+
+  it('на демо-стенде записывать могут только тестовые номера', async () => {
+    const { call } = makeApp();
+    const r = await call('POST', '/booking/guest', guestBody(await ticketFor(STRANGER)));
+    expect(r.status).toBe(403);
+    expect(writes).toEqual([]);
+  });
+});
+
+describe('записи пациента', () => {
+  async function owner(env: Record<string, string> = {}) {
+    const ctx = makeApp(env);
+    const login = await ctx.call('POST', '/auth/login', { role: 'patient', phone: OWNER, password: 'demo-pass' });
+    return { ...ctx, token: login.json.data.accessToken as string };
+  }
+
+  it('список: предстоящие и прошедшие, только свои', async () => {
+    const { call, token } = await owner();
+    const up = await call('GET', '/patient/appointments?scope=upcoming', undefined, token);
+    expect(up.json.data.map((a: any) => a.id)).toEqual([501]);
+    const past = await call('GET', '/patient/appointments?scope=past', undefined, token);
+    expect(past.json.data.map((a: any) => a.id)).toEqual([502]);
+    // В день приёма после его окончания запись уходит в прошедшие.
+    clock = Date.UTC(2030, 0, 5, 6, 0); // 11:00 по Алматы, приём 501 был 10:00–10:30
+    const again = await call('POST', '/auth/login', { role: 'patient', phone: OWNER, password: 'demo-pass' }); // токен за 4 дня истёк
+    expect((await call('GET', '/patient/appointments?scope=upcoming', undefined, again.json.data.accessToken)).json.data).toEqual([]);
+  });
+
+  it('новая запись — на карточку из сессии', async () => {
+    const { call, token } = await owner();
+    const r = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '15:00', idempotencyKey: 'key-00000003' }, token);
+    expect(r.status).toBe(200);
+    expect(writes[0].body.cl_id).toBe(1001);
+  });
+
+  it('чужую запись нельзя отменить или перенести: 404 и ни одного запроса в MyDoc', async () => {
+    const { call, token } = await owner();
+    expect((await call('DELETE', '/patient/appointments/900', undefined, token)).status).toBe(404);
+    expect((await call('PATCH', '/patient/appointments/900', { day: DAY, timeFrom: '16:00', doctorId: 437, serviceIds: [10] }, token)).status).toBe(404);
+    expect(writes).toEqual([]);
+  });
+
+  it('свою запись можно отменить, прошедшую — нельзя', async () => {
+    const { call, token } = await owner();
+    expect((await call('DELETE', '/patient/appointments/502', undefined, token)).status).toBe(409);
+    const r = await call('DELETE', '/patient/appointments/501?reason=feeling_better', undefined, token);
+    expect(r.status).toBe(200);
+    expect(r.json.data.status).toBe('cancelled');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].query).toMatchObject({ branch_id: '2' });
+    expect((await call('DELETE', '/patient/appointments/501', undefined, token)).status).toBe(409);
+  });
+
+  it('перенос своей записи', async () => {
+    const { call, token } = await owner();
+    const r = await call('PATCH', '/patient/appointments/501', { day: DAY, timeFrom: '16:00', doctorId: 437, serviceIds: [10] }, token);
+    expect(r.status).toBe(200);
+    expect(writes[0]).toMatchObject({ method: 'PATCH', path: 'appointments/501', body: { day: DAY, time_from: '16:00', master_id: 437, service_ids: '10' } });
+  });
+
+  it('врач не открывает записи пациента через маршруты пациента', async () => {
+    const { call } = makeApp();
+    const doc = await call('POST', '/auth/login', { role: 'doctor', phone: DOCTOR, password: 'demo-pass' });
+    expect((await call('GET', '/patient/appointments', undefined, doc.json.data.accessToken)).status).toBe(403);
+  });
+
+  it('лимит изменений на демо-стенде', async () => {
+    const { call, token } = await owner({ DEMO_WRITES_PER_HOUR: '1' });
+    expect((await call('DELETE', '/patient/appointments/501', undefined, token)).status).toBe(200);
+    const r = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '17:00', idempotencyKey: 'key-00000004' }, token);
+    expect(r.status).toBe(429);
+    expect(writes).toHaveLength(1);
+  });
+});
+
+describe('быстрый демо-вход', () => {
+  it('кнопки пациента и врача ведут только в назначенные тестовые аккаунты', async () => {
+    const { call } = makeApp();
+    const health = await call('GET', '/health');
+    expect(health.json.data.demo).toEqual({ patientLogin: true, doctorLogin: true, guestPhone: GUEST });
+    const p = await call('POST', '/auth/demo', { role: 'patient' });
+    const me = await call('GET', '/me', undefined, p.json.data.accessToken);
+    expect(me.json.data.auth).toEqual({ provider: 'gateway', method: 'demo', demo: true });
+    expect(me.json.data.patient.records.map((x: any) => x.patientId)).toEqual([1001]);
+    const d = await call('POST', '/auth/demo', { role: 'doctor' });
+    expect(d.json.data.roles).toEqual(['doctor']);
+  });
+
+  it('выключен вне демо-режима и для номеров не из списка', async () => {
+    const off = makeApp({ DEMO_MODE: '0' });
+    expect((await off.call('POST', '/auth/demo', { role: 'patient' })).status).toBe(404);
+    expect((await off.call('GET', '/health')).json.data.demo).toBeUndefined();
+    const notListed = makeApp({ DEMO_PATIENT_PHONE: STRANGER });
+    expect((await notListed.call('POST', '/auth/demo', { role: 'patient' })).status).toBe(404);
+  });
+
+  it('демо-режим не запускается поверх подписчика, который не помечен как тестовый', () => {
+    const real = TENANTS.map((t) => ({ ...t, testStand: false }));
+    const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, real, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch() }));
+    expect(() => createApp({ SESSION_SECRET: SECRET, DEMO_MODE: '1' }, { registry, store: new Store() })).toThrow(/testStand/);
+  });
+});

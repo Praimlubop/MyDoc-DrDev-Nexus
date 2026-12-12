@@ -1,0 +1,87 @@
+/**
+ * Политика доступа к данным пациента. Все маршруты с персональными и медицинскими данными
+ * проходят через эти функции.
+ *
+ * 1. Идентификаторы (patient_id, user_id, tenant_id) берутся из сессии. Если клиент указывает,
+ *    какую из своих карточек открыть, номер сверяется с сессией.
+ * 2. Пациент видит только свои карточки. Чужая карточка — 404, чтобы не раскрывать, что она существует.
+ * 3. Врач видит медданные пациента, только если у пациента есть запись к этому врачу (связь «врач — пациент»).
+ *    Ни должность в филиале, ни график приёма сами по себе доступа к карточкам не дают.
+ * 4. Финансовые данные (платежи, бонусы) — только пациенту и только свои. Врачу — нет.
+ *
+ * Ответ MyDoc перепроверяется по полям: фильтру API одному не доверяем.
+ */
+import type { DoctorRecord, PatientRecord } from './identity.ts';
+import { TTL } from './catalog.ts';
+import { GatewayError, notFound } from './http.ts';
+import type { SessionRecord } from './session.ts';
+import type { TenantRegistry } from './tenants.ts';
+import type { RawJournal } from '../mydoc/mappers.ts';
+
+const wrongRole = (role: 'patient' | 'doctor') =>
+  new GatewayError('FORBIDDEN', 403, role === 'patient' ? 'Переключитесь на роль пациента.' : 'Переключитесь на роль врача.');
+
+const hiddenCard = () => notFound('Карточка не найдена.');
+
+/** Карточки пациента из сессии. Фильтр сужает выбор, но не расширяет его. */
+export function ownPatientRecords(s: SessionRecord, filter: { tenantId?: string; branchId?: number } = {}): PatientRecord[] {
+  if (s.activeRole !== 'patient') throw wrongRole('patient');
+  return s.patients.filter(
+    (p) => (filter.tenantId === undefined || p.tenantId === filter.tenantId) && (filter.branchId === undefined || p.branchId === filter.branchId),
+  );
+}
+
+/** Одна своя карточка. Чужой или несуществующий номер — одинаковый ответ 404. */
+export function ownPatientRecord(s: SessionRecord, tenantId: string, patientId: number): PatientRecord {
+  const rec = ownPatientRecords(s).find((p) => p.tenantId === tenantId && p.patientId === patientId);
+  if (!rec) throw hiddenCard();
+  return rec;
+}
+
+/** Запись принадлежит одной из карточек пациента сессии. */
+export function assertOwnAppointment(s: SessionRecord, tenantId: string, row: Pick<RawJournal, 'patient_id'>): PatientRecord {
+  return ownPatientRecord(s, tenantId, row.patient_id);
+}
+
+export interface CareRelation {
+  doctor: DoctorRecord;
+  /** Записи пациента к этому врачу (не отменённые). */
+  appointments: RawJournal[];
+}
+
+/**
+ * Связь «врач — пациент»: у пациента есть неотменённая запись к врачу из сессии.
+ * Без неё — 404, как будто карточки нет.
+ */
+export async function assertCareRelation(registry: TenantRegistry, s: SessionRecord, tenantId: string, patientId: number): Promise<CareRelation> {
+  if (s.activeRole !== 'doctor') throw wrongRole('doctor');
+  const doctor = s.doctors.find((d) => d.tenantId === tenantId);
+  const tenant = registry.get(tenantId);
+  if (!doctor || !tenant || !Number.isInteger(patientId) || patientId <= 0) throw hiddenCard();
+  const res = await tenant.client.get<RawJournal[]>('journal', { patient_id: patientId, master_id: doctor.userId, limit: 50 }, TTL.booking);
+  const appointments = (res.Data ?? []).filter((r) => r.patient_id === patientId && r.master_id === doctor.userId && r.rec_status !== 0);
+  if (appointments.length === 0) throw hiddenCard();
+  return { doctor, appointments };
+}
+
+/** Протокол или иной документ пациента, созданный в MyDoc: врач видит его только при связи с пациентом. */
+export async function assertDoctorCanReadPatientDoc(
+  registry: TenantRegistry,
+  s: SessionRecord,
+  tenantId: string,
+  doc: { patient_id: number },
+): Promise<CareRelation> {
+  return assertCareRelation(registry, s, tenantId, doc.patient_id);
+}
+
+/** Финансы: только активная роль пациента. Врач и гость платежей не видят. */
+export function assertFinanceAccess(s: SessionRecord): PatientRecord[] {
+  if (s.activeRole !== 'patient') throw new GatewayError('FORBIDDEN', 403, 'Платежи доступны только пациенту.');
+  return ownPatientRecords(s);
+}
+
+/** Платёж принадлежит одной из карточек пациента сессии (`/journalpayments.client_id`). */
+export function assertOwnPayment(s: SessionRecord, tenantId: string, row: { client_id: number }): PatientRecord {
+  assertFinanceAccess(s);
+  return ownPatientRecord(s, tenantId, row.client_id);
+}

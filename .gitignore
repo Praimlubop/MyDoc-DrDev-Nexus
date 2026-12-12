@@ -14,3 +14,5 @@ web-build/
 .DS_Store
 .claude/settings.local.json
 *.log
+gateway/data/
+.claude/launch.json

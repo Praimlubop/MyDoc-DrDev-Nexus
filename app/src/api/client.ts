@@ -3,7 +3,7 @@
  * Токена подписчика здесь нет и быть не может.
  */
 import Constants from 'expo-constants';
-import type { ApiErrorBody, ApiErrorCode, Envelope } from '../../../contracts/api';
+import type { ApiErrorBody, ApiErrorCode, Envelope, Session } from '../../../contracts/api';
 
 function defaultGatewayUrl(): string {
   const fromEnv = process.env.EXPO_PUBLIC_GATEWAY_URL;
@@ -28,10 +28,22 @@ export class ApiError extends Error {
 
 type TokenProvider = () => string | null;
 let getAccessToken: TokenProvider = () => null;
+let refreshAccess: () => Promise<boolean> = async () => false;
 
-/** Подключается из хранилища сессии (src/auth). */
+/** Подключается из хранилища сессии (src/auth/session.ts). */
+export function setAuthHooks(hooks: { getAccessToken: TokenProvider; refresh: () => Promise<boolean> }) {
+  getAccessToken = hooks.getAccessToken;
+  refreshAccess = hooks.refresh;
+}
+
+/** Совместимость: только токен, без обновления. */
 export function setAccessTokenProvider(fn: TokenProvider) {
   getAccessToken = fn;
+}
+
+/** Новая пара токенов по refresh-токену. Без заголовка Authorization. */
+export async function refreshSession(refreshToken: string): Promise<Session> {
+  return (await send<Session>('POST', '/auth/refresh', { refreshToken }, null)).data;
 }
 
 export async function request<T>(
@@ -40,6 +52,23 @@ export async function request<T>(
   body?: unknown,
 ): Promise<Envelope<T>> {
   const token = getAccessToken();
+  try {
+    return await send<T>(method, path, body, token);
+  } catch (e) {
+    // access-токен живёт 15 минут: при 401 один раз обновляем его и повторяем запрос.
+    if (e instanceof ApiError && e.status === 401 && token && !path.startsWith('/auth/') && (await refreshAccess())) {
+      return send<T>(method, path, body, getAccessToken());
+    }
+    throw e;
+  }
+}
+
+async function send<T>(
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body: unknown,
+  token: string | null,
+): Promise<Envelope<T>> {
   let res: Response;
   try {
     res = await fetch(`${GATEWAY_URL}/v1${path}`, {

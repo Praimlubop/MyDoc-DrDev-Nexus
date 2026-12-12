@@ -16,6 +16,8 @@ export interface TenantConfig {
   branchAddresses: Record<number, string | null>;
   /** ID источника «откуда пришёл пациент» для записей из приложения. Берётся из /patientsources. */
   sourceName: string;
+  /** Тестовый стенд с синтетическими данными. Демо-режим шлюза работает, только если все подписчики — тестовые. */
+  testStand: boolean;
 }
 
 export const TENANTS: TenantConfig[] = [
@@ -26,6 +28,7 @@ export const TENANTS: TenantConfig[] = [
     branchAccents: { 2: '#2457D6', 19: '#0F8A7E' },
     branchAddresses: { 2: null, 19: null },
     sourceName: 'Интернет',
+    testStand: true,
   },
 ];
 

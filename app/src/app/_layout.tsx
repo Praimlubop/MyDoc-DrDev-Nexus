@@ -1,7 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Stack } from 'expo-router';
+import { Link, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Pressable, Text } from 'react-native';
+import { useSession } from '../auth/session';
 import { colors } from '../ui/theme';
 
 export default function RootLayout() {
@@ -11,6 +13,10 @@ export default function RootLayout() {
         defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
       }),
   );
+  const hydrate = useSession((s) => s.hydrate);
+  useEffect(() => {
+    void hydrate();
+  }, [hydrate]);
   return (
     <QueryClientProvider client={client}>
       <StatusBar style="dark" />
@@ -22,9 +28,23 @@ export default function RootLayout() {
           headerBackTitle: 'Назад',
         }}
       >
-        <Stack.Screen name="index" options={{ title: 'Клиники' }} />
+        <Stack.Screen name="index" options={{ title: 'Клиники', headerRight: () => <AccountButton /> }} />
+        <Stack.Screen name="login" options={{ title: 'Вход' }} />
+        <Stack.Screen name="profile" options={{ title: 'Профиль' }} />
         <Stack.Screen name="clinic/[branchId]" options={{ title: 'Услуги' }} />
       </Stack>
     </QueryClientProvider>
+  );
+}
+
+/** Кнопка в шапке: «Войти» для гостя, «Профиль» после входа. */
+function AccountButton() {
+  const session = useSession((s) => s.session);
+  return (
+    <Link href={session ? '/profile' : '/login'} asChild>
+      <Pressable accessibilityRole="button" hitSlop={8} style={{ paddingHorizontal: 8 }}>
+        <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{session ? 'Профиль' : 'Войти'}</Text>
+      </Pressable>
+    </Link>
   );
 }

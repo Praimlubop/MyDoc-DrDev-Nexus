@@ -1,0 +1,217 @@
+/**
+ * Вход. В API MyDoc методов входа нет («будет реализован позже» — ответ менторов),
+ * поэтому вход реализован в шлюзе (source: local), доставка кода в WhatsApp — имитация (mock).
+ *
+ * Правила:
+ *  - вход по паролю даёт только ту роль, под которой вошли;
+ *  - вход по коду подтверждает владение телефоном и даёт все роли этого телефона;
+ *  - ответы не раскрывают, существует ли номер в клинике;
+ *  - 5 неудачных попыток → блокировка номера на 5 минут; код живёт 5 минут, 5 попыток;
+ *  - демо-доступ (общий пароль, код в ответе) работает только в демо-режиме и только для номеров
+ *    из явного списка тестовых аккаунтов DEMO_PHONES. Остальные номера входят только своим паролем
+ *    или кодом, который в демо-режиме никуда не уходит.
+ */
+import { Hono } from 'hono';
+import type {
+  MeResponse,
+  OtpRequest,
+  OtpRequestResponse,
+  OtpVerifyRequest,
+  PasswordLoginRequest,
+  Role,
+} from '../../../contracts/api.ts';
+import { checkPassword, hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
+import { GatewayError, badRequest, envelope } from '../core/http.ts';
+import { doctorProfile, patientProfile, resolveIdentity, type Identity } from '../core/identity.ts';
+import { sessionOf, unauthenticated, type AuthVars, type Sessions } from '../core/session.ts';
+import type { Store } from '../core/store.ts';
+import type { TenantRegistry } from '../core/tenants.ts';
+import { normalizePhone } from '../mydoc/mappers.ts';
+
+export interface AuthDeps {
+  registry: TenantRegistry;
+  store: Store;
+  sessions: Sessions;
+  secret: string;
+  /** Демо-стенд: код возвращается в ответе, работает общий демо-пароль. В пилоте false. */
+  demoMode: boolean;
+  demoPassword?: string;
+  /** Тестовые аккаунты, которым разрешён демо-доступ. Пустой список — демо-доступ выключен. */
+  demoPhones: ReadonlySet<string>;
+  /** Аккаунты кнопок быстрого демо-входа. Каждый обязан быть в demoPhones. */
+  demoAccounts?: Partial<Record<Role, string>>;
+  now?: () => number;
+}
+
+const LOCK = { maxFails: 5, lockMs: 5 * 60_000 };
+const OTP = { ttlMs: 5 * 60_000, maxAttempts: 5, maxPerWindow: 3, windowMs: 10 * 60_000 };
+export const BOOKING_TICKET_TTL_MS = 20 * 60_000;
+
+interface Attempts { fails: number; lockedUntil: number }
+interface OtpRecord { id: string; phone: string; role: Role; purpose: 'login' | 'booking'; hash: string; expiresAt: number; attempts: number }
+interface OtpWindow { sent: number[] }
+export interface Credential { phone: string; role: Role; hash: string; updatedAt: number }
+
+const tooMany = () => new GatewayError('RATE_LIMITED', 429, 'Слишком много попыток. Попробуйте через 5 минут.');
+const wrongLogin = () => unauthenticated('Неверный телефон или пароль.');
+
+function parsePhone(raw: unknown): string {
+  const phone = normalizePhone(String(raw ?? ''));
+  if (!/^7\d{10}$/.test(phone)) throw badRequest('Введите номер телефона в формате +7 XXX XXX XX XX.');
+  return phone;
+}
+
+function parseRole(raw: unknown): Role {
+  if (raw !== 'patient' && raw !== 'doctor') throw badRequest('Выберите роль: пациент или врач.');
+  return raw;
+}
+
+export function rolesOf(identity: Identity): Role[] {
+  const roles: Role[] = [];
+  if (identity.patients.length) roles.push('patient');
+  if (identity.doctors.length) roles.push('doctor');
+  return roles;
+}
+
+export function authRoutes(deps: AuthDeps) {
+  const r = new Hono<AuthVars>();
+  const now = deps.now ?? Date.now;
+  const { store, sessions } = deps;
+  const isDemoPhone = (phone: string) => deps.demoMode && deps.demoPhones.has(phone);
+
+  const checkLock = (key: string) => {
+    const a = store.get<Attempts>('attempts', key);
+    if (a && a.lockedUntil > now()) throw tooMany();
+  };
+  const fail = (key: string) => {
+    const a = store.get<Attempts>('attempts', key) ?? { fails: 0, lockedUntil: 0 };
+    a.fails += 1;
+    if (a.fails >= LOCK.maxFails) {
+      a.fails = 0;
+      a.lockedUntil = now() + LOCK.lockMs;
+    }
+    store.set('attempts', key, a);
+  };
+  const success = (key: string) => store.delete('attempts', key);
+
+  r.post('/auth/login', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<PasswordLoginRequest>;
+    const role = parseRole(body.role);
+    const phone = parsePhone(body.phone);
+    const password = String(body.password ?? '');
+    if (!password) throw badRequest('Введите пароль.');
+    const key = `login:${role}:${phone}`;
+    checkLock(key);
+
+    const identity = await resolveIdentity(deps.registry, phone);
+    const exists = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
+    const cred = store.get<Credential>('credentials', `${role}:${phone}`);
+    let ok = false;
+    let demo = false;
+    if (exists && cred) ok = await checkPassword(password, cred.hash);
+    else if (exists && isDemoPhone(phone) && deps.demoPassword) ok = demo = safeEqual(password, deps.demoPassword);
+    if (!ok) {
+      fail(key);
+      throw wrongLogin();
+    }
+    success(key);
+    const session = await sessions.create(identity, [role], role, { authMethod: 'password', demo });
+    return c.json(envelope(session, { source: 'local' }));
+  });
+
+  // Быстрый демо-вход для жюри: без телефона и пароля, только в назначенные тестовые аккаунты стенда.
+  r.post('/auth/demo', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { role?: unknown };
+    const role = parseRole(body.role);
+    const phone = deps.demoAccounts?.[role];
+    if (!phone || !isDemoPhone(phone)) throw new GatewayError('NOT_FOUND', 404, 'Демо-вход выключен.');
+    const identity = await resolveIdentity(deps.registry, phone);
+    const has = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
+    if (!has) throw new GatewayError('NOT_FOUND', 404, 'Демо-аккаунт не найден на тестовом стенде.');
+    const session = await sessions.create(identity, [role], role, { authMethod: 'demo', demo: true });
+    return c.json(envelope(session, { source: 'local' }));
+  });
+
+  r.post('/auth/otp', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<OtpRequest>;
+    const role = parseRole(body.role ?? 'patient');
+    const phone = parsePhone(body.phone);
+    const purpose = body.purpose === 'booking' ? 'booking' : 'login';
+
+    const win = store.get<OtpWindow>('otpWindow', phone) ?? { sent: [] };
+    win.sent = win.sent.filter((t) => t > now() - OTP.windowMs);
+    if (win.sent.length >= OTP.maxPerWindow) throw tooMany();
+    win.sent.push(now());
+    store.set('otpWindow', phone, win);
+
+    const id = randomToken(12);
+    const code = randomDigits(6);
+    const rec: OtpRecord = { id, phone, role, purpose, hash: await hashCode(deps.secret, code, id), expiresAt: now() + OTP.ttlMs, attempts: 0 };
+    store.set('otp', id, rec);
+    // В пилоте здесь отправка через WhatsApp-канал MyDoc (Green API). На демо-стенде код возвращается
+    // в ответе только тестовым аккаунтам; для любого другого номера он никуда не уходит.
+    const data: OtpRequestResponse = { otpId: id, expiresInSec: OTP.ttlMs / 1000, channel: 'whatsapp', ...(isDemoPhone(phone) ? { demoCode: code } : {}) };
+    return c.json(envelope(data, { source: 'mock' }));
+  });
+
+  r.post('/auth/otp/verify', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Partial<OtpVerifyRequest>;
+    const rec = store.get<OtpRecord>('otp', String(body.otpId ?? ''));
+    const wrongCode = () => new GatewayError('VALIDATION', 400, 'Неверный или устаревший код. Запросите новый.');
+    if (!rec || rec.expiresAt < now()) throw wrongCode();
+    if (rec.attempts >= OTP.maxAttempts) {
+      store.delete('otp', rec.id);
+      throw tooMany();
+    }
+    const ok = safeEqual(await hashCode(deps.secret, String(body.code ?? '').trim(), rec.id), rec.hash);
+    if (!ok) {
+      rec.attempts += 1;
+      store.set('otp', rec.id, rec);
+      throw wrongCode();
+    }
+    store.delete('otp', rec.id);
+
+    if (rec.purpose === 'booking') {
+      // Билет подтверждает владение телефоном для записи без регистрации.
+      const bookingTicket = await signToken(deps.secret, { phone: rec.phone, t: 'booking', exp: now() + BOOKING_TICKET_TTL_MS });
+      return c.json(envelope({ bookingTicket }, { source: 'local' }));
+    }
+    const identity = await resolveIdentity(deps.registry, rec.phone);
+    const roles = rolesOf(identity);
+    if (roles.length === 0) throw unauthenticated('Этот номер не найден в клиниках. Запишитесь на приём — личный кабинет появится автоматически.');
+    const active = roles.includes(rec.role) ? rec.role : roles[0];
+    const session = await sessions.create(identity, roles, active, { authMethod: 'otp', demo: isDemoPhone(rec.phone) });
+    return c.json(envelope(session, { source: 'local' }));
+  });
+
+  r.post('/auth/refresh', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { refreshToken?: string };
+    if (!body.refreshToken) throw unauthenticated();
+    return c.json(envelope(await sessions.refresh(body.refreshToken), { source: 'local' }));
+  });
+
+  r.post('/auth/logout', sessions.require(), async (c) => {
+    sessions.revoke(sessionOf(c).sid);
+    return c.json(envelope({ ok: true }, { source: 'local' }));
+  });
+
+  r.post('/auth/role', sessions.require(), async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { role?: unknown };
+    const session = await sessions.switchRole(sessionOf(c), parseRole(body.role));
+    return c.json(envelope(session, { source: 'local' }));
+  });
+
+  r.get('/me', sessions.require(), async (c) => {
+    const s = sessionOf(c);
+    const me: MeResponse = {
+      roles: s.roles,
+      activeRole: s.activeRole,
+      patient: s.roles.includes('patient') ? await patientProfile(deps.registry, s.phone) : undefined,
+      doctor: s.roles.includes('doctor') ? await doctorProfile(deps.registry, s.doctors) : undefined,
+      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo },
+    };
+    return c.json(envelope(me, { source: 'live' }));
+  });
+
+  return r;
+}

@@ -55,6 +55,7 @@ export type ApiErrorCode =
   | 'BLACKLISTED' // пациент в чёрном списке (сообщение — нейтральное)
   | 'NO_ONLINE_ACCESS' // у пациента выключен online_access
   | 'RATE_LIMITED' // очередь к MyDoc переполнена
+  | 'IDENTITY_MISMATCH' // ИИН уже есть в клинике с другим телефоном: запись не создаётся
   | 'UPSTREAM' // MyDoc вернул ошибку / недоступен
   | 'OFFLINE' // только на клиенте: нет сети
   | 'INTERNAL';
@@ -161,6 +162,12 @@ export interface DoctorProfile {
   positions: string[];
   /** Только филиалы, где у врача есть должность. */
   branches: Array<{ tenantId: string; branchId: number }>;
+  /**
+   * Филиалы, где у врача есть график приёма. Только для показа расписания:
+   * график не даёт доступа к медданным филиала. Медданные пациента врач видит,
+   * только если у пациента есть запись к этому врачу.
+   */
+  scheduleBranches?: Array<{ tenantId: string; branchId: number }>;
 }
 
 export interface MeResponse {
@@ -168,6 +175,11 @@ export interface MeResponse {
   activeRole: Role;
   patient?: PatientProfile;
   doctor?: DoctorProfile;
+  /**
+   * Как выполнен вход. Вход — локальная функция шлюза (в API MyDoc методов входа нет),
+   * данные профиля — из MyDoc. demo: true — вход по демо-доступу тестового стенда.
+   */
+  auth?: { provider: 'gateway'; method: 'password' | 'otp' | 'demo'; demo: boolean };
 }
 
 /** Вход по паролю (пациент и врач). */
@@ -184,6 +196,28 @@ export interface OtpRequest {
   phone: string;
   purpose: 'login' | 'booking';
 }
+/**
+ * Быстрый демо-вход для жюри: только при DEMO_MODE=1, только на тестовом стенде
+ * и только в заранее назначенные тестовые аккаунты (синтетические данные стенда).
+ */
+export interface DemoLoginRequest {
+  role: Role;
+}
+
+/** GET /v1/health → data. Приложение по нему решает, показывать ли кнопки демо-входа. */
+export interface HealthResponse {
+  ok: boolean;
+  demoMode: boolean;
+  auth: 'gateway-local';
+  contractVersion: number;
+  demo?: {
+    patientLogin: boolean;
+    doctorLogin: boolean;
+    /** Синтетический номер для записи гостем на демо-стенде (код покажется на экране). */
+    guestPhone?: string;
+  };
+}
+
 export interface OtpRequestResponse {
   otpId: string;
   expiresInSec: number;
@@ -500,6 +534,7 @@ export const ROUTES = {
   refresh: 'POST /v1/auth/refresh', // {refreshToken} → Session
   logout: 'POST /v1/auth/logout',
   switchRole: 'POST /v1/auth/role', // {role} → Session
+  demoLogin: 'POST /v1/auth/demo', // DemoLoginRequest → Session (только демо-стенд)
   me: 'GET /v1/me', // MeResponse
   guestBooking: 'POST /v1/booking/guest', // GuestBookingRequest → GuestBookingResponse
 

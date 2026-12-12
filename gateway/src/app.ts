@@ -1,26 +1,76 @@
 /** Сборка шлюза. Один и тот же код запускается в Node (локально, в инфраструктуре MyDoc) и в edge-рантайме. */
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { cors } from 'hono/cors';
+import { secureHeaders } from 'hono/secure-headers';
 import { CONTRACT_VERSION } from '../../contracts/api.ts';
 import { GatewayError, envelope, errorBody, fromMyDoc } from './core/http.ts';
+import { randomToken } from './core/crypto.ts';
+import { parsePhoneList, rateLimit } from './core/guard.ts';
+import { Sessions } from './core/session.ts';
+import { Store } from './core/store.ts';
 import { TenantRegistry, type Env } from './core/tenants.ts';
 import { MyDocError } from './mydoc/client.ts';
+import { authRoutes } from './routes/auth.ts';
+import { bookingRoutes } from './routes/booking.ts';
 import { publicRoutes } from './routes/public.ts';
 
-export function createApp(env: Env, registry = new TenantRegistry(env)) {
+export interface AppDeps {
+  registry?: TenantRegistry;
+  store?: Store;
+  now?: () => number;
+}
+
+export function createApp(env: Env, deps: AppDeps = {}) {
+  const registry = deps.registry ?? new TenantRegistry(env);
+  const store = deps.store ?? new Store();
+  const secret = env.SESSION_SECRET || randomToken(32);
+  if (!env.SESSION_SECRET) console.warn('SESSION_SECRET не задан: сессии не переживут перезапуск.');
+  const demoMode = env.DEMO_MODE === '1';
+  // Демо-режим — только на изолированном тестовом стенде. В боевом окружении шлюз с ним не запустится.
+  if (demoMode && env.GATEWAY_ENV === 'production') throw new Error('DEMO_MODE=1 запрещён при GATEWAY_ENV=production.');
+  // Демо-режим только поверх тестовых стендов с синтетическими данными.
+  if (demoMode && registry.all().some((t) => !t.config.testStand)) throw new Error('DEMO_MODE=1 допустим только для тестовых стендов (testStand).');
+  const demoPhones = demoMode ? parsePhoneList(env.DEMO_PHONES) : new Set<string>();
+  const demoAccount = (raw: string | undefined) => {
+    const phone = [...parsePhoneList(raw)][0];
+    if (raw && (!phone || !demoPhones.has(phone))) console.warn('Номер демо-аккаунта не входит в DEMO_PHONES и не используется.');
+    return phone && demoPhones.has(phone) ? phone : undefined;
+  };
+  const demoAccounts = { patient: demoAccount(env.DEMO_PATIENT_PHONE), doctor: demoAccount(env.DEMO_DOCTOR_PHONE) };
+  const demoGuestPhone = demoAccount(env.DEMO_GUEST_PHONE);
+  const demoPassword = env.DEMO_PASSWORD && env.DEMO_PASSWORD.length >= 8 ? env.DEMO_PASSWORD : undefined;
+  if (demoMode && env.DEMO_PASSWORD && !demoPassword) console.warn('DEMO_PASSWORD короче 8 символов: демо-пароль выключен.');
+  if (demoMode && demoPhones.size === 0) console.warn('DEMO_PHONES пуст: демо-доступ не работает ни для одного номера.');
+  const trustProxy = env.TRUST_PROXY === '1';
+  const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
 
+  app.use('*', secureHeaders());
   app.use('*', async (c, next) => {
     c.header('X-Contract-Version', String(CONTRACT_VERSION));
     c.header('Cache-Control', 'no-store');
     await next();
   });
+  // Приложение нативное и CORS не нужен. Для веб-просмотра разрешаем только явно перечисленные адреса.
+  const origins = (env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (origins.length) app.use('/v1/*', cors({ origin: origins, allowHeaders: ['Content-Type', 'Authorization'], maxAge: 600 }));
+  app.use('/v1/*', bodyLimit({ maxSize: 256 * 1024, onError: () => { throw new GatewayError('VALIDATION', 413, 'Слишком большой запрос.'); } }));
+  app.use('/v1/*', rateLimit({ name: 'all', max: Number(env.RATE_LIMIT_PER_MIN ?? 120), windowMs: 60_000, trustProxy, now: deps.now }));
+  app.use('/v1/auth/*', rateLimit({ name: 'auth', max: Number(env.AUTH_RATE_LIMIT_PER_MIN ?? 20), windowMs: 60_000, trustProxy, now: deps.now }));
 
   app.get('/v1/health', (c) =>
     c.json(
       envelope(
         {
           ok: true,
+          demoMode,
+          // Вход — функция шлюза (в API MyDoc его нет); данные — из MyDoc.
+          auth: 'gateway-local',
           contractVersion: CONTRACT_VERSION,
+          ...(demoMode
+            ? { demo: { patientLogin: !!demoAccounts.patient, doctorLogin: !!demoAccounts.doctor, ...(demoGuestPhone ? { guestPhone: demoGuestPhone } : {}) } }
+            : {}),
           tenants: registry.all().map((t) => ({ id: t.config.id, stats: t.client.stats })),
         },
         { source: 'live' },
@@ -29,6 +79,11 @@ export function createApp(env: Env, registry = new TenantRegistry(env)) {
   );
 
   app.route('/v1', publicRoutes(registry));
+  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, now: deps.now }));
+  app.route(
+    '/v1',
+    bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 5), now: deps.now }),
+  );
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));
 
