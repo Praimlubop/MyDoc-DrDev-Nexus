@@ -110,6 +110,27 @@ for (const [name, path, token] of [
   check('уведомления без медицинских сведений', notes.status === 200 && !/диагноз|анализ|приём [а-я]+а\b/i.test(JSON.stringify(notes.json?.data ?? [])));
 }
 
+// 5б. Версия 69da061: карточки, запись по шагу, уведомления врачу, пароль, Workers AI
+{
+  const docs = (await call('GET', `/patient/documents?branchId=${branch}`, { token: P })).json?.data ?? [];
+  check('документы помечены клиникой и карточкой, id без повторов', docs.length > 0 && docs.every((d) => typeof d.tenantId === 'string' && Number.isInteger(d.patientId)) && new Set(docs.map((d) => d.id)).size === docs.length, `${docs.length} шт.`);
+  const pays = (await call('GET', `/patient/payments?branchId=${branch}`, { token: P })).json?.data ?? [];
+  check('платежи помечены карточкой', pays.every((p) => Number.isInteger(p.patientId)), `${pays.length} шт.`);
+  const me = await call('GET', '/me', { token: P });
+  check('тестовый аккаунт: свой пароль не задан', me.json?.data?.auth?.hasPassword === false);
+  // Чужой или несуществующий шаг отклоняется до любого обращения на запись в MyDoc (врач заведомо несуществующий).
+  const svcId = svc.json?.data?.services?.[0]?.id;
+  const foreign = await call('POST', '/patient/appointments', { token: P, body: { branchId: branch, doctorId: 999999999, serviceIds: [svcId], day: day(5), timeFrom: '10:00', idempotencyKey: crypto.randomUUID(), carePlanStepId: 'cloud-check-missing-step' } });
+  check('запись по чужому шагу — 404', foreign.status === 404, `HTTP ${foreign.status}`);
+  const dn = await call('GET', `/doctor/notifications?branchId=${branch}`, { token: D });
+  check('врач: уведомления', dn.status === 200 && dn.json?.meta?.source === 'local', `HTTP ${dn.status}, ${dn.json?.data?.length ?? 0} шт.`);
+  check('уведомления врача без медицинских сведений', !/диагноз|анализ|узи|кров|консультац/i.test(JSON.stringify(dn.json?.data ?? [])));
+  check('пациенту уведомления врача недоступны', [401, 403].includes((await call('GET', `/doctor/notifications?branchId=${branch}`, { token: P })).status));
+  const heart = await call('GET', `/doctor/services/search?branchId=${branch}&q=${encodeURIComponent('УЗИ сердца')}`, { token: D });
+  const names = (heart.json?.data?.items ?? []).map((x) => x.service?.name ?? x.name ?? '');
+  check('поиск услуги: «УЗИ сердца» не предлагает УЗИ почек', heart.status === 200 && !names.some((n) => /почек|почки/i.test(n)), `режим ${heart.json?.data?.mode ?? '?'}${heart.json?.data?.fallbackReason ? ' (' + heart.json.data.fallbackReason + ')' : ''}, ${names.slice(0, 3).join(' | ')}`);
+}
+
 // 6. Ошибки ввода не роняют шлюз
 check('битый JSON — 400', (await call('POST', '/auth/demo', { body: '{oops' })).status === 400);
 check('слишком большое тело — 413', (await call('POST', '/auth/demo', { body: JSON.stringify({ x: 'a'.repeat(300_000) }) })).status === 413);
@@ -126,11 +147,21 @@ check('ответы не перепутаны между пользовател�
 // 8. Лимит к MyDoc: 3 некэшированных запроса подряд идут не чаще 1 раза в 2 с
 const s0 = performance.now();
 // разные услуги — разные некэшированные запросы врачей; добавочный суффикс к дате не нужен
-const ids = (svc.json?.data?.services ?? []).filter((x) => x.online !== false).slice(-3).map((x) => x.id);
-const lim = await Promise.all(ids.map((id) => call('GET', `/clinics/${branch}/doctors?serviceIds=${id}`, { token: P })));
-if (lim.some((x) => x.status !== 200)) console.log('  врачи:', lim.map((x) => x.status).join(','));
-const spent = performance.now() - s0;
-check(`очередь к MyDoc (интервал ${MIN_INTERVAL} мс)`, spent >= 2 * MIN_INTERVAL * 0.9, `3 некэшированных запроса за ${Math.round(spent)} мс`);
+// Каждый запуск — новые ключи кэша: свободные окна на случайный день через 40–90 дней. Без этого повторный запуск
+// попадает в кэш и проверка ложно падает (39 из 40), либо ложно проходит.
+const pairs = [];
+for (const s of (svc.json?.data?.services ?? []).filter((x) => x.online !== false)) {
+  const docs = (await call('GET', `/clinics/${branch}/doctors?serviceIds=${s.id}`, { token: P })).json?.data ?? [];
+  for (const d of docs) if (pairs.length < 3) pairs.push([s.id, d.id]);
+  if (pairs.length >= 3) break;
+}
+const far = day(40 + Math.floor(Math.random() * 50));
+const q0 = performance.now();
+const lim = await Promise.all(pairs.map(([sid, did]) => call('GET', `/clinics/${branch}/slots?serviceIds=${sid}&doctorId=${did}&date=${far}`, { token: P })));
+const spentSlots = performance.now() - q0;
+if (lim.some((x) => x.status !== 200)) console.log('  окна:', lim.map((x) => x.status).join(','));
+void s0;
+check(`очередь к MyDoc (интервал ${MIN_INTERVAL} мс)`, pairs.length === 3 && lim.every((x) => x.status === 200) && spentSlots >= 2 * MIN_INTERVAL * 0.9, `3 некэшированных запроса окон на ${far} за ${Math.round(spentSlots)} мс`);
 
 // 9. Сессии
 const ref = await call('POST', '/auth/refresh', { body: { refreshToken: pat.json?.data?.refreshToken } });
