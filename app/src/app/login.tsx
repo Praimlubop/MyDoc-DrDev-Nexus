@@ -10,11 +10,13 @@ import { demoLogin, formatPhone, loginWithPassword, normalizePhone, requestCode,
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
 import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
-import { colors, font, radius, space } from '../ui/theme';
+import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
 type Mode = 'password' | 'code';
 
 export default function LoginScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const health = useHealth();
   const demo = health.data?.data.demo;
   const [role, setRole] = useState<Role>('patient');
@@ -195,6 +197,8 @@ export default function LoginScreen() {
 }
 
 function PrimaryButton({ title, onPress, disabled, busy }: { title: string; onPress: () => void; disabled?: boolean; busy?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable
       onPress={onPress}
@@ -209,6 +213,8 @@ function PrimaryButton({ title, onPress, disabled, busy }: { title: string; onPr
 }
 
 function SecondaryButton({ title, onPress, disabled, busy }: { title: string; onPress: () => void; disabled?: boolean; busy?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable
       onPress={onPress}
@@ -222,7 +228,7 @@ function SecondaryButton({ title, onPress, disabled, busy }: { title: string; on
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex: { flex: 1 },
   page: { padding: space.xl, gap: space.lg, maxWidth: 480, width: '100%', alignSelf: 'center' },
   segment: { flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.md, padding: 3 },
@@ -255,4 +261,4 @@ const styles = StyleSheet.create({
   linkText: { color: colors.primary, fontSize: 15, fontWeight: '500' },
   error: { color: colors.danger, fontSize: 15, textAlign: 'center' },
   demoCard: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: space.lg, gap: space.md, marginTop: space.sm },
-});
+}));

@@ -1,0 +1,89 @@
+import { Icon, TabBar } from '../../ui/Identity';
+import { Plan } from '../../features/care/Plan';
+import { Records, type Section } from '../../features/patient/Records';
+import { Redirect, router, Stack, useIsFocused, useLocalSearchParams } from 'expo-router';
+
+import { useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { DemoBadge } from '../../ui/SourceBadge';
+import { Reveal } from '../../ui/PatientMotion';
+import { useMe } from '../../api/auth';
+import { useClinics } from '../../api/public';
+import { useSession } from '../../auth/session';
+import { Visits } from '../../features/patient/Visits';
+import { BottomBar, Button, ChoiceChip } from '../../ui/Controls';
+import { Empty, ErrorState, Loading } from '../../ui/States';
+import { space, useTheme } from '../../ui/theme';
+
+export default function Patient() {
+  const { colors, font } = useTheme();
+  const session = useSession(s => s.session);
+  const ready = useSession(s => s.ready);
+  const focused = useIsFocused();
+  const { branchId } = useLocalSearchParams<{ branchId?: string }>();
+  const [tab, setTab] = useState<string>(branchId ? 'Записи' : 'Главная');
+  const [section, setSection] = useState<Section>('protocols');
+  const [protocol, setProtocol] = useState<string>();
+  const [history, setHistory] = useState(false);
+  const [selected, setSelected] = useState('');
+  const me = useMe();
+  const clinics = useClinics();
+  if (!ready) return <Loading />;
+  if (!session) return <Redirect href="/login" />;
+  if (session.activeRole !== 'patient') return <Redirect href="/profile" />;
+  if (me.isError) return <ErrorState error={me.error} onRetry={() => me.refetch()} />;
+  if (!me.data) return <Loading />;
+  const records = me.data.data.patient?.records ?? [];
+  const key = (item: typeof records[number]) => [item.tenantId, item.branchId, item.patientId].join(':');
+  const owner = records.find(r => key(r) === selected) ?? records.find(r => r.branchId === Number(branchId)) ?? records[0];
+  if (!owner) return <Empty text="Нет привязанных карточек. Выберите филиал на главном экране." />;
+  const name = (r: typeof owner) => clinics.data?.data.find(c => c.tenantId === r.tenantId && c.branchId === r.branchId)?.name ?? 'Филиал ' + r.branchId;
+  const clinic = clinics.data?.data.find(c => c.tenantId === owner.tenantId && c.branchId === owner.branchId);
+  const book = () => router.push({ pathname: '/clinic/[branchId]', params: { branchId: owner.branchId } });
+  const home = tab === 'Главная';
+  const archive = (k: Section, id?: string) => { setProtocol(id); setSection(k); setTab('Медкарта'); };
+  const visits = (past = false) => { setHistory(past); setTab('Записи'); };
+  const select = (t: string) => {
+    if (t === 'Профиль') return router.push('/profile');
+    if (t === 'Медкарта') return archive('protocols');
+    if (t === 'Записи') return visits();
+    setProtocol(undefined);
+    setTab(t);
+  };
+  const nameLabel = me.data.data.patient?.fullName.trim();
+  const title = tab === 'Маршрут' ? 'Мой маршрут' : home ? 'MyDoc Care' : tab;
+  return <View style={{ flex: 1 }}>
+    <Stack.Screen options={{ title, headerRight: home ? () =>
+      <Pressable accessibilityRole="button" onPress={() => archive('notifications')}
+        style={{ minHeight:44, justifyContent:'center', paddingHorizontal:space.sm }}>
+        <Text style={{ ...font.small, color:colors.primary, fontWeight:'600' }}>Уведомления</Text>
+      </Pressable> : undefined }} />
+    <ScrollView key={tab + key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      {home && <Text accessibilityRole="header" style={font.title}>Здравствуйте{nameLabel ? ', ' + nameLabel : ''}!</Text>}
+      <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
+        {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
+        {me.data.data.auth?.demo && <DemoBadge />}
+      </View>
+      {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
+          {records.map(r => <ChoiceChip key={key(r)} label={name(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />)}
+        </ScrollView>}
+      {focused && <Reveal>
+        {(home || tab === 'Маршрут') && <Plan owner={owner} openVisits={() => visits()}
+          openPlan={home ? () => select('Маршрут') : undefined} openProtocol={id => archive('protocols',id)} />}
+        {(home || tab === 'Записи') && <>
+          <Button label={home ? 'Новая запись из каталога' : 'Записаться на приём'} onPress={book} />
+          <Visits address={clinic?.address} openProtocol={id => archive('protocols',id)} key={String(history)} initialPast={!home && history} owner={owner} home={home} />
+        </>}
+        {home && <Pressable accessibilityRole="button" onPress={() => archive('documents')}
+          style={({pressed}) => ({ backgroundColor:pressed ? colors.tint : colors.surface, borderRadius:18,
+            padding:space.lg, gap:space.md, flexDirection:'row', alignItems:'center' })}>
+          <Icon name="Медкарта" /><Text style={{...font.body, flex:1}}>Результаты и документы</Text><Icon name="Далее" />
+        </Pressable>}
+        {tab === 'Медкарта' && <Records openPlan={() => select('Маршрут')} upcoming={() => visits()} openVisits={() => visits(true)} active={section} select={k => archive(k)}
+          owner={owner} protocol={protocol} clear={() => setProtocol(undefined)} />}
+      </Reveal>}
+    </ScrollView>
+    <BottomBar><TabBar active={tab} select={select} /></BottomBar>
+  </View>;
+}

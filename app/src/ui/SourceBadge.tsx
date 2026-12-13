@@ -7,22 +7,25 @@
  */
 import { StyleSheet, Text, View } from 'react-native';
 import type { DataSource } from '../../../contracts/api';
-import { colors, radius, space } from './theme';
+import { radius, space, makeStyles, useTheme } from './theme';
 
 const LABEL: Record<DataSource, string> = { live: 'MyDoc', local: 'В приложении', mock: 'Имитация' };
-const COLOR: Record<DataSource, string> = { live: colors.live, local: colors.local, mock: colors.mock };
 
 export function SourceBadge({ source, hideLive = true }: { source: DataSource; hideLive?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   if (source === 'live' && hideLive) return null;
   return (
-    <View style={[styles.badge, { borderColor: COLOR[source] }]} accessibilityLabel={`Источник: ${LABEL[source]}`}>
-      <Text style={[styles.text, { color: COLOR[source] }]}>{LABEL[source]}</Text>
+    <View style={[styles.badge, { borderColor: colors[source] }]} accessibilityLabel={`Источник: ${LABEL[source]}`}>
+      <Text style={[styles.text, { color: colors[source] }]}>{LABEL[source]}</Text>
     </View>
   );
 }
 
 /** Демонстрационный режим и синтетические аккаунты. Не путать с local: local — настоящая функция приложения. */
 export function DemoBadge() {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <View style={[styles.badge, { borderColor: colors.mock }]} accessibilityLabel="Демо-данные: синтетические, не реальные пациенты">
       <Text style={[styles.text, { color: colors.mock }]}>Демо-данные</Text>
@@ -30,7 +33,7 @@ export function DemoBadge() {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(() => StyleSheet.create({
   badge: {
     alignSelf: 'flex-start',
     borderWidth: 1,
@@ -39,4 +42,4 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   text: { fontSize: 12, fontWeight: '600' },
-});
+}));

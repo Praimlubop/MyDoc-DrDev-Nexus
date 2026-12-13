@@ -6,9 +6,11 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { Protocol } from '../../../contracts/api';
 import { SourceBadge } from './SourceBadge';
 import { dateTimeAlmaty } from './format';
-import { colors, font, radius, space } from './theme';
+import { radius, space, makeStyles, useTheme } from './theme';
 
 export function ProtocolView({ protocol, showHeader = true }: { protocol: Protocol; showHeader?: boolean }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const sections = protocol.sections.filter((s) => s.fields.length === 0 || s.fields.some((f) => f.value));
   return (
     <View style={styles.wrap}>
@@ -51,7 +53,7 @@ export function ProtocolView({ protocol, showHeader = true }: { protocol: Protoc
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   unsynced: { fontSize: 12, fontWeight: '600', color: colors.warning },
   wrap: { gap: space.md },
   header: { gap: space.xs },
@@ -62,4 +64,4 @@ const styles = StyleSheet.create({
   field: { gap: 2 },
   diagnosis: { fontWeight: '600', color: colors.primary },
   note: { fontStyle: 'italic' },
-});
+}));
