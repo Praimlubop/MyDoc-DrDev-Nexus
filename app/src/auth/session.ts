@@ -31,11 +31,15 @@ export const useSession = create<SessionState>((set, get) => ({
   hydrate: async () => {
     if (get().ready) return;
     const refreshToken = await loadRefreshToken();
-    if (refreshToken) {
+    if (refreshToken && !get().session) {
       // Нет сети или шлюз недоступен — токен не стираем: войдём при следующем запуске. Стираем только отказ шлюза.
       const s = await refreshSession(refreshToken).catch((e: unknown) => (transient(e) ? undefined : null));
-      if (s) await get().setSession(s);
-      else if (s === null) await saveRefreshToken(null);
+      // Пока шёл запрос, человек мог войти сам (гостем после тайм-аута Keychain — через «Войти»).
+      // Тогда старый токен не восстанавливаем и не стираем: в хранилище уже новый токен этой сессии.
+      if (!get().session) {
+        if (s) await get().setSession(s);
+        else if (s === null) await saveRefreshToken(null);
+      }
     }
     set({ ready: true });
   },
