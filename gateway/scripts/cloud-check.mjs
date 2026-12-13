@@ -127,8 +127,11 @@ for (const [name, path, token] of [
   check('уведомления врача без медицинских сведений', !/диагноз|анализ|узи|кров|консультац/i.test(JSON.stringify(dn.json?.data ?? [])));
   check('пациенту уведомления врача недоступны', [401, 403].includes((await call('GET', `/doctor/notifications?branchId=${branch}`, { token: P })).status));
   const heart = await call('GET', `/doctor/services/search?branchId=${branch}&q=${encodeURIComponent('УЗИ сердца')}`, { token: D });
-  const names = (heart.json?.data?.items ?? []).map((x) => x.service?.name ?? x.name ?? '');
-  check('поиск услуги: «УЗИ сердца» не предлагает УЗИ почек', heart.status === 200 && !names.some((n) => /почек|почки/i.test(n)), `режим ${heart.json?.data?.mode ?? '?'}${heart.json?.data?.fallbackReason ? ' (' + heart.json.data.fallbackReason + ')' : ''}, ${names.slice(0, 3).join(' | ')}`);
+  // Ни одна услуга другой анатомии не предлагается как подходящая: либо она помечена incompatible, либо её нет.
+  const items = heart.json?.data?.items ?? [];
+  const kidney = items.filter((x) => /поч[еи]/i.test(x.serviceName ?? ''));
+  const ok = heart.status === 200 && items.length > 0 && kidney.every((x) => !!x.incompatible) && (!!heart.json?.data?.missing || !items[0].incompatible);
+  check('поиск услуги: «УЗИ сердца» — УЗИ почек помечено несовместимым, нет ЭхоКГ — сказано явно', ok, `режим ${heart.json?.data?.mode ?? '?'}, missing: ${heart.json?.data?.missing ?? '—'}, ${items.slice(0, 3).map((x) => `${x.serviceName}${x.incompatible ? ' ✕' : ''}`).join(' | ')}`);
 }
 
 // 6. Ошибки ввода не роняют шлюз
