@@ -61,7 +61,7 @@ export function Visits({ owner, home, initialPast = false, address, openProtocol
         <Text style={font.h2}>{a.services.map(s => s.name).join(', ')}</Text>
         <Text style={font.body}>{a.doctorName}</Text>
         <Text style={font.small}>{a.visitState === 'completed' ? 'Завершён' : status[a.status]} · {a.totalPrice.toLocaleString('ru-RU')} ₸</Text>
-        {!past && !!address && <Text style={font.small}>{address}</Text>}
+        {!past && <Text style={font.small}>{address || 'Адрес филиала уточните в клинике'}</Text>}
         {past && protocols.data?.data.filter(p => p.final && belongs(p,owner) && p.appointmentId === a.id &&
           (p.appointmentLink === 'exact' || p.appointmentLink === 'inferred')).map(p =>
           <ChoiceChip key={p.id} label={p.title + (p.appointmentLink === 'inferred' ? ' · по дате и врачу' : ' · протокол')}

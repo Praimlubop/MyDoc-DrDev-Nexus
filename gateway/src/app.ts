@@ -100,7 +100,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, now: deps.now }));
   app.route(
     '/v1',
-    bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 5), now: deps.now }),
+    bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 20), demoSessionWritesPerHour: Number(env.DEMO_SESSION_WRITES_PER_HOUR ?? 5), now: deps.now }),
   );
 
   app.route('/v1', protocolRoutes({ registry, sessions, store, now: deps.now }));

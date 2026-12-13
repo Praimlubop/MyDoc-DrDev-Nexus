@@ -475,6 +475,38 @@ describe('записи пациента', () => {
   });
 });
 
+describe('общий демо-аккаунт: эксперты не мешают друг другу', () => {
+  const demoPatient = async (ctx: ReturnType<typeof makeApp>) => (await ctx.call('POST', '/auth/demo', { role: 'patient' })).json.data.accessToken as string;
+  const book = (ctx: ReturnType<typeof makeApp>, token: string, time: string, key: string) =>
+    ctx.call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: time, idempotencyKey: key }, token);
+
+  it('отменить и перенести можно только запись своей сессии; записи демо-пациента и чужие — 403 без запросов в MyDoc', async () => {
+    const ctx = makeApp();
+    const a = await demoPatient(ctx);
+    const b = await demoPatient(ctx);
+    expect((await ctx.call('DELETE', '/patient/appointments/501', undefined, a)).status).toBe(403);
+    expect((await ctx.call('PATCH', '/patient/appointments/501', { day: DAY, timeFrom: '16:00', doctorId: 437, serviceIds: [10] }, a)).status).toBe(403);
+    expect(writes).toEqual([]);
+    const mine = await book(ctx, a, '17:00', 'key-00000201');
+    expect(mine.status).toBe(200);
+    const id = mine.json.data.id;
+    expect((await ctx.call('DELETE', `/patient/appointments/${id}`, undefined, b)).status).toBe(403);
+    expect((await ctx.call('PATCH', `/patient/appointments/${id}`, { day: DAY, timeFrom: '16:00', doctorId: 437, serviceIds: [10] }, b)).status).toBe(403);
+    expect((await ctx.call('DELETE', `/patient/appointments/${id}`, undefined, a)).status).toBe(200);
+  });
+
+  it('лимит на сессию не съедает лимит другого эксперта; общий предел остаётся', async () => {
+    const ctx = makeApp({ DEMO_SESSION_WRITES_PER_HOUR: '1', DEMO_WRITES_PER_HOUR: '2' });
+    const a = await demoPatient(ctx);
+    const b = await demoPatient(ctx);
+    const c = await demoPatient(ctx);
+    expect((await book(ctx, a, '17:00', 'key-00000211')).status).toBe(200);
+    expect((await book(ctx, a, '17:30', 'key-00000212')).status).toBe(429);
+    expect((await book(ctx, b, '18:00', 'key-00000213')).status).toBe(200);
+    expect((await book(ctx, c, '18:30', 'key-00000214')).status).toBe(429); // общий предел 2 в час
+  });
+});
+
 describe('быстрый демо-вход', () => {
   it('кнопки пациента и врача ведут только в назначенные тестовые аккаунты', async () => {
     const { call } = makeApp();

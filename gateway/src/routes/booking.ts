@@ -59,6 +59,8 @@ export interface BookingDeps {
   demoMode: boolean;
   demoPhones: ReadonlySet<string>;
   demoWritesPerHour?: number;
+  /** Лимит изменений записей на одну демо-сессию (эксперта). Общий лимит на номер — demoWritesPerHour. */
+  demoSessionWritesPerHour?: number;
   now?: () => number;
 }
 
@@ -175,23 +177,52 @@ export function bookingRoutes(deps: BookingDeps) {
   const r = new Hono<AuthVars>();
   const now = deps.now ?? Date.now;
   const { store, registry, sessions } = deps;
-  const writesPerHour = deps.demoWritesPerHour ?? 5;
+  const writesPerHour = deps.demoWritesPerHour ?? 20;
+  const sessionWritesPerHour = deps.demoSessionWritesPerHour ?? 5;
 
   /** Демо-стенд общий для всех команд: пишем только с тестовых номеров и не чаще лимита. */
-  const demoWriteGuard = (phone: string) => {
+  const demoWriteGuard = (phone: string, sid?: string) => {
     if (!deps.demoMode) return () => undefined;
     if (!deps.demoPhones.has(phone)) {
       throw new GatewayError('FORBIDDEN', 403, 'На демо-стенде записываться можно только с тестовых номеров.');
     }
-    const rec = store.get<{ times: number[] }>('demoWrites', phone) ?? { times: [] };
-    rec.times = rec.times.filter((t) => t > now() - 3600_000);
+    // Два лимита: на сессию (каждому эксперту свои 5 в час) и общий защитный на номер (20 в час).
+    const recent = (key: string, col: string) => {
+      const rec = store.get<{ times: number[] }>(col, key) ?? { times: [] };
+      rec.times = rec.times.filter((t) => t > now() - 3600_000);
+      return rec;
+    };
+    const rec = recent(phone, 'demoWrites');
+    const own = sid ? recent(sid, 'demoSessionWrites') : null;
     if (rec.times.length >= writesPerHour) {
-      throw new GatewayError('RATE_LIMITED', 429, 'На демо-стенде лимит изменений записей. Попробуйте через час.');
+      throw new GatewayError('RATE_LIMITED', 429, 'На демо-стенде общий лимит изменений записей. Попробуйте позже.');
+    }
+    if (own && own.times.length >= sessionWritesPerHour) {
+      throw new GatewayError('RATE_LIMITED', 429, `В демо-сессии можно изменить записи не больше ${sessionWritesPerHour} раз в час.`);
     }
     return () => {
       rec.times.push(now());
       store.set('demoWrites', phone, rec);
+      if (own && sid) {
+        own.times.push(now());
+        store.set('demoSessionWrites', sid, own);
+      }
     };
+  };
+
+  /**
+   * Общий демо-аккаунт (вход кнопкой «Войти как пациент» или из Nexus): отменять и переносить можно только записи,
+   * созданные в этой же сессии. Записи демо-пациента, на которых держится сценарий других экспертов, не трогаем.
+   */
+  const DEMO_OWN = 'demoOwnAppointments';
+  const sharedDemo = (s: SessionRecord) => !!deps.demoMode && s.authMethod === 'demo';
+  const assertDemoOwn = (s: SessionRecord, id: number) => {
+    if (sharedDemo(s) && !(store.get<number[]>(DEMO_OWN, s.sid) ?? []).includes(id)) {
+      throw new GatewayError('FORBIDDEN', 403, 'Это общий демо-аккаунт: отменить или перенести можно только запись, созданную в этой сессии.');
+    }
+  };
+  const rememberDemoOwn = (s: SessionRecord, id: number) => {
+    if (sharedDemo(s)) store.set(DEMO_OWN, s.sid, [...(store.get<number[]>(DEMO_OWN, s.sid) ?? []), id].slice(-50));
   };
 
   /** Идемпотентность: повтор того же нажатия возвращает тот же результат, а не вторую запись. */
@@ -488,7 +519,7 @@ export function bookingRoutes(deps: BookingDeps) {
           run.finish(appointment);
           return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
         }
-        const commitDemoWrite = demoWriteGuard(s.phone);
+        const commitDemoWrite = demoWriteGuard(s.phone, s.sid);
         let created: RawCreated | undefined;
         try {
           created = (await slot.tenant.client.post<RawCreated>('appointments', { ...slot.body, cl_id: rec.patientId })).Data;
@@ -503,6 +534,7 @@ export function bookingRoutes(deps: BookingDeps) {
         }
         if (!created?.id || created.patient_id !== rec.patientId) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Проверьте список записей.', true);
         commitDemoWrite();
+        rememberDemoOwn(s, created.id);
         const appointment = await freshAppointment(slot.tenant, slot.branchId, slot.serviceIds, created);
         run.finish(appointment);
         return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
@@ -522,10 +554,11 @@ export function bookingRoutes(deps: BookingDeps) {
     const doctorId = parseId(b.doctorId, 'врач');
     const serviceIds = parseServiceIds(b.serviceIds);
     assertFuture(day, timeFrom, now());
+    assertDemoOwn(s, id);
     // Сначала — что запись своя и её можно менять. Только потом — запрос в MyDoc.
     const { tenant, row } = await findOwn(s, id);
     assertChangeable(row);
-    const commitDemoWrite = demoWriteGuard(s.phone);
+    const commitDemoWrite = demoWriteGuard(s.phone, s.sid);
     await tenant.client.patch(`appointments/${id}`, { day, time_from: timeFrom, master_id: doctorId, service_ids: serviceIds.join(',') });
     commitDemoWrite();
     tenant.client.invalidate('journal');
@@ -537,9 +570,10 @@ export function bookingRoutes(deps: BookingDeps) {
     const s = sessionOf(c);
     const id = parseId(c.req.param('id'), 'номер записи');
     const note = cancelNote(c.req.query('reason'), c.req.query('comment'));
+    assertDemoOwn(s, id);
     const { tenant, row } = await findOwn(s, id);
     assertChangeable(row);
-    const commitDemoWrite = demoWriteGuard(s.phone);
+    const commitDemoWrite = demoWriteGuard(s.phone, s.sid);
     // calling_res показывается в кабинете как «Результат звонка» (страница «Отменённые записи»).
     // Текст прямо говорит, что звонка не было, чтобы администратор не принял его за итог обзвона.
     await tenant.client.delete(`appointments/${id}`, { branch_id: row.branch_id, calling_res: note.callingRes, comment: note.comment });
