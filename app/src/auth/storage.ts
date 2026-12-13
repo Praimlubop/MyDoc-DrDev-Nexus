@@ -13,7 +13,8 @@ const isWeb = Platform.OS === 'web';
 export async function loadRefreshToken(): Promise<string | null> {
   if (isWeb) return memory;
   try {
-    return await SecureStore.getItemAsync(KEY);
+    // Без ответа Keychain за 3 с запускаемся гостем: иначе приложение зависает на загрузке. Токен не стираем.
+    return await Promise.race([SecureStore.getItemAsync(KEY), new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))]);
   } catch {
     return null;
   }

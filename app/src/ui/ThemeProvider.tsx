@@ -22,9 +22,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const version = useRef(0);
   useEffect(() => {
     let alive = true;
-    read().then(id => { if (alive) setTheme(resolveTheme(id)); })
-      .catch(() => { if (alive) { setTheme(resolveTheme()); setFailed(true); } });
-    return () => { alive = false; };
+    // Хранилище ключей может не ответить (Keychain после обновления, Expo Go). Без ответа за 1,5 с — тема по умолчанию,
+    // иначе приложение остаётся белым экраном. Ответ, пришедший позже, тему не меняет.
+    const fallback = setTimeout(() => { if (alive) setTheme(t => t ?? resolveTheme()); }, 1500);
+    read().then(id => { if (alive) setTheme(t => t ?? resolveTheme(id)); })
+      .catch(() => { if (alive) { setTheme(t => t ?? resolveTheme()); setFailed(true); } })
+      .finally(() => clearTimeout(fallback));
+    return () => { alive = false; clearTimeout(fallback); };
   }, []);
   const choose = useCallback((id: string) => {
     const next = resolveTheme(id);
