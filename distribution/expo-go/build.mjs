@@ -39,7 +39,14 @@ fs.copyFileSync(path.join(app, 'assets', 'icon.png'), path.join(out, 'icon.png')
 const meta = JSON.parse(fs.readFileSync(path.join(out, 'metadata.json'), 'utf8'));
 const prefix = `${base.replace(/\/$/, '')}/${channel}`;
 const createdAt = new Date().toISOString();
-const commit = (() => { try { return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root }).toString().trim(); } catch { return 'unknown'; } })();
+// Коммит сборки; «-dirty» — в app/ или contracts/ есть незакоммиченные изменения (такую версию пересобрать после коммита).
+const commit = (() => {
+  try {
+    const head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root }).toString().trim();
+    const dirty = execFileSync('git', ['status', '--porcelain', '--', 'app', 'contracts'], { cwd: root }).toString().trim();
+    return dirty ? `${head}-dirty` : head;
+  } catch { return 'unknown'; }
+})();
 for (const platform of ['ios', 'android']) {
   const fm = meta.fileMetadata[platform];
   const bundle = fs.readFileSync(path.join(out, fm.bundle));
