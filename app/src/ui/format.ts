@@ -1,6 +1,6 @@
 /** Форматирование дат и статусов для экранов. Время MyDoc — по Алматы (UTC+5). */
 import type { AppointmentStatus } from '../../../contracts/api';
-import { colors, type Palette } from './theme';
+import type { Palette } from './theme';
 
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 const WEEKDAYS_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
@@ -66,7 +66,7 @@ export function statusColors(colors: Palette): Record<AppointmentStatus, string>
     cancelled: colors.danger,
   };
 }
-export const STATUS_COLOR = statusColors(colors);
+
 
 export function money(n: number): string {
   return `${Math.round(n).toLocaleString('ru-RU').replace(/,/g, ' ')} ₸`;

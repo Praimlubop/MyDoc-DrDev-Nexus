@@ -35,8 +35,7 @@ export const themes = [
 export function resolveTheme(id?: string | null) {
   return themes.find(t => t.id === id) ?? themes[0];
 }
-// Совместимость до миграции экранов врача владельцем.
-export const { colors, font } = themes[0];
+
 export const ThemeContext = createContext<Theme>(themes[0]);
 export function useTheme() { return useContext(ThemeContext); }
 export function makeStyles<T>(factory: (theme: Theme) => T) {
