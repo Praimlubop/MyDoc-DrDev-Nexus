@@ -36,9 +36,20 @@ export function withinStep(day: string, step: CareStep) {
     (!step.dueTo || day <= step.dueTo);
 }
 
+/**
+ * Шаг с условием из протокола («Если ТТГ выше нормы»), ещё без записи.
+ * Это не обязательное действие: не просрочка, не напоминание, не часть прогресса.
+ * Врач может снять условие при подтверждении — тогда поле приходит пустым.
+ */
+export function conditional(step: CareStep) {
+  return !!step.condition?.trim() && step.status === 'confirmed' && step.appointmentId == null;
+}
+
 export function patientSteps(steps: CareStep[], owner: RecordKey) {
   const priority = { overdue: 0, confirmed: 1, booked: 2, done: 3, suggested: 4, dismissed: 5 };
+  // Условные — после обязательных и записанных: «следующим шагом» не становятся.
+  const rank = (s: CareStep) => (conditional(s) ? 2.5 : priority[s.status]);
   return steps.filter(s => belongs(s, owner) && ['confirmed','overdue','booked','done'].includes(s.status))
-    .sort((a,b) => priority[a.status] - priority[b.status] ||
+    .sort((a,b) => rank(a) - rank(b) ||
       (a.dueTo || '9999-12-31').localeCompare(b.dueTo || '9999-12-31'));
 }

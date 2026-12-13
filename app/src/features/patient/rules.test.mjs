@@ -1,7 +1,7 @@
 // node --experimental-strip-types --test src/features/patient/rules.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { belongs, canMove, withinStep, patientSteps, matchedService } from './rules.ts';
+import { belongs, canMove, conditional, withinStep, patientSteps, matchedService } from './rules.ts';
 
 const owner = { patientId: 42, tenantId: 'test', branchId: 2 };
 const service = { id: 7, name: 'Тест', branchId: 2, online: true };
@@ -42,4 +42,14 @@ test('Запрет переноса с начала визита по Алмат
   assert.ok(canMove(visit,now-1));
   assert.equal(canMove(visit,now),false);
   assert.equal(canMove({...visit,status:'cancelled'},now-1),false);
+});
+test('Условный шаг не обязательный: после обязательных и записанных, пока не записан и не снят врачом', () => {
+  const cond = { ...step, id: 'c', condition: 'Если ТТГ выше нормы', dueFrom: null, dueTo: '2030-03-01' };
+  assert.equal(conditional(cond), true);
+  for (const patch of [{ condition: '  ' }, { condition: undefined }, { appointmentId: 5 }, { status: 'done' }, { status: 'booked' }])
+    assert.equal(conditional({ ...cond, ...patch }), false);
+  const result = patientSteps([cond, { ...step, id: 'b', status: 'booked' }, step], owner);
+  assert.deepEqual(result.map(s => s.id), ['s', 'b', 'c']);
+  // Запись по условному шагу по-прежнему доступна: условие решает пациент вместе с врачом.
+  assert.equal(matchedService(cond, owner, [service]), service);
 });

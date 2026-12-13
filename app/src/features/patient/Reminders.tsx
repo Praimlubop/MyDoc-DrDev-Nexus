@@ -7,7 +7,7 @@ import { SourceBadge } from '../../ui/SourceBadge';
 import { ErrorState, Loading } from '../../ui/States';
 import { useTheme } from '../../ui/theme';
 import { waitForResponse } from '../booking/recovery';
-import { belongs, canMove, patientSteps, type RecordKey } from './rules';
+import { belongs, canMove, conditional, patientSteps, type RecordKey } from './rules';
 
 // Сводка по актуальным записям и шагам, без локального архива и push.
 export function Reminders({ owner, upcoming, openPlan }: {
@@ -23,8 +23,9 @@ export function Reminders({ owner, upcoming, openPlan }: {
     queryFn: () => waitForResponse(api.get<CareStep[]>('/patient/care-steps?branchId=' + owner.branchId)),
   });
   const count = visits.data?.data.filter(v => belongs(v,owner) && canMove(v,visits.dataUpdatedAt)).length ?? 0;
+  // Условные шаги не напоминаем: они нужны, только если условие выполнится.
   const pending = patientSteps(plan.data?.data ?? [],owner).filter(s =>
-    (s.status === 'confirmed' && s.appointmentId == null) || s.status === 'overdue');
+    (s.status === 'confirmed' && s.appointmentId == null && !conditional(s)) || s.status === 'overdue');
   return <Card>
     <SourceBadge source="local" />
     <Text style={font.h2}>Напоминания филиала</Text>
