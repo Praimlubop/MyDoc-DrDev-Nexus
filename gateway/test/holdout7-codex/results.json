@@ -1,0 +1,468 @@
+{
+  "ENGINE_VERSION": "rules-2026.12.13-h7-match",
+  "results": [
+    {
+      "id": 1,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "ecg",
+          "quote": "выполнить ЭКГ",
+          "title": "ЭКГ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "ЭКГ",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          },
+          "condition": "Если эпизоды возобновятся вечером"
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 2,
+      "ok": false,
+      "extracted": false,
+      "cond": false,
+      "match": false,
+      "steps": [],
+      "skipped": [
+        {
+          "quote": "При сохранении слабости сдать ОАК в лаборатории центра",
+          "status": "mention",
+          "reason": "Это условие («При сохранении слабости сдать ОАК в лаборатории центра…»), а не назначение.",
+          "trigger": "При сохранении слабости сдать ОАК в лаборатории центра"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "specialist",
+          "concept": "consult:невролога",
+          "quote": "Пройти консультацию невролога",
+          "title": "Консультация невролога",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "Консультация невролога",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          },
+          "condition": "если дискомфорт вернётся к пятнице"
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 4,
+      "ok": false,
+      "extracted": true,
+      "cond": false,
+      "match": true,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "us_kidney",
+          "quote": "При повторении жалоб — УЗИ почек в утренние часы",
+          "title": "УЗИ почек",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "УЗИ почек",
+            "branchId": 77,
+            "confidence": 0.98,
+            "method": "exact"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 5,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "specialist",
+          "concept": "consult:эндокринолога",
+          "quote": "записаться на консультацию эндокринолога",
+          "title": "Консультация эндокринолога",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "Консультация эндокринолога",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          },
+          "condition": "Если в ОАМ появятся изменения"
+        }
+      ],
+      "skipped": [
+        {
+          "quote": "Если в ОАМ появятся изменения",
+          "status": "mention",
+          "reason": "Это условие («Если в ОАМ появятся изменения…»), а не назначение.",
+          "trigger": "Если в ОАМ появятся изменения"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "ecg",
+          "quote": "В кабинете функциональной диагностики выполнить ЭКГ по показаниям",
+          "title": "ЭКГ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "ЭКГ",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          },
+          "condition": "по показаниям"
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 7,
+      "ok": false,
+      "extracted": true,
+      "cond": true,
+      "match": false,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "ecg",
+          "quote": "Выполнить ЭКГ в покое в ближайшую среду",
+          "title": "ЭКГ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "ЭКГ с физической нагрузкой",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 8,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "mri",
+          "quote": "На следующей неделе пройти МРТ головного мозга без контраста",
+          "title": "МРТ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": null,
+          "noMatchReason": "Проверьте услугу: в прайсе «МРТ головного мозга с контрастом» — уточнение не совпадает с рекомендацией.",
+          "alternatives": [
+            {
+              "serviceId": 701,
+              "serviceName": "МРТ головного мозга с контрастом"
+            }
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 9,
+      "ok": false,
+      "extracted": true,
+      "cond": true,
+      "match": false,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "us_generic",
+          "quote": "В направлении указано УЗИ правого коленного сустава",
+          "title": "УЗИ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "УЗИ левого коленного сустава",
+            "branchId": 77,
+            "confidence": 0.6,
+            "method": "fuzzy"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 10,
+      "ok": false,
+      "extracted": true,
+      "cond": true,
+      "match": false,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "holter",
+          "quote": "Выполнить холтеровское мониторирование ЭКГ на 48 часов",
+          "title": "Холтеровское мониторирование ЭКГ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "Холтеровское мониторирование ЭКГ 24 часа",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 11,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "specialist",
+          "concept": "consult:невролога",
+          "quote": "Запланировать первичную очную консультацию невролога в начале месяца",
+          "title": "Консультация невролога",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": null,
+          "noMatchReason": "В филиале нет услуг для онлайн-записи."
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 12,
+      "ok": false,
+      "extracted": true,
+      "cond": true,
+      "match": false,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "us_kidney",
+          "quote": "Назначено УЗИ почек с оценкой кровотока в дневное время",
+          "title": "УЗИ почек",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "УЗИ почек без оценки кровотока",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 13,
+      "ok": false,
+      "extracted": true,
+      "cond": true,
+      "match": false,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "mri",
+          "quote": "выполнить МРТ левого коленного сустава",
+          "title": "МРТ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "МРТ правого коленного сустава",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          },
+          "condition": "Если боли вернутся"
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 14,
+      "ok": false,
+      "extracted": true,
+      "cond": true,
+      "match": false,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "ecg",
+          "quote": "При сохранении симптомов — ЭКГ без нагрузки утром",
+          "title": "ЭКГ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "ЭКГ с нагрузкой",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          },
+          "condition": "При сохранении симптомов"
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 15,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "specialist",
+          "concept": "consult:эндокринолога",
+          "quote": "пройти очную консультацию эндокринолога",
+          "title": "Консультация эндокринолога",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": null,
+          "noMatchReason": "В филиале нет услуг для онлайн-записи.",
+          "condition": "Если потребуется уточнение"
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 16,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "ecg",
+          "quote": "Выполнить ЭКГ в покое после прибытия в центр",
+          "title": "ЭКГ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "ЭКГ в покое",
+            "branchId": 77,
+            "confidence": 0.98,
+            "method": "exact"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 17,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "diagnostic",
+          "concept": "mri",
+          "quote": "Для планового контроля пройти МРТ головного мозга без контраста",
+          "title": "МРТ",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "МРТ головного мозга без контраста",
+            "branchId": 77,
+            "confidence": 0.98,
+            "method": "exact"
+          }
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "id": 18,
+      "ok": true,
+      "extracted": true,
+      "cond": true,
+      "match": true,
+      "steps": [
+        {
+          "kind": "specialist",
+          "concept": "consult:невролога",
+          "quote": "В порядке плановой записи пройти очную консультацию невролога",
+          "title": "Консультация невролога",
+          "dueFrom": null,
+          "dueTo": null,
+          "dueReason": "Срок в протоколе не указан — выберите его.",
+          "match": {
+            "serviceId": 701,
+            "serviceName": "Очная консультация невролога",
+            "branchId": 77,
+            "confidence": 0.9,
+            "method": "rules"
+          }
+        }
+      ],
+      "skipped": []
+    }
+  ]
+}

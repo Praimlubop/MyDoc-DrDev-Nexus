@@ -48,7 +48,7 @@ export interface ExtractContext {
 }
 
 /** Версия правил разбора. Меняется при каждой правке правил; по ней видно, какой движок развёрнут и на какой версии мерили слепые наборы. */
-export const ENGINE_VERSION = 'rules-2026.12.13-h7.2-blind5';
+export const ENGINE_VERSION = 'rules-2026.12.13-h7.3-compat';
 
 /* ───────────── Текст ───────────── */
 
@@ -108,6 +108,8 @@ const ABBR: Array<[RegExp, string]> = [
   [word('lipid profile|липидный профиль'), 'липидограмма'],
   [word('re-?visit'), 'повторный прием'],
   [word('holter'), 'холтер'],
+  // «вен ног» — нижние конечности (найдено при проверке H7).
+  [word('ног|ногах|ноги'), 'нижних конечностей'],
   [word('нед\\.?'), 'недель'],
   // Латиница в протоколах (найдено слепым набором-4): сокращения исследований и анализов.
   [word('ecg|ekg'), 'экг'],
@@ -266,7 +268,7 @@ const CONCEPTS: Concept[] = [
   { id: 'us_breast', kind: 'diagnostic', title: 'УЗИ молочных желёз', text: /узи.*молочн|молочн.*узи/u, service: /узи.*молочн/u },
   { id: 'screening', kind: 'diagnostic', title: 'Скрининговое УЗИ при беременности', text: /скрининг(?!.*биохим)(?<!биохимический скрининг)/u, service: /скрининг/u },
   { id: 'echo', kind: 'diagnostic', title: 'Эхокардиография', text: /эхокардиограф|узи (?:\p{L}+ )?сердц/u, service: /эхокардиограф|эхо ?кг|узи (?:\p{L}+ )?сердц/u },
-  { id: 'holter', kind: 'diagnostic', title: 'Холтеровское мониторирование ЭКГ', text: /холтер/u, service: /холтер/u },
+  { id: 'holter', kind: 'diagnostic', title: 'Холтеровское мониторирование ЭКГ', text: /холтер|(?<!\p{L})хм(?: |-)?экг|мониторирован\p{L}* экг/u, service: /холтер|(?<!\p{L})хм(?: |-)?экг/u },
   { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен|артериальн\p{L}* давлен)/u, service: /смад|мониторир\p{L}* (ад|артериальн)|артериальн\p{L}* давлен/u },
   { id: 'eeg', kind: 'diagnostic', title: 'ЭЭГ', text: /(?<!\p{L})ээг(?!\p{L})|электроэнцефалогра[фм]/u, service: /ээг|электроэнцефал/u },
   { id: 'oct', kind: 'diagnostic', title: 'ОКТ', text: /(?<!\p{L})окт(?!\p{L})|когерентн\p{L}* томограф/u, service: /(?<!\p{L})окт(?!\p{L})|когерентн/u },
@@ -282,7 +284,8 @@ const CONCEPTS: Concept[] = [
   { id: 'nasoendo', kind: 'diagnostic', title: 'Эндоскопия носоглотки', text: /эндоскопи\p{L}* (носа|носоглотк|полости носа|лор)|риноскоп|назофаринг/u, service: /эндоскопи\p{L}* (носа|носоглотк|лор)|риноскоп|назофаринг/u },
   { id: 'laryngo', kind: 'diagnostic', title: 'Ларингоскопия', text: /ларингоскоп/u, service: /ларингоскоп/u },
   { id: 'tonometry', kind: 'diagnostic', title: 'Тонометрия глазная', text: /(?<!\p{L})(глазн\p{L}* тонометри|тонометри\p{L}* (глаз|вгд)|внутриглазн|вгд)(?!\p{L})|(?<!\p{L})тонометри[яюи](?!\p{L})(?!.*(дома|дневник|ад(?!\p{L})|давлени))/u, service: /тонометри|внутриглазн/u },
-  { id: 'ecg', kind: 'diagnostic', title: 'ЭКГ', text: /(?<!\p{L})экг(?!\p{L})|электрокардиограм/u, service: /экг|электрокардиограм/u },
+  // Холтер и СМАД — отдельные исследования, а не варианты ЭКГ («ЭКГ в покое» ≠ «Холтеровское мониторирование ЭКГ»).
+  { id: 'ecg', kind: 'diagnostic', title: 'ЭКГ', text: /(?<!\p{L})экг(?!\p{L})|электрокардиограм/u, service: /^(?!.*(?:холтер|мониторир)).*(?:экг|электрокардиограм)/u },
   { id: 'ct', kind: 'diagnostic', title: 'КТ', text: /(?<!\p{L})кт(?!\p{L})|компьютерн\p{L}* томограф/u, service: /(?<!\p{L})кт(?!\p{L})|компьютерн/u },
   { id: 'mri', kind: 'diagnostic', title: 'МРТ', text: /(?<!\p{L})мрт(?!\p{L})|магнитно/u, service: /мрт|магнитно/u },
   { id: 'fluoro', kind: 'diagnostic', title: 'Флюорография', text: /флюорограф/u, service: /фл[юу]\p{L}{0,2}рограф/u },
@@ -778,7 +781,7 @@ function conflicts(text: string, service: Service, strict: boolean): boolean {
   if (nameSlot && onlyText.some((w) => SLOT.test(w))) return true;
   // Строгая проверка — без пояснений в скобках: «Эхокардиография (ЭхоКГ, УЗИ сердца)» не требует слова «сердце» в тексте.
   if (strict && slots(implied, service.name.replace(/\([^)]*\)/gu, ' ')).onlyName.some((w) => SLOT.test(w))) return true;
-  return mustDiffer(text, service.name);
+  return mustDiffer(text, service.name) || !!paramConflict(text, service.name, strict);
 }
 
 /**
@@ -791,26 +794,104 @@ const MUST: Array<[string, RegExp]> = [
   ['remote', /^(онлайн|видео|дистанц|телемед)/u],
   ['home', /^(дом|дому|выезд\p{L}*|вызов\p{L}*)$/u],
   ['contrast', /^контраст/u],
-  ['doppler', /^(цдк|доппл|уздг|узд?с)/u],
+  ['doppler', /^(цдк|доппл|уздг|узд?с|дуплекс|триплекс|кровоток)/u],
   ['antigen', /^антиген/u],
   ['antibody', /^антител/u],
   ['sedation', /^(седац|наркоз)/u],
 ];
 const mustTag = (w: string) => MUST.find(([, re]) => re.test(w))?.[0];
+const NEG_PARAM = /(?<!\p{L})(?:без|не)\s+(?:(?:оценк|исследовани|проведени|выполнени|определени|применени|использовани|введени|внутривенн|физическ)\p{L}*\s+)?(\p{L}+)/gu;
 function mustDiffer(text: string, name: string): boolean {
   const t = normalize(stripDue(text));
   const n = normalize(name);
   const words = (x: string) => x.split(/[\s,]+/).map(mustTag).filter(Boolean) as string[];
+  // «без оценки кровотока», «без введения контраста» — отрицание относится к параметру, а не к служебному слову.
   const negated = new Set(
-    [...t.matchAll(/(?<!\p{L})(?:без|не)\s+(\p{L}+)/gu), ...t.matchAll(/(\p{L}+)\s+(?:не|нет)\s+(?:нужн|треб|показ|обяз|надо)/gu)]
+    [...t.matchAll(NEG_PARAM), ...t.matchAll(/(\p{L}+)\s+(?:не|нет)\s+(?:нужн|треб|показ|обяз|надо)/gu)]
       .map((m) => mustTag(m[1]))
       .filter(Boolean) as string[],
   );
   // «КТ … без контраста» в названии — отрицание: такая услуга не подходит к «КТ с контрастом».
-  const negName = new Set([...n.matchAll(/(?<!\p{L})(?:без|не)\s+(\p{L}+)/gu)].map((m) => mustTag(m[1])).filter(Boolean) as string[]);
+  const negName = new Set([...n.matchAll(NEG_PARAM)].map((m) => mustTag(m[1])).filter(Boolean) as string[]);
   const inName = new Set(words(n).filter((w) => !negName.has(w)));
   const inText = words(t).filter((w) => !negated.has(w));
   return inText.some((w) => !inName.has(w)) || [...negated].some((w) => inName.has(w)) || [...negName].some((w) => inText.includes(w));
+}
+
+/**
+ * Параметры исследования, которые делают услугу другой (независимый набор H7, 13.12): сторона, длительность и количество,
+ * нагрузка, оценка кровотока, контраст, седация. Одна проверка для правил, памяти выбора врача, BGE-M3 и поиска врача.
+ * Противоречие — всегда несовместимо («в покое» ↔ «с нагрузкой», «правого» ↔ «левого», «48 часов» ↔ «24 часа»).
+ * Параметр, которого требует рекомендация, а в услуге нет («с оценкой кровотока» ↔ «УЗИ почек»), — тоже.
+ * strict: параметр есть только в услуге («УЗИ левого коленного сустава» при «УЗИ коленного сустава») — не угадываем.
+ */
+type Side = 'right' | 'left' | 'both';
+const SIDE_RU: Record<Side, string> = { right: 'правая', left: 'левая', both: 'обе стороны' };
+function sideOf(n: string): Side | null {
+  const both = /(?<!\p{L})(?:обе(?:их|им|ими)?|оба|обоих|двусторон\p{L}*|билатерал\p{L}*|ou)(?!\p{L})/u.test(n);
+  const right = /(?<!\p{L})(?:прав(?:ый|ого|ой|ое|ая|ую|ом|ому|ые|ых|ым|ыми)|правосторон\p{L}*|справа|od)(?!\p{L})/u.test(n);
+  const left = /(?<!\p{L})(?:лев(?:ый|ого|ой|ое|ая|ую|ом|ому|ые|ых|ым|ыми)|левосторон\p{L}*|слева|os)(?!\p{L})/u.test(n);
+  if (both || (right && left)) return 'both';
+  return right ? 'right' : left ? 'left' : null;
+}
+/** Количества одной единицы: часы (сутки = 24 ч), граммы, миллилитры, проекции. «48-часовое» → 48 ч, «суточное» → 24 ч. */
+function amountsOf(n: string): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const add = (u: string, v: number) => out.set(u, [...(out.get(u) ?? []), v]);
+  for (const m of n.matchAll(/(?<![\p{L}\d])(\d{1,3})\s*(час\p{L}*|ч|сут\p{L}*|г|гр|грамм\p{L}*|мл|проекц\p{L}*)(?!\p{L})/gu)) {
+    const u = m[2];
+    if (/^(час|ч$)/u.test(u)) add('ч', Number(m[1]));
+    else if (/^сут/u.test(u)) add('ч', Number(m[1]) * 24);
+    else if (/^(г|гр|грамм)/u.test(u)) add('г', Number(m[1]));
+    else if (u === 'мл') add('мл', Number(m[1]));
+    else add('проекц.', Number(m[1]));
+  }
+  const words: Record<string, number> = { одно: 24, одни: 24, двое: 48, двух: 48, трое: 72, трех: 72, семи: 168 };
+  for (const m of n.matchAll(/(?<!\p{L})(одно|одни|двое|двух|трое|трех|семи)\s?сут\p{L}*/gu)) add('ч', words[m[1]]);
+  if (!out.has('ч') && /(?<!\p{L})суточн\p{L}*/u.test(n)) add('ч', 24);
+  return out;
+}
+type Flag = 'yes' | 'no';
+const QUALIFIERS: Array<{ yes: RegExp; no: RegExp; label: [string, string] }> = [
+  {
+    yes: /нагрузк\p{L}*|нагрузочн\p{L}*|тредмил\p{L}*|велоэргометр\p{L}*|стресс\p{L}*|толерантн\p{L}*|(?<!\p{L})п?гтт(?!\p{L})/u,
+    no: /(?<!\p{L})в покое|(?<!\p{L})покоя(?!\p{L})|(?<!\p{L})(?:без|не)\s+(?:\p{L}+\s+)?нагрузк/u,
+    label: ['с нагрузкой', 'в покое, без нагрузки'],
+  },
+  {
+    yes: /кровоток\p{L}*|(?<!\p{L})(?:цдк|уздг|узд?с|дуплекс\p{L}*|триплекс\p{L}*|доппл\p{L}*)(?!\p{L})/u,
+    no: /(?<!\p{L})без\s+(?:оценк\p{L}*\s+)?(?:кровоток|цдк|доппл)/u,
+    label: ['с оценкой кровотока', 'без оценки кровотока'],
+  },
+  { yes: /контраст\p{L}*/u, no: /(?<!\p{L})без\s+(?:\p{L}+\s+)?контраст|нативн\p{L}*/u, label: ['с контрастом', 'без контраста'] },
+  { yes: /седац\p{L}*|наркоз\p{L}*/u, no: /(?<!\p{L})без\s+(?:\p{L}+\s+)?(?:седац|наркоз)/u, label: ['с седацией', 'без седации'] },
+  // Состояние при записи (ЭЭГ, полисомнография): «ЭЭГ сна» ≠ «ЭЭГ бодрствования».
+  { yes: /(?<!\p{L})(?:сна|сон|сне|ночн\p{L}* сон|полисомнограф\p{L}*)(?!\p{L})/u, no: /бодрствован\p{L}*/u, label: ['во сне', 'в бодрствовании'] },
+];
+// «седация не нужна», «контрастирование не требуется» — тоже отрицание параметра.
+const POST_NEG = /(\p{L}+)\s+(?:не|нет)\s+(?:нужн|треб|показ|обяз|надо)\p{L}*/gu;
+const flagOf = (n: string, q: (typeof QUALIFIERS)[number]): Flag | null =>
+  q.no.test(n) || [...n.matchAll(POST_NEG)].some((m) => q.yes.test(m[1])) ? 'no' : q.yes.test(n) ? 'yes' : null;
+
+export function paramConflict(text: string, name: string, strict: boolean): string | null {
+  const t = normalize(stripDue(text));
+  const n = normalize(name);
+  const ts = sideOf(t), ns = sideOf(n);
+  if (ts && ns && ts !== ns) return `другая сторона: в рекомендации — ${SIDE_RU[ts]}, в услуге — ${SIDE_RU[ns]}.`;
+  // «Маммография» ↔ «Маммография двусторонняя» — стандартный объём, не противоречие; одна сторона без указания — угадывать нельзя.
+  if (strict && ns && ns !== 'both' && !ts) return `в услуге указана сторона (${SIDE_RU[ns]}), в рекомендации — нет.`;
+  const ta = amountsOf(t), na = amountsOf(n);
+  for (const [unit, need] of ta) {
+    const has = na.get(unit);
+    if (has && !need.some((v) => has.includes(v))) return `другая длительность или объём: в рекомендации ${need.join(', ')} ${unit}, в услуге ${has.join(', ')} ${unit}.`;
+  }
+  for (const q of QUALIFIERS) {
+    const tf = flagOf(t, q), nf = flagOf(n, q);
+    if (tf && nf && tf !== nf) return `в рекомендации — ${q.label[tf === 'yes' ? 0 : 1]}, в услуге — ${q.label[nf === 'yes' ? 0 : 1]}.`;
+    if (tf === 'yes' && !nf) return `в рекомендации — ${q.label[0]}, в названии услуги этого нет.`;
+    if (strict && nf === 'yes' && !tf) return `услуга ${q.label[0]}, а в рекомендации этого нет.`;
+  }
+  return null;
 }
 
 /** Показатель из текста есть в названии услуги, или услуга — общая биохимическая панель. «Калий» ≠ «Глюкоза крови». */
@@ -878,6 +959,8 @@ function analyteGuard(norm: string, serviceName: string): string | null {
  */
 export function serviceGuard(text: string, service: Service, strict: boolean): string | null {
   const t = normalize(text);
+  const param = paramConflict(t, service.name, strict);
+  if (param) return param;
   if (mustDiffer(t, service.name)) return 'уточнение не совпадает (детский или взрослый, онлайн или очно, контраст, седация, антиген или антитела).';
   if (conflicts(t, service, strict)) return 'другая анатомия, материал или возбудитель.';
   return analyteGuard(t, service.name);
@@ -905,7 +988,7 @@ function pickService(item: PickItem, services: Service[]): Picked {
   if (item.concept?.kind === 'lab' && item.concept.id !== 'lab_gtt') {
     const said = analytesIn(item.norm);
     if (said.length === 1) {
-      const own = services.filter((s) => s.online !== false && !REMOTE.test(normalize(s.name)) && !PANEL_NAME.test(normalize(s.name)) && said[0].service.test(normalize(s.name)) && !mustDiffer(item.norm, s.name));
+      const own = services.filter((s) => s.online !== false && !REMOTE.test(normalize(s.name)) && !PANEL_NAME.test(normalize(s.name)) && said[0].service.test(normalize(s.name)) && !mustDiffer(item.norm, s.name) && !paramConflict(item.norm, s.name, false));
       const asM = (s: Service, confidence: number): ServiceMatch => ({ serviceId: s.id, serviceName: s.name, branchId: s.branchId, confidence, method: 'rules' });
       if (own.length === 1) return { match: asM(own[0], 0.9) };
       if (own.length > 1) {
@@ -915,7 +998,24 @@ function pickService(item: PickItem, services: Service[]): Picked {
       }
     }
   }
-  const picked = pickServiceInner(item, services);
+  // Услуги с явно противоречащими параметрами (сторона, длительность, нагрузка, кровоток, контраст, седация) не участвуют
+  // в выборе ни на одном пути. Если подходящих не нашлось, а противоречащие есть — врач видит их с причиной.
+  const fitting = services.filter((s) => !paramConflict(item.norm, s.name, false));
+  const excluded = services.filter((s) => !fitting.includes(s));
+  const base = excluded.length && fitting.length ? fitting : services;
+  // Список только из удалённых услуг остаётся таким и после отбора: повторно в «онлайн / на дом» не уходим.
+  if (base !== services && remoteCache.get(services) === services) remoteCache.set(base, base);
+  const picked = pickServiceInner(item, base);
+  if (!picked.match && !picked.alternatives?.length && excluded.length && fitting.length) {
+    if (remoteCache.get(services) === services) remoteCache.set(excluded, excluded);
+    const near = pickServiceInner(item, excluded);
+    const list = near.match ? [{ serviceId: near.match.serviceId, serviceName: near.match.serviceName }] : near.alternatives ?? [];
+    const first = excluded.find((s) => s.id === list[0]?.serviceId);
+    if (first) {
+      const why = paramConflict(item.norm, first.name, false);
+      return { match: null, alternatives: list.slice(0, 5), reason: list.length === 1 ? `Проверьте услугу: «${first.name}» — ${why}` : `В прайсе нет варианта с такими параметрами. Например, «${first.name}»: ${why}` };
+    }
+  }
   if (!picked.match) return picked;
   const svc = services.find((x) => x.id === picked.match!.serviceId);
   if (!svc) return picked;
@@ -923,6 +1023,9 @@ function pickService(item: PickItem, services: Service[]): Picked {
   if ((item.concept?.id === 'lab_biochem' && !analyteIn(item.norm, svc.name, item.concept)) || wrongAnalyte) {
     return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: «${svc.name}» — ${wrongAnalyte ?? 'другой показатель.'}` };
   }
+  // Параметры исследования (сторона, длительность, нагрузка, кровоток, контраст, седация) — последний рубеж для любого пути.
+  const param = paramConflict(item.norm, svc.name, item.concept?.kind === 'diagnostic');
+  if (param) return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: «${svc.name}» — ${param}` };
   if (!mustDiffer(item.norm, svc.name)) return picked;
   return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: в прайсе «${svc.name}» — уточнение не совпадает с рекомендацией.` };
 }
@@ -960,7 +1063,7 @@ function pickServiceInner(item: PickItem, services: Service[]): Picked {
   });
 
   // Единственный кандидат с другим уточнением — не выбираем, а показываем врачу для проверки.
-  const check = (s: Service) => ({ match: null, alternatives: [{ serviceId: s.id, serviceName: s.name }], reason: `Проверьте услугу: в прайсе «${s.name}» — уточнение не совпадает с рекомендацией.` });
+  const check = (s: Service) => ({ match: null, alternatives: [{ serviceId: s.id, serviceName: s.name }], reason: `Проверьте услугу: в прайсе «${s.name}» — ${paramConflict(item.norm, s.name, true) ?? 'уточнение не совпадает с рекомендацией.'}` });
 
   // 1. Название услуги целиком есть в тексте (или наоборот).
   const exact = pool.filter((s) => {
@@ -1007,6 +1110,10 @@ function pickServiceInner(item: PickItem, services: Service[]): Picked {
       }
       found = right;
     }
+    // Явно противоречащие параметры (другая сторона, длительность, нагрузка, кровоток, контраст) отсекаем до выбора:
+    // «УЗИ левого тазобедренного сустава» при «справа», «слева», «оба» — остаётся «слева».
+    const compatible = found.filter((s) => !paramConflict(item.norm, s.name, false));
+    if (compatible.length) found = compatible;
     const strict = c.kind === 'diagnostic';
     if (found.length === 1) return conflicts(item.norm, found[0], strict) ? check(found[0]) : { match: asMatch(found[0], 0.9, 'rules') };
     if (found.length > 1) {

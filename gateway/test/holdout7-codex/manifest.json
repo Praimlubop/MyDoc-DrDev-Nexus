@@ -1,0 +1,12 @@
+{
+  "rev": "69da061a8d500ff3d34b9fa12a4205cdbacf3662",
+  "files": 40,
+  "base": "df869479edd6325894ed8bbdd78b9cfd1f01295f023d49a5d088dc55f8a807c8",
+  "gateway/src/care/engine.ts": "4ed3f8d3b55842ee5f735d6c25bf5f63469a14fb1a0ca19f1fc3ecce5a408afa",
+  "gateway/src/care/context.ts": "cfde25b560b9cacd3fdfd8fd4636c764e1f5ba611c4fe7726e18c88851426439",
+  "contracts/api.ts": "9061c5d5ddef845c6466bb5dcf5a2cba5e922e3514c7bebb2a3cd8ecce3a6988",
+  "MyDoc-Design/holdout7/gold.txt": "d78b70e19785a21df97de097abd7df5155687e1e4ffab44e19ec9fec2e602e9f",
+  "MyDoc-Design/holdout7/method.md": "316b40d54b01761547c5ae540f2eaf20daa86dc4d29b2a237b98f1cf4555493a",
+  "holdout5/gold.json": "f4866bc6a8fd3df4090884f718b2407466ddb8d1925652ae73d9e0276fa7bd00",
+  "holdout6/gold.txt": "7667c3767963326222a46fafee3ec33c6c4cb7d795826f95b90e478b614a330d"
+}
