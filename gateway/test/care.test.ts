@@ -240,6 +240,43 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect((await call('GET', '/doctor/care-gaps?branchId=77', doc)).status).toBe(404);
   });
 
+  it('уведомления врачу: запись по шагу и просрочка без записи; без медсведений; условный шаг не напоминаем', async () => {
+    const ctx = await suggested();
+    const { res, call, login } = ctx;
+    const [lab, consult] = res.json.data;
+    await call('POST', '/doctor/care-steps/confirm', ctx.doc, { steps: [{ id: lab.id, status: 'confirmed' }, { id: consult.id, status: 'dismissed' }] });
+    expect((await call('GET', '/doctor/notifications?branchId=2', ctx.doc)).json.data).toEqual([]);
+
+    journal.push(jr(805, 3001, 500, DAY('2030-01-18'), 1, 9419));
+    tick();
+    let list = (await call('GET', '/doctor/notifications?branchId=2', ctx.doc)).json.data;
+    expect(list.map((n: any) => [n.id, n.title])).toEqual([[`step-booked:${lab.id}`, 'Пациент записался по вашему шагу']]);
+    expect(list[0].body).toMatch(/^Пациент Один · визит 18\.01 в \d\d:\d\d$/);
+    expect(JSON.stringify(list)).not.toContain(lab.title);
+
+    // Запись отменили, срок прошёл — «просрочен без записи».
+    journal[journal.length - 1] = jr(805, 3001, 500, DAY('2030-01-18'), 1, 9419, 0);
+    nowMs = (DAY('2030-01-25') + 12 * 3600) * 1000;
+    const doc = await login('doctor', DOCTOR);
+    list = (await call('GET', '/doctor/notifications?branchId=2', doc)).json.data;
+    expect(list.map((n: any) => n.title)).toEqual(['Шаг пациента просрочен без записи']);
+    expect(JSON.stringify(list)).not.toContain(lab.title);
+
+    expect((await call('GET', '/doctor/notifications?branchId=77', doc)).status).toBe(404);
+    expect((await call('GET', '/doctor/notifications?branchId=2', await login('patient', OWNER))).status).toBe(403);
+  });
+
+  it('уведомления врачу: условный шаг после срока не считается просроченным', async () => {
+    seeings[0] = seeing(701, 3001, 'При сохранении болей — консультация невролога.');
+    const ctx = await suggested();
+    const [cond] = ctx.res.json.data;
+    expect(cond.condition).toBe('При сохранении болей');
+    await ctx.call('POST', '/doctor/care-steps/confirm', ctx.doc, { steps: [{ id: cond.id, status: 'confirmed' }] });
+    nowMs = (DAY('2031-01-25') + 12 * 3600) * 1000;
+    const doc = await ctx.login('doctor', DOCTOR);
+    expect((await ctx.call('GET', '/doctor/notifications?branchId=2', doc)).json.data).toEqual([]);
+  });
+
   it('пропущенные шаги и метрики с формулами', async () => {
     const ctx = await suggested();
     const { res, call, login } = ctx;

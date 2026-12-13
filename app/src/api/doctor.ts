@@ -1,6 +1,6 @@
 /** Запросы кабинета врача. Права проверяет шлюз; приложение передаёт только филиал и номера из своих же ответов. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment } from '../../../contracts/api';
+import type { AppNotification, Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment } from '../../../contracts/api';
 import { api } from './client';
 
 export type VisitState = NonNullable<Appointment['visitState']>;
@@ -20,6 +20,7 @@ export const dk = {
   metrics: (branchId: number) => ['doctor', 'metrics', branchId] as const,
   memory: (branchId: number) => ['doctor', 'memory', branchId] as const,
   search: (branchId: number, q: string, stepId: string | null) => ['doctor', 'search', branchId, q, stepId] as const,
+  notifications: (branchId: number) => ['doctor', 'notifications', branchId] as const,
 };
 
 /** Решение врача по одному шагу. Поля правок передаём, только если врач их изменил. */
@@ -169,6 +170,16 @@ export function useBranchServices(branchId: number, enabled: boolean) {
     queryFn: () => api.get<{ services: Service[] }>(`/clinics/${branchId}/services`),
     enabled,
     staleTime: 10 * 60_000,
+  });
+}
+
+/** Уведомления врачу (local): запись по шагу, просрочка без записи, неподписанный черновик. */
+export function useDoctorNotifications(branchId: number | null) {
+  return useQuery({
+    queryKey: dk.notifications(branchId ?? 0),
+    queryFn: () => api.get<AppNotification[]>(`/doctor/notifications?branchId=${branchId}`),
+    enabled: !!branchId,
+    staleTime: 60_000,
   });
 }
 

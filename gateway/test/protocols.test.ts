@@ -297,6 +297,10 @@ describe('протокол врача по шаблону (C-10)', () => {
     const pat = await login('patient', OWNER);
     expect((await call('GET', '/patient/protocols', pat)).json.data.map((p: any) => p.id)).toEqual(['mydoc:701']);
     expect((await call('GET', '/doctor/appointments/802/protocol', doc)).json.data.id).toBe(draft.json.data.id);
+    // Неподписанный черновик — в уведомлениях врача, без текста протокола; после подписи уведомление уходит.
+    const notes = (await call('GET', '/doctor/notifications?branchId=2', doc)).json.data;
+    expect(notes.map((n: any) => [n.id, n.title, n.link])).toEqual([[`draft:${draft.json.data.id}`, 'Протокол не подписан', 'mydoc://doctor/protocol/802']]);
+    expect(JSON.stringify(notes)).not.toContain('Жалоб нет');
 
     const fin = await call('POST', '/doctor/protocols', doc, { appointmentId: 802, templateId: t.id, final: true, sections: fill({ '1.0': 'Жалоб нет', '2.0': 'Повторный приём через 2 недели', '2.1': 'Через месяц' }) });
     expect(fin.status).toBe(200);
@@ -308,6 +312,7 @@ describe('протокол врача по шаблону (C-10)', () => {
     expect(mine.sections[1].fields[0].value).toBe('Повторный приём через 2 недели');
     expect(JSON.stringify(mine)).not.toContain('templateId');
     expect((await call('GET', '/patient/protocols/' + encodeURIComponent(fin.json.data.id), pat)).status).toBe(200);
+    expect((await call('GET', '/doctor/notifications?branchId=2', doc)).json.data).toEqual([]);
     expect((await call('POST', '/doctor/protocols', doc, { appointmentId: 802, templateId: t.id, final: false, sections: fill({ '1.0': 'правка' }) })).status).toBe(409);
   });
 

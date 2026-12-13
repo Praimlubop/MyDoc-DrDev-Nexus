@@ -6,7 +6,7 @@ import { router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Appointment } from '../../../../contracts/api';
-import { useCareGaps, useDoctorBranches, useSchedule, useScheduleDays } from '../../api/doctor';
+import { useCareGaps, useDoctorBranches, useDoctorNotifications, useSchedule, useScheduleDays } from '../../api/doctor';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { STATUS_LABEL, addDays, dayNumber, relativeDay, statusColors, todayAlmaty, weekdayShort } from '../../ui/format';
 import { RoleGate } from '../../auth/RoleGate';
@@ -37,6 +37,8 @@ function DoctorSchedule() {
   const nextBusy = (busy.data?.data ?? []).find((d) => d.date > date);
   const gaps = useCareGaps(branchId);
   const gapCount = gaps.data?.data.length ?? 0;
+  const notes = useDoctorNotifications(branchId);
+  const noteCount = notes.data?.data.length ?? 0;
   // Ошибка загрузки — не «всё в срок»: врач должен знать, что проверка не прошла.
   const gapText = gaps.isError
     ? 'Не удалось проверить записи. Откройте раздел, чтобы повторить'
@@ -95,6 +97,16 @@ function DoctorSchedule() {
               <Text style={font.small}>{gapText}</Text>
             </View>
             {gapCount > 0 ? <Text style={styles.careBadge}>{gapCount}</Text> : null}
+            <Text style={styles.chevron}>›</Text>
+          </Pressable>
+          <Pressable
+            style={styles.notes}
+            onPress={() => router.push({ pathname: '/doctor/notifications', params: { branchId: String(current.branchId) } })}
+            accessibilityRole="button"
+            accessibilityLabel={noteCount > 0 ? `Уведомления: ${noteCount}` : 'Уведомления'}
+          >
+            <Text style={[styles.notesText, styles.flex1]}>Уведомления</Text>
+            {notes.isError ? <Text style={font.small}>не загрузились</Text> : noteCount > 0 ? <Text style={styles.notesBadge}>{noteCount}</Text> : null}
             <Text style={styles.chevron}>›</Text>
           </Pressable>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.days}>
@@ -203,6 +215,9 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   careTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
   careBadge: { minWidth: 24, textAlign: 'center', color: colors.primaryText, backgroundColor: colors.warning, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2, fontWeight: '700', overflow: 'hidden' },
   chevron: { fontSize: 22, color: colors.textMuted },
+  notes: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  notesText: { fontSize: 15, fontWeight: '600', color: colors.text },
+  notesBadge: { minWidth: 24, textAlign: 'center', color: colors.primaryText, backgroundColor: colors.primary, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2, fontWeight: '700', overflow: 'hidden' },
   list: { padding: space.lg, gap: space.md, flexGrow: 1 },
   header: { gap: space.md, marginBottom: space.xs },
   segment: { flexDirection: 'row', backgroundColor: colors.segment, borderRadius: radius.md, padding: 3, gap: 3 },

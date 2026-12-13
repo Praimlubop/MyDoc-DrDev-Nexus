@@ -12,7 +12,7 @@
  * записи, услуги и цены — живые данные MyDoc.
  */
 import { Hono } from 'hono';
-import type { CareGapRow, CareStep, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
+import type { AppNotification, CareGapRow, CareStep, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
 import { assertCareRelation, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { badRequest, envelope, notFound } from '../core/http.ts';
@@ -546,6 +546,55 @@ export function careRoutes(deps: CareDeps) {
     }
     return { today, out };
   };
+
+  /**
+   * Уведомления врачу (ТЗ 5.11), local: собираются из того, что шлюз уже знает, — без рассылок и без хранения.
+   * Пациент записался по шагу врача; шаг просрочен без записи (условные не считаем); черновик протокола не подписан.
+   * Текст без диагнозов и названий исследований: имя пациента и дата. Подробности — на экранах кабинета.
+   */
+  r.get('/doctor/notifications', sessions.require('doctor'), async (c) => {
+    const s = sessionOf(c);
+    const branchId = Number(c.req.query('branchId'));
+    const { doctor, tenant } = doctorInBranch(s, branchId);
+    const { out } = await doctorSteps(tenant, doctor, branchId);
+    const names = new Map<number, string>();
+    const nameOf = async (pid: number) => {
+      if (!names.has(pid)) {
+        const p = ((await tenant.client.get<RawPatient[]>('patients', { id: pid, limit: 5 }, TTL.reference)).Data ?? []).find((x) => x.id === pid);
+        names.set(pid, p?.fio.trim() || 'Пациент');
+      }
+      return names.get(pid)!;
+    };
+    const ddmm = (iso: string) => iso.slice(0, 10).split('-').reverse().slice(0, 2).join('.');
+    const list: AppNotification[] = [];
+    for (const { step, live, row } of out) {
+      if (live.status === 'booked' && row) {
+        const hh = String(Math.floor(row.timefrom / 3600)).padStart(2, '0');
+        const mm = String(Math.floor((row.timefrom % 3600) / 60)).padStart(2, '0');
+        list.push({
+          id: `step-booked:${step.id}`, kind: 'care_step', title: 'Пациент записался по вашему шагу',
+          body: `${await nameOf(step.patientId)} · визит ${ddmm(dayTsToISO(row.day))} в ${hh}:${mm}`,
+          createdAt: new Date((row.dateadd || Math.floor(now() / 1000)) * 1000).toISOString(), read: false, link: 'mydoc://doctor/care',
+        });
+      } else if (live.status === 'overdue' && !step.condition && step.dueTo) {
+        list.push({
+          id: `step-overdue:${step.id}`, kind: 'care_step', title: 'Шаг пациента просрочен без записи',
+          body: `${await nameOf(step.patientId)} · срок до ${ddmm(step.dueTo)}`,
+          createdAt: new Date(Date.parse(step.dueTo) + 86400_000 - ALMATY_OFFSET_SEC * 1000).toISOString(), read: false, link: 'mydoc://doctor/care',
+        });
+      }
+    }
+    for (const p of store.values<LocalProtocol>(LOCAL_PROTOCOLS)) {
+      if (p.tenantId !== tenant.config.id || p.branchId !== branchId || p.doctorId !== doctor.userId || p.final) continue;
+      list.push({
+        id: `draft:${p.id}`, kind: 'system', title: 'Протокол не подписан',
+        body: `${await nameOf(p.patientId)} · черновик от ${ddmm(p.updatedAt)}. Пациент увидит протокол после подписи.`,
+        createdAt: p.updatedAt, read: false, link: p.appointmentId ? `mydoc://doctor/protocol/${p.appointmentId}` : 'mydoc://doctor',
+      });
+    }
+    list.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    return c.json(envelope(list.slice(0, 50), { source: 'local', tenantId: tenant.config.id, branchId }));
+  });
 
   /**
    * «Потерянные» шаги: срок прошёл или истекает в ближайшие 7 дней, а записи нет.
