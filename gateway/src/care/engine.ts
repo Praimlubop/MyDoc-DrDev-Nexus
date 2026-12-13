@@ -48,7 +48,7 @@ export interface ExtractContext {
 }
 
 /** Версия правил разбора. Меняется при каждой правке правил; по ней видно, какой движок развёрнут и на какой версии мерили слепые наборы. */
-export const ENGINE_VERSION = 'rules-2026.12.13-h7-match';
+export const ENGINE_VERSION = 'rules-2026.12.13-h7.2-blind5';
 
 /* ───────────── Текст ───────────── */
 
@@ -83,6 +83,7 @@ const ABBR: Array<[RegExp, string]> = [
   [word('огк'), 'органов грудной клетки'],
   [word('омт'), 'органов малого таза'],
   [word('щж'), 'щитовидной железы'],
+  [word('макул\\p{L}*'), 'макулы сетчатки'],
   [word('бак(?![.\\s]*посев)|бхк|б/х анализ крови'), 'биохимия крови'],
   [word('д\\.?ц\\.?'), 'день цикла'],
   [word('бхс'), 'биохимический скрининг'],
@@ -264,7 +265,7 @@ const CONCEPTS: Concept[] = [
   { id: 'us_vessels', kind: 'diagnostic', title: 'УЗИ сосудов', text: /узи сосудов|сонных артер|брахиоцефал/u, service: /сосуд|артер|брахиоцефал/u },
   { id: 'us_breast', kind: 'diagnostic', title: 'УЗИ молочных желёз', text: /узи.*молочн|молочн.*узи/u, service: /узи.*молочн/u },
   { id: 'screening', kind: 'diagnostic', title: 'Скрининговое УЗИ при беременности', text: /скрининг(?!.*биохим)(?<!биохимический скрининг)/u, service: /скрининг/u },
-  { id: 'echo', kind: 'diagnostic', title: 'Эхокардиография', text: /эхокардиограф/u, service: /эхокардиограф|эхо ?кг/u },
+  { id: 'echo', kind: 'diagnostic', title: 'Эхокардиография', text: /эхокардиограф|узи (?:\p{L}+ )?сердц/u, service: /эхокардиограф|эхо ?кг|узи (?:\p{L}+ )?сердц/u },
   { id: 'holter', kind: 'diagnostic', title: 'Холтеровское мониторирование ЭКГ', text: /холтер/u, service: /холтер/u },
   { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен|артериальн\p{L}* давлен)/u, service: /смад|мониторир\p{L}* (ад|артериальн)|артериальн\p{L}* давлен/u },
   { id: 'eeg', kind: 'diagnostic', title: 'ЭЭГ', text: /(?<!\p{L})ээг(?!\p{L})|электроэнцефалогра[фм]/u, service: /ээг|электроэнцефал/u },
@@ -297,7 +298,8 @@ const CONCEPTS: Concept[] = [
   { id: 'us_generic', kind: 'diagnostic', title: 'УЗИ', text: /(?<!\p{L})узи(?!\p{L})|ультразвук/u },
   // Анализы
   { id: 'lab_bhs', kind: 'lab', title: 'Биохимический скрининг', text: /биохимический скрининг|пренатальн\p{L}* скрининг/u, service: /биохимическ\p{L}* скрининг|pappa|ассоциир/u },
-  { id: 'lab_cbc', kind: 'lab', title: 'Общий анализ крови', text: /общий анализ крови/u, service: /общий анализ крови/u },
+  // Порядок слов врача свободный: «анализ крови общий», «общий клинический анализ крови», «клинический анализ крови».
+  { id: 'lab_cbc', kind: 'lab', title: 'Общий анализ крови', text: /общ\p{L}* (?:клиническ\p{L}* )?анализ\p{L}* крови|анализ\p{L}* крови (?:общ|клиническ)\p{L}*|клиническ\p{L}* анализ\p{L}* крови/u, service: /общий анализ крови/u },
   { id: 'lab_urine_special', kind: 'lab', title: 'Анализ мочи (специальный)', text: /нечипоренко|зимницк|посев мочи|бак\p{L}* посев|сулкович/u, service: /нечипоренко|зимницк|посев/u },
   { id: 'lab_ua', kind: 'lab', title: 'Общий анализ мочи', text: /общий анализ мочи/u, service: /общий анализ мочи/u },
   { id: 'lab_hcg', kind: 'lab', title: 'Анализ на ХГЧ', text: /(?<!\p{L})хгч(?!\p{L})/u, service: /(?<!\p{L})хгч(?!\p{L})/u },
@@ -643,6 +645,16 @@ function conceptOf(norm: string): Concept | null {
  * Вид шага распознан точно (есть шаблон услуги, приём специалиста, повторный приём). Если такой услуги в прайсе нет,
  * подставлять «похожую по смыслу» нельзя: рентгенография лёгких — не денситометрия, даже если обе «рентгеновские».
  */
+/**
+ * Тип исследования или анализа в свободном запросе врача («УЗИ сердца» → эхокардиография). Только понятия, для которых
+ * движок знает, как называется услуга в прайсе: по ним отличаем «нужной услуги нет» от «вот похожие по словам».
+ */
+export function queryConcept(text: string): { id: string; title: string; service: RegExp } | null {
+  const t = normalize(text);
+  const c = CONCEPTS.find((x) => x.service && x.text.test(t));
+  return c?.service ? { id: c.id, title: c.title, service: c.service } : null;
+}
+
 export function specificConcept(id: string): boolean {
   if (id.startsWith('consult:') || id === 'follow_up' || id === 'screening') return true;
   return !!CONCEPTS.find((c) => c.id === id)?.service;
@@ -717,7 +729,7 @@ function byEvidence(text: string, list: Service[]): Service | null {
  * Слоты уточнения, по которым услуги одного вида различаются: анатомия, материал, возбудитель, возрастная группа.
  * Совпадение вида исследования и одного слова — не доказательство: «МРТ коленного сустава» ≠ «МРТ головного мозга».
  */
-const SLOT = /^(грудн|клетк|головн|мозг|сустав|колен|тазобедр|голеностоп|плеч|локт|кист|позвон|шейн|шеи|поясн|крестц|копчик|брюшн|полост|почеч|почк|почек|печен|желчн|щитов|паращит|таз|молочн|вен|артер|сосуд|аорт|нижн|верхн|конечн|пазух|нос|носа|ух|уш|сердц|легк|легоч|простат|предстат|мочев|надпоч|лимф|слюн|детск|сосудист|челюст|пластич|бца|стоп|бедр|голен|мягк|ткан|кож|придат|мошон|яичк|матк|яичн|плевр|средост|трахе|бронх|кишеч|желуд|пищев|поджел|селез|ногт|кров|моч|кал|мокрот|зев|глотк|уретр|цервик|влагал|флор|впч|цитол|гриб|бактер|микопл|хламид|уреапл|гонор|трихом|кандид|гельмин|глист|яйц|лямбл|скрыт|энтероб|[a-z])/u;
+const SLOT = /^(гинеколог|сетчат|макул|зрительн|грудн|клетк|головн|мозг|сустав|колен|тазобедр|голеностоп|плеч|локт|кист|позвон|шейн|шеи|поясн|крестц|копчик|брюшн|полост|почеч|почк|почек|печен|желчн|щитов|паращит|таз|молочн|вен|артер|сосуд|аорт|нижн|верхн|конечн|пазух|нос|носа|ух|уш|сердц|легк|легоч|простат|предстат|мочев|надпоч|лимф|слюн|детск|сосудист|челюст|пластич|бца|стоп|бедр|голен|мягк|ткан|кож|придат|мошон|яичк|матк|яичн|плевр|средост|трахе|бронх|кишеч|желуд|пищев|поджел|селез|ногт|кров|моч|кал|мокрот|зев|глотк|уретр|цервик|влагал|флор|впч|цитол|гриб|бактер|микопл|хламид|уреапл|гонор|трихом|кандид|гельмин|глист|яйц|лямбл|скрыт|энтероб|[a-z])/u;
 const DROP = /^(\d+|нед\p{L}*|дн\p{L}*|день|мес\p{L}*|год\p{L}*|час\p{L}*|h|орган\p{L}*)$/u;
 /** Слова уточнения с учётом сокращений врача: «БЦА» — по первым буквам слов названия, «св.» — по началу слова, «н/к» — буквы подряд. */
 function slots(text: string, name: string): { onlyText: string[]; onlyName: string[] } {
@@ -871,10 +883,26 @@ export function serviceGuard(text: string, service: Service, strict: boolean): s
   return analyteGuard(t, service.name);
 }
 
+/**
+ * Почему движок не выбрал сам и чем отличаются варианты. Услугу «по умолчанию» (самую простую или дешёвую) не берём:
+ * без уточнения в тексте выбирает врач. «ОАК» → «В рекомендации не сказано, какой вариант: (ОАК 3-diff) или с лейкоцитарной
+ * формулой и СОЭ (5-diff). Выберите — выбор запомнится для такой формулировки.»
+ */
+export function choiceReason(list: Service[]): string {
+  const shown = list.slice(0, 3);
+  const key = (w: string) => normalize(w);
+  const words = shown.map((s) => s.name.split(/\s+/).filter(Boolean));
+  const diff = words.map((ws, i) => ws.filter((w) => !key(w) || !words.every((o, j) => j === i || o.some((x) => key(x) === key(w)))).join(' ').trim().replace(/^\((.*)\)$/u, '$1'));
+  const more = list.length > shown.length ? ` и ещё ${list.length - shown.length}` : '';
+  if (diff.some((d) => !d || !/\p{L}|\d/u.test(d))) return `Подходит несколько услуг: ${shown.map((s) => `«${s.name}»`).join(', ')}${more}. В рекомендации нет уточнения — выберите вы.`;
+  return `В рекомендации не сказано, какой вариант: ${diff.map((d) => `«${d}»`).join(' или ')}${more}. Выберите вы — выбор запомнится для такой формулировки.`;
+}
+
 /** Последний рубеж для любого пути подбора: услугу с другим обязательным уточнением не выбираем, а показываем врачу. */
 function pickService(item: PickItem, services: Service[]): Picked {
   // Врач назвал один конкретный показатель, и в прайсе есть отдельная услуга на него — выбираем её раньше панели.
-  if (item.concept?.kind === 'lab') {
+  // Нагрузочный тест — исследование, а не показатель: «ПГТТ с 75 г глюкозы» ≠ «Глюкоза».
+  if (item.concept?.kind === 'lab' && item.concept.id !== 'lab_gtt') {
     const said = analytesIn(item.norm);
     if (said.length === 1) {
       const own = services.filter((s) => s.online !== false && !REMOTE.test(normalize(s.name)) && !PANEL_NAME.test(normalize(s.name)) && said[0].service.test(normalize(s.name)) && !mustDiffer(item.norm, s.name));
@@ -883,7 +911,7 @@ function pickService(item: PickItem, services: Service[]): Picked {
       if (own.length > 1) {
         const chosen = byEvidence(item.norm, own);
         if (chosen) return { match: asM(chosen, 0.85) };
-        return { match: null, alternatives: own.slice(0, 5).map((s) => ({ serviceId: s.id, serviceName: s.name })), reason: `Подходит несколько услуг — выберите: ${own.slice(0, 3).map((s) => `«${s.name}»`).join(', ')}.` };
+        return { match: null, alternatives: own.slice(0, 5).map((s) => ({ serviceId: s.id, serviceName: s.name })), reason: choiceReason(own) };
       }
     }
   }
@@ -928,7 +956,7 @@ function pickServiceInner(item: PickItem, services: Service[]): Picked {
   const ambiguousList = (list: Service[]) => ({
     match: null,
     alternatives: list.slice(0, 5).map((s) => ({ serviceId: s.id, serviceName: s.name })),
-    reason: `Подходит несколько услуг — выберите: ${list.slice(0, 3).map((s) => `«${s.name}»`).join(', ')}.`,
+    reason: choiceReason(list),
   });
 
   // Единственный кандидат с другим уточнением — не выбираем, а показываем врачу для проверки.
@@ -1015,10 +1043,20 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
   return analyzeSteps(sections, ctx).steps;
 }
 
+const CHILD = /(?<!\p{L})(?:детск\p{L}*|дет[еяи]\p{L}*|ребен\p{L}*|ребѐн\p{L}*|педиатр\p{L}*|новорожденн\p{L}*|младен\p{L}*|грудн\p{L}* возраст\p{L}*|до \d{1,2} лет|подрост\p{L}*)/u;
+
 export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): StepAnalysis {
   const allText = sections.flatMap((s) => s.fields.map((f) => `${f.label} ${f.value}`)).join('\n');
   const gaDays = gestationDays(allText);
   const services = ctx.services;
+  // Детскую услугу («Мазок из зева (дети)») сами выбираем, только если протокол детский: так сказано в названии,
+  // специальности или тексте. Иначе показываем её врачу на проверку, но не выбираем.
+  const child = CHILD.test(normalize(`${ctx.title} ${ctx.specialty ?? ''} ${allText}`));
+  const pickFor = (item: PickItem, list: Service[]): Picked => {
+    const p = pickService(item, list);
+    if (child || !p.match || !CHILD.test(normalize(p.match.serviceName))) return p;
+    return { match: null, alternatives: [{ serviceId: p.match.serviceId, serviceName: p.match.serviceName }], reason: `Проверьте услугу: «${p.match.serviceName}» — для детей, а в протоколе нет указания на ребёнка.` };
+  };
   const out: StepDraft[] = [];
   const seen = new Set<string>();
   /** Анализы без услуги в прайсе одного предложения собираем в один шаг, а не в десяток. */
@@ -1136,7 +1174,7 @@ export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): 
         const own = specialtyIn(normalize(ctx.title)) ?? specialtyIn(normalize(ctx.specialty ?? ''));
         if (specialty && specialty === own) {
           // «Осмотр кардиолога» в протоколе кардиолога — повторный приём у своей специальности.
-          const picked = pickService({ norm: n, specialty }, services);
+          const picked = pickFor({ norm: n, specialty }, services);
           push({
             kind: 'follow_up',
             concept: 'follow_up',
@@ -1153,7 +1191,7 @@ export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): 
           // «Конс. ортодонта и хирурга-стоматолога» — две консультации.
           const all = specialtiesIn(n).filter((x) => x !== own);
           for (const sp of all.length > 1 ? all : [specialty]) {
-          const picked = pickService({ norm: all.length > 1 ? `консультация ${sp}` : n, specialty: sp }, services);
+          const picked = pickFor({ norm: all.length > 1 ? `консультация ${sp}` : n, specialty: sp }, services);
           push({
             kind: 'specialist',
             concept: `consult:${sp}`,
@@ -1172,7 +1210,7 @@ export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): 
             skip(it.quote, n, 'self_care', 'Не стало шагом: самоконтроль или режим, запись не нужна.');
             continue;
           }
-          const picked = pickService({ norm: n, concept, weeks: sentenceDue.weeks }, services);
+          const picked = pickFor({ norm: n, concept, weeks: sentenceDue.weeks }, services);
           if (!picked.match && concept.kind === 'lab' && !picked.alternatives?.length) {
             const g = pendingLabs.get(it.sentence) ?? { quotes: [], sentence: it.sentence, condition };
             g.quotes.push(it.quote);
@@ -1197,7 +1235,7 @@ export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): 
           const spec = specialtyIn(normalize(ctx.title)) ?? specialtyIn(normalize(ctx.specialty ?? ''));
           // «Актив на дому» — выездная услуга, «онлайн» — удалённая: слово врача передаём подбору.
           const remote = NOT_REMOTE.test(n) ? undefined : n.match(REMOTE)?.[0];
-          const picked = spec ? pickService({ norm: `${/повтор|контрольн/u.test(n) ? 'повторный ' : ''}консультация ${spec}${remote ? ` ${remote}` : ''}`, specialty: spec }, services) : { match: null, reason: 'Специальность врача не определена — выберите услугу.' };
+          const picked = spec ? pickFor({ norm: `${/повтор|контрольн/u.test(n) ? 'повторный ' : ''}консультация ${spec}${remote ? ` ${remote}` : ''}`, specialty: spec }, services) : { match: null, reason: 'Специальность врача не определена — выберите услугу.' };
           push({
             kind: 'follow_up',
             concept: 'follow_up',

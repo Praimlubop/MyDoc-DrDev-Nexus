@@ -487,6 +487,11 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
               {searching && found ? (
                 <Text style={font.small}>{found.mode === 'semantic' ? 'Поиск по смыслу и словам (BGE-M3, синтетические данные стенда).' : found.fallbackReason ?? 'Поиск по словам.'}</Text>
               ) : null}
+              {searching && found?.missing ? (
+                <Text style={styles.warn} accessibilityRole="alert">
+                  В онлайн-прайсе филиала нет услуги «{found.missing}». Варианты ниже — другие исследования: выберите, только если это осознанная замена.
+                </Text>
+              ) : null}
               {searching && search.isError ? <Text style={styles.warn}>Поиск недоступен — показываем совпадения по названию.</Text> : null}
               {(searching && search.isError ? local : options).map((x) => (
                 <Pressable
@@ -499,7 +504,7 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
                   accessibilityRole="button"
                 >
                   <Text style={[font.body, x.incompatible && styles.muted]}>{x.serviceName}</Text>
-                  {x.incompatible ? <Text style={styles.warnSmall}>Не совпадает с рекомендацией: {x.incompatible}</Text> : null}
+                  {x.incompatible ? <Text style={styles.warnSmall}>Не совпадает: {x.incompatible}</Text> : null}
                 </Pressable>
               ))}
               {searching && found && found.items.length === 0 ? <Text style={font.small}>Ничего не найдено. Попробуйте другое слово.</Text> : null}

@@ -20,7 +20,7 @@ import type { DoctorRecord } from '../core/identity.ts';
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
-import { analyzeSteps, extractSteps, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
+import { analyzeSteps, extractSteps, normalize, queryConcept, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
 import { forgetChoice, listMemory, lookupMemory, memoryKey, recordChoice, type MemoryActor } from '../care/memory.ts';
 import { SEMANTIC_POLICY, SemanticSearch } from '../care/semantic.ts';
 import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
@@ -495,13 +495,25 @@ export function careRoutes(deps: CareDeps) {
       quote = st.manual ? null : st.quote;
     }
     const services = (await branchServices(tenant, branchId)).filter((x) => x.online !== false);
-    const guard = quote ? (svc: Service) => serviceGuard(quote!, svc, false) : undefined;
+    // Проверки движка — и для цитаты шага, и для свободного запроса: «УЗИ сердца» не должен выдать «УЗИ почек» первым.
+    const text = quote ?? q;
+    const concept = queryConcept(q) ?? (quote ? queryConcept(quote) : null);
+    const guard = (svc: Service) =>
+      serviceGuard(text, svc, false) ?? (concept && !concept.service.test(normalize(svc.name)) ? `другое исследование (нужно: ${concept.title.toLowerCase()}).` : null);
+    const missing = concept && !services.some((x) => concept.service.test(normalize(x.name))) ? concept.title : null;
     // Без модели тот же поиск работает по словам и честно говорит почему.
     const res = await (deps.semantic ?? new SemanticSearch({ store, provider: null, now })).search(tenant.config, branchId, q, services, { limit: 8, guard, actor: s.sid });
+    // Услуги, которые движок узнаёт как то же исследование, — первыми, даже если по словам не похожи («УЗИ сердца» → «ЭхоКГ»).
+    const same = concept ? services.filter((x) => concept.service.test(normalize(x.name)) && !guard(x)) : [];
+    const ranked = [
+      ...same.map((x) => ({ serviceId: x.id, serviceName: x.name, score: 1, incompatible: undefined as string | undefined })),
+      ...res.items.filter((x) => !same.some((y) => y.id === x.serviceId)),
+    ].slice(0, 8);
     const out: ServiceSearchResult = {
-      items: res.items.map((x) => ({ serviceId: x.serviceId, serviceName: x.serviceName, score: Math.round(x.score * 100) / 100, ...(x.incompatible ? { incompatible: x.incompatible } : {}) })),
+      items: ranked.map((x) => ({ serviceId: x.serviceId, serviceName: x.serviceName, score: Math.round(x.score * 100) / 100, ...(x.incompatible ? { incompatible: x.incompatible } : {}) })),
       mode: res.mode,
       ...(res.fallbackReason ? { fallbackReason: res.fallbackReason } : {}),
+      ...(missing ? { missing } : {}),
     };
     return c.json(envelope(out, { source: 'local', tenantId: tenant.config.id, branchId }));
   });

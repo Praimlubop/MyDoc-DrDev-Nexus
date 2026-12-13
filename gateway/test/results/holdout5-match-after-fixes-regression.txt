@@ -1,0 +1,9 @@
+{"variant":"rules (без Workers AI)","top1":"76.6% (128/167)","recall3":"93.4% (156/167)","recall5":"93.4% (156/167)","refusedWhenNone":"100.0% (24/24)","ambiguousRefused":"81.8% (9/11)","dangerous":"0.0% (0/128)","bySource":"rules:128/128 memory:0/0 semantic:0/0"}
+
+{"variant":"memory (без Workers AI)","top1":"76.6% (128/167)","recall3":"93.4% (156/167)","recall5":"93.4% (156/167)","refusedWhenNone":"100.0% (24/24)","ambiguousRefused":"72.7% (8/11)","dangerous":"0.8% (1/129)","bySource":"rules:128/128 memory:1/0 semantic:0/0"}
+  ✗ h5-45-ther-short#72 «Контроль ОАК через 10 дней» → 99823 [memory], эталон неоднозначно [99822,99823]
+{"variant":"semantic","top1":"77.2% (129/167)","recall3":"97.0% (162/167)","recall5":"97.0% (162/167)","refusedWhenNone":"100.0% (24/24)","ambiguousRefused":"90.9% (10/11)","dangerous":"0.0% (0/129)","bySource":"rules:128/128 memory:0/0 semantic:1/1"}
+
+{"variant":"hybrid","top1":"77.2% (129/167)","recall3":"97.0% (162/167)","recall5":"97.0% (162/167)","refusedWhenNone":"100.0% (24/24)","ambiguousRefused":"81.8% (9/11)","dangerous":"0.8% (1/130)","bySource":"rules:128/128 memory:1/0 semantic:1/1"}
+  ✗ h5-45-ther-short#72 «Контроль ОАК через 10 дней» → 99823 [memory], эталон неоднозначно [99822,99823]
+{"variant":"hybrid (без Workers AI)","top1":"76.6% (128/167)","recall3":"97.0% (162/167)","recall5":"97.0% (162/167)","refusedWhenNone":"100.0% (24/24)","ambiguousRefused":"81.8% (9/11)","dangerous":"0.8% (1/129)","bySource":"rules:128/128 memory:1/0 semantic:0/0"}

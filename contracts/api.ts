@@ -484,6 +484,8 @@ export interface ServiceSearchResult {
   /** semantic — с моделью BGE-M3; lexical — по словам. */
   mode: 'semantic' | 'lexical';
   fallbackReason?: string;
+  /** Запрос узнан как конкретное исследование, но такой услуги в онлайн-прайсе филиала нет: «Эхокардиография». */
+  missing?: string;
 }
 
 export interface CareStep {

@@ -21,6 +21,38 @@ const run = (text: string, services = A) =>
 const ids = (text: string, services = A) => run(text, services).map((s) => s.match?.serviceId ?? null);
 const alts = (text: string) => run(text).map((s) => s.alternatives?.map((a) => a.serviceId) ?? []);
 
+describe('без уточнения услугу «по умолчанию» не берём', () => {
+  const CBC = [svc(201, 'Общий анализ крови (ОАК 3-diff)'), svc(202, 'Общий анализ крови с лейкоцитарной формулой и СОЭ (5-diff)'), svc(203, 'Биохимический анализ крови (базовая панель)')];
+  it('общий анализ крови при любом порядке слов — выбор врача с объяснением отличия', () => {
+    for (const text of ['Анализ крови общий в динамике.', 'Клинический анализ крови через неделю.', 'Общий клинический анализ крови.', 'ОАК.']) {
+      const [step] = run(text, CBC);
+      expect(step.match, text).toBeFalsy();
+      expect(step.alternatives?.map((a) => a.serviceId), text).toEqual([201, 202]);
+      expect(step.noMatchReason, text).toMatch(/«ОАК 3-diff» или «с лейкоцитарной формулой и СОЭ \(5-diff\)»/);
+    }
+    expect(run('ОАК с лейкоформулой.', CBC)[0].match?.serviceId).toBe(202);
+    expect(run('Биохимический анализ крови.', CBC)[0].match?.serviceId).toBe(203);
+  });
+});
+
+describe('классы ошибок слепого набора 5', () => {
+  const P = [svc(301, 'Глюкоза'), svc(302, 'Пероральный глюкозотолерантный тест (ПГТТ)'), svc(303, 'Мазок из зева на флору (дети)'), svc(304, 'Мазок на флору (гинекологический)'), svc(305, 'ОКТ сетчатки'), svc(306, 'ОКТ диска зрительного нерва')];
+  it('нагрузочный тест — не показатель: ПГТТ с глюкозой → ПГТТ', () => {
+    expect(ids('ПГТТ с 75 г глюкозы.', P)).toEqual([302]);
+  });
+  it('детская услуга во взрослом протоколе — на проверку врачу, не выбирается', () => {
+    const [s] = run('Мазок из зева на флору.', P);
+    expect(s.match).toBeFalsy();
+    expect(s.alternatives?.map((a) => a.serviceId)).toEqual([303]);
+    const kid = extractSteps([{ order: 1, title: 'Рекомендации', fields: [{ key: '1', label: '', type: 'textarea', required: false, value: 'Мазок из зева на флору.' }] }], { date: '2030-01-05', title: 'Приём педиатра', specialty: 'педиатра', services: P });
+    expect(kid[0].match?.serviceId).toBe(303);
+  });
+  it('гинекологический мазок не подходит к мазку из зева; макула — сетчатка, не диск', () => {
+    expect(run('Мазок из зева на флору.', P)[0].alternatives?.some((a) => a.serviceId === 304)).toBe(false);
+    expect(ids('ОКТ макулы.', P)).toEqual([305]);
+  });
+});
+
 describe('разбор: опасные категории', () => {
   it('отрицание — довод против варианта; без уточнения — выбор за врачом', () => {
     expect(ids('ФГДС без седации через 2 недели.')).toEqual([1]);

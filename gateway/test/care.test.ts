@@ -391,6 +391,25 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect((await call('GET', '/doctor/services/search?branchId=2&q=x', pat)).status).toBe(403);
   });
 
+  it('свободный поиск: «УЗИ сердца» без эхокардиографии в прайсе — явное «нет услуги», УЗИ почек помечено несовместимым', async () => {
+    extraServices.push(bsvc(9501, 'УЗИ почек', 7000), bsvc(9502, 'УЗИ органов брюшной полости', 9000));
+    const { call, doc } = await suggested();
+    const r = (await call('GET', '/doctor/services/search?branchId=2&q=' + encodeURIComponent('УЗИ сердца'), doc)).json.data;
+    expect(r.missing).toBe('Эхокардиография');
+    const kidney = r.items.find((x: any) => x.serviceId === 9501);
+    expect(kidney?.incompatible).toBeTruthy();
+    // Несовместимые — в конце списка, после всех совместимых.
+    const firstBad = r.items.findIndex((x: any) => x.incompatible);
+    expect(r.items.slice(firstBad).every((x: any) => x.incompatible)).toBe(true);
+    // Когда услуга есть — она первая, «нет услуги» не пишем.
+    extraServices.push(bsvc(9503, 'Эхокардиография (ЭхоКГ)', 15000));
+    const fresh = await suggested(); // новый шлюз — без кэша прайса
+    const ok = (await fresh.call('GET', '/doctor/services/search?branchId=2&q=' + encodeURIComponent('УЗИ сердца'), fresh.doc)).json.data;
+    expect(ok.missing).toBeUndefined();
+    expect(ok.items[0].serviceId).toBe(9503);
+    expect(ok.items[0].incompatible).toBeUndefined();
+  });
+
   it('смысловая подсказка: только когда правила ничего не нашли, с объяснением; подтверждает врач', async () => {
     extraServices = [bsvc(9431, 'Денситометрия (рентгеновская остеоденситометрия)', 15000), bsvc(9432, 'Кальций ионизированный', 2000)];
     seeings[0] = seeing(701, 3001, 'Сдать кровь на кальций через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
