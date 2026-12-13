@@ -3,8 +3,8 @@ import { dayLabel, Schedule } from '../booking/Schedule';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Text, View } from 'react-native';
-import type { Protocol, Appointment, CancelRequest, RescheduleRequest } from '../../../../contracts/api';
-import { api } from '../../api/client';
+import type { Protocol, Appointment, CancelRequest, CheckoutResponse, RescheduleRequest } from '../../../../contracts/api';
+import { api, ApiError } from '../../api/client';
 import { useDoctors, useServices, useSlots } from '../../api/public';
 import { Button, Card, ChoiceChip } from '../../ui/Controls';
 import { SourceBadge } from '../../ui/SourceBadge';
@@ -66,10 +66,49 @@ export function Visits({ owner, home, initialPast = false, address, openProtocol
           (p.appointmentLink === 'exact' || p.appointmentLink === 'inferred')).map(p =>
           <ChoiceChip key={p.id} label={p.title + (p.appointmentLink === 'inferred' ? ' · по дате и врачу' : ' · протокол')}
             selected={false} onPress={() => openProtocol(p.id)} />)}
+        {!past && a.status !== 'cancelled' && a.status !== 'prepaid' && a.totalPrice > 0 && <Pay key={'pay' + a.id} visit={a} />}
         {!past && !query.isFetching && canMove(a, query.dataUpdatedAt) &&
           <Change visit={a} notify={(text, error) => { setNotice(text); setFailed(!!error); }} onCancel={setCancelled} />}
       </Card>)}
   </>;
+}
+
+/**
+ * Онлайн-оплата (ТЗ 4.10) — имитация Kaspi: шлюз отмечает оплату у себя, деньги не списываются,
+ * в MyDoc ничего не пишется (`POST /payments` не вызываем). Повтор возвращает «уже оплачено».
+ */
+function Pay({ visit }: { visit: Appointment }) {
+  const { colors, font } = useTheme();
+  const cache = useQueryClient();
+  const lock = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  async function pay() {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const { data } = await api.post<CheckoutResponse>('/patient/payments/checkout', { appointmentId: visit.id });
+      // Повторное нажатие (после перезапуска кнопка видна снова): шлюз отвечает «уже оплачено» — говорим об этом прямо.
+      setNote(data.status === 'already_paid' && data.note.startsWith('Имитация') ? 'Этот визит уже оплачен в режиме имитации: деньги не списывались.' : data.note);
+      void cache.invalidateQueries({ queryKey: ['card'] });
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Оплата не прошла. Проверьте связь и попробуйте ещё раз.');
+    } finally {
+      setBusy(false);
+      lock.current = false;
+    }
+  }
+  if (note) return <View style={{ gap: space.xs }}><SourceBadge source="mock" /><Text style={font.body}>{note}</Text></View>;
+  return <View style={{ gap: space.xs }}>
+    <View style={[row, { alignItems: 'center' }]}>
+      <ChoiceChip label={busy ? 'Оплачиваем…' : 'Оплатить ' + visit.totalPrice.toLocaleString('ru-RU') + ' ₸'} selected={false} onPress={() => void pay()} />
+      <SourceBadge source="mock" />
+    </View>
+    {!!error && <Text accessibilityRole="alert" style={{ ...font.small, color: colors.danger }}>{error}</Text>}
+  </View>;
 }
 
 type Reason = NonNullable<CancelRequest['reason']>;

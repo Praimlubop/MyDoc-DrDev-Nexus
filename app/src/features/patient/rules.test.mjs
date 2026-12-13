@@ -1,7 +1,7 @@
 // node --experimental-strip-types --test src/features/patient/rules.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { belongs, canMove, conditional, withinStep, patientSteps, matchedService } from './rules.ts';
+import { belongs, canMove, ofCard, conditional, withinStep, patientSteps, matchedService } from './rules.ts';
 
 const owner = { patientId: 42, tenantId: 'test', branchId: 2 };
 const service = { id: 7, name: 'Тест', branchId: 2, online: true };
@@ -52,4 +52,13 @@ test('Условный шаг не обязательный: после обяз
   assert.deepEqual(result.map(s => s.id), ['s', 'b', 'c']);
   // Запись по условному шагу по-прежнему доступна: условие решает пациент вместе с врачом.
   assert.equal(matchedService(cond, owner, [service]), service);
+});
+
+test('Документы и платежи: только выбранной карточки; без пометок — по филиалу', () => {
+  const owner = { tenantId: 'md', branchId: 2, patientId: 1001 };
+  assert.equal(ofCard({ tenantId: 'md', branchId: 2, patientId: 1001 }, owner), true);
+  assert.equal(ofCard({ tenantId: 'md', branchId: 2, patientId: 1002 }, owner), false);
+  assert.equal(ofCard({ tenantId: 'other', branchId: 2, patientId: 1001 }, owner), false);
+  assert.equal(ofCard({ branchId: 2 }, owner), true);
+  assert.equal(ofCard({ branchId: 3 }, owner), false);
 });

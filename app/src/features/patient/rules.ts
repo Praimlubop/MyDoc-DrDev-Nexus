@@ -5,6 +5,14 @@ export function belongs(row: RecordKey, owner: RecordKey) {
   return row.branchId === owner.branchId && row.tenantId === owner.tenantId && row.patientId === owner.patientId;
 }
 
+/**
+ * Документ или платёж выбранной карточки. Шлюз помечает строки клиникой и карточкой;
+ * если пометок нет (старая версия шлюза), фильтруем только по филиалу.
+ */
+export function ofCard(row: { branchId: number; tenantId?: string; patientId?: number }, owner: RecordKey) {
+  return row.branchId === owner.branchId && (row.tenantId === undefined || row.tenantId === owner.tenantId) && (row.patientId === undefined || row.patientId === owner.patientId);
+}
+
 export function canMove(visit: Appointment, now: number) {
   return ['waiting','confirmed','prepaid'].includes(visit.status) &&
     (!visit.visitState || visit.visitState === 'not_started') &&

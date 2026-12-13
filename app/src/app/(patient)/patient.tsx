@@ -38,6 +38,11 @@ export default function Patient() {
   const owner = records.find(r => key(r) === selected) ?? records.find(r => r.branchId === Number(branchId)) ?? records[0];
   if (!owner) return <Empty text="Нет привязанных карточек. Выберите филиал на главном экране." />;
   const name = (r: typeof owner) => clinics.data?.data.find(c => c.tenantId === r.tenantId && c.branchId === r.branchId)?.name ?? 'Филиал ' + r.branchId;
+  // Несколько карточек одного человека в одном филиале различаем номером, иначе чипы одинаковые.
+  const label = (r: typeof owner) => {
+    const same = records.filter(x => x.tenantId === r.tenantId && x.branchId === r.branchId);
+    return same.length > 1 ? name(r) + ' · карта ' + (same.indexOf(r) + 1) : name(r);
+  };
   const clinic = clinics.data?.data.find(c => c.tenantId === owner.tenantId && c.branchId === owner.branchId);
   const book = () => router.push({ pathname: '/clinic/[branchId]', params: { branchId: owner.branchId } });
   const home = tab === 'Главная';
@@ -66,7 +71,7 @@ export default function Patient() {
       </View>
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-          {records.map(r => <ChoiceChip key={key(r)} label={name(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />)}
+          {records.map(r => <ChoiceChip key={key(r)} label={label(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />)}
         </ScrollView>}
       {focused && <Reveal>
         {(home || tab === 'Маршрут') && <Plan owner={owner} openVisits={() => visits()}

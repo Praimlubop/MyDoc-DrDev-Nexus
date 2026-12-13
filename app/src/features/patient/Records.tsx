@@ -3,14 +3,14 @@ import { ProtocolView } from '../../ui/ProtocolView';
 import { dayMonth, dateTimeAlmaty } from '../../ui/format';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Linking, Text, View } from 'react-native';
 import type { AppNotification, BonusAccount, PatientDocument, Payment, Protocol } from '../../../../contracts/api';
 import { api, ApiError } from '../../api/client';
 import { Card, ChoiceChip } from '../../ui/Controls';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { space, useTheme } from '../../ui/theme';
-import { belongs, type RecordKey } from './rules';
+import { belongs, ofCard, type RecordKey } from './rules';
 
 const sections = {
   protocols: 'Протоколы', documents: 'Результаты и документы', payments: 'Платежи',
@@ -18,8 +18,13 @@ const sections = {
 };
 export type Section = keyof typeof sections;
 
+/** Открываем только http(s): ссылку на чек даёт ОФД через MyDoc, на образец документа — шлюз (подписана, 15 минут). */
+const openable = (url: string | null): url is string => !!url && /^https?:\/\//i.test(url);
+const olderThan10min = (updatedAt: number) => Date.now() - updatedAt > 10 * 60_000;
+
 export function Records({ owner, protocol, clear, active, select, openVisits, openPlan, upcoming }: { openPlan: () => void; upcoming: () => void; openVisits: () => void; active: Section; select: (key: Section) => void; owner: RecordKey; protocol?: string; clear: () => void }) {
-  const { font } = useTheme();
+  const { colors, font } = useTheme();
+  const [openError, setOpenError] = useState('');
   const [expanded, setExpanded] = useState<string>();
   const id = protocol;
   const section = active;
@@ -37,6 +42,18 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
     },
   });
   const result = query.data;
+  // Ссылка шлюза живёт 15 минут: если список старше 10 минут, сначала берём свежую.
+  async function openDocument(doc: PatientDocument) {
+    setOpenError('');
+    let url = doc.url;
+    if (olderThan10min(query.dataUpdatedAt)) {
+      const fresh = await query.refetch();
+      const list = fresh.data?.section === 'documents' ? fresh.data.data : [];
+      url = list.find(d => d.id === doc.id)?.url ?? null;
+    }
+    if (!openable(url)) return setOpenError('Документ сейчас недоступен. Обновите раздел или уточните в клинике.');
+    await Linking.openURL(url).catch(() => setOpenError('Не удалось открыть документ на этом устройстве.'));
+  }
   const protocols = result?.section === 'protocols' ? result.data.filter(p => p.final && belongs(p, owner) && (!id || p.id === id)) : [];
   const items = result?.section === 'protocols' ? protocols.sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map(p =>
     <Card key={p.id}>
@@ -48,15 +65,16 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
       {protocols.length > 1 && <ChoiceChip label={expanded === p.id ? 'Свернуть' : 'Читать протокол'}
         selected={expanded === p.id} onPress={() => setExpanded(expanded === p.id ? undefined : p.id)} />}
     </Card>) :
-    result?.section === 'documents' ? result.data.filter(d => d.branchId === owner.branchId)
+    result?.section === 'documents' ? result.data.filter(d => ofCard(d, owner))
       .sort((a,b) => b.date.localeCompare(a.date)).map((d,i,list) =>
       <View key={d.id} style={{gap:space.sm}}>
         {list[i-1]?.date !== d.date && <Text accessibilityRole="header" style={font.h2}>{dayMonth(d.date)} {d.date.slice(0,4)}</Text>}
         <Card><SourceBadge source={d.source} /><Text style={font.h2}>{d.title}</Text>
-          <Text style={font.small}>{d.kind === 'study_media' ? 'Исследование' : d.kind === 'receipt' ? 'Чек' : 'Документ'} · Просмотр файла пока недоступен</Text>
+          <Text style={font.small}>{d.kind === 'study_media' ? 'Исследование' : d.kind === 'receipt' ? 'Чек на сайте ОФД' : 'Документ'}{openable(d.url) ? '' : ' · Просмотр файла пока недоступен'}</Text>
+          {openable(d.url) && <ChoiceChip label="Открыть" selected={false} onPress={() => void openDocument(d)} />}
         </Card>
       </View>) :
-    result?.section === 'payments' ? result.data.filter(p => p.branchId === owner.branchId).map(p =>
+    result?.section === 'payments' ? result.data.filter(p => ofCard(p, owner)).map(p =>
       <Card key={p.id}><SourceBadge source={p.source} /><Text style={font.h2}>
         {({ income: 'Оплата', refund: 'Возврат', expense: 'Расход' })[p.kind]} · {p.amount.toLocaleString('ru-RU')} ₸</Text>
         <Text style={font.small}>{p.date} · {p.hasReceipt ? 'Чек зарегистрирован' : 'Без чека'}</Text></Card>) :
@@ -73,6 +91,7 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
     </View>}
     {!!id && <ChoiceChip label="Все протоколы" selected={false} onPress={() => { clear(); }} />}
     {section === 'notifications' && query.isSuccess && <Text style={font.small}>По всем филиалам аккаунта</Text>}
+    {section === 'documents' && !!openError && <Text accessibilityRole="alert" style={{ ...font.small, color: colors.danger }}>{openError}</Text>}
     {query.isPending ? <Loading /> : query.isError ?
       query.error instanceof ApiError && query.error.status === 404 ? section === 'notifications' ?
         <Reminders owner={owner} openPlan={openPlan} upcoming={upcoming} /> : <Empty text="Раздел пока недоступен. Уточните информацию в клинике." /> :

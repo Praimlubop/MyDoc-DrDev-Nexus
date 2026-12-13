@@ -10,6 +10,7 @@ import { Icon } from '../../ui/Identity';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { radius, space, makeStyles, useTheme } from '../../ui/theme';
+import { todayAlmaty } from '../../ui/format';
 import { Doctors, priceLabel, Schedule } from '../booking/Schedule';
 import { waitForResponse } from '../booking/recovery';
 import { conditional, matchedService, patientSteps, validRange, type RecordKey } from '../patient/rules';
@@ -69,11 +70,14 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
   const overdue = step.status === 'overdue';
   const ifNeeded = conditional(step);
   const clarify = !done && !booked && !overdue && (!step.match || !validRange(step));
-  const label = done ? 'Выполнено' : overdue ? 'Срок прошёл' : booked ? 'Есть запись' : clarify ? 'Уточнить в клинике' : ifNeeded ? 'По условию' : 'Подтверждено врачом';
+  // Условный шаг — не проблема, даже если услуга или срок не определены: он нужен, только если условие выполнится.
+  const label = done ? 'Выполнено' : overdue ? 'Срок прошёл' : booked ? 'Есть запись' : ifNeeded ? 'По условию' : clarify ? 'Уточнить в клинике' : 'Подтверждено врачом';
+  const warn = overdue || (clarify && !ifNeeded);
+  const expired = ifNeeded && !!step.dueTo && validRange(step) && step.dueTo < todayAlmaty();
   return <Card>
     <View style={styles.row}>
-      <View style={[styles.tag, (overdue || clarify) && styles.late]}>
-        <Text style={[styles.status, (overdue || clarify) && { color: colors.warning }]}>{label}</Text>
+      <View style={[styles.tag, warn && styles.late]}>
+        <Text style={[styles.status, warn && { color: colors.warning }]}>{label}</Text>
       </View>
     </View>
     <Text style={font.h2}>{step.title}</Text>
@@ -81,7 +85,9 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
       accessibilityLabel={'Только при условии: ' + step.condition}>
       <Text style={styles.label}>Только при условии</Text>
       <Text selectable style={font.body}>«{step.condition.trim()}»</Text>
-      {ifNeeded && <Text style={font.small}>Записывайтесь, если условие выполнилось. Если не уверены, уточните у врача.</Text>}
+      {ifNeeded && <Text style={font.small}>{expired
+        ? 'Срок из протокола прошёл. Если условие выполнилось, уточните у врача, когда записаться.'
+        : 'Записывайтесь, если условие выполнилось. Если не уверены, уточните у врача.'}</Text>}
     </View>}
     <View style={styles.row}>
       <Icon name="Записи" color={overdue ? colors.warning : ifNeeded ? colors.textMuted : colors.primary} />
@@ -99,7 +105,7 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
     {overdue ? <Text style={font.body}>Уточните у врача, как продолжить. Срок в плане сохранён.</Text> :
       booked ? <ChoiceChip label="Мои записи" selected={false} onPress={openVisits} /> :
       clarify ? <Text style={font.body}>{step.noMatchReason || 'Уточните услугу и срок в клинике.'}</Text> :
-      !done && <StepAction step={step} owner={owner} />}
+      !done && !expired && <StepAction step={step} owner={owner} />}
   </Card>;
 }
 
@@ -161,7 +167,7 @@ export function Plan(props: Props) {
       <View accessible={false} style={{width:16,alignItems:'center'}}>
         <View style={{position:'absolute',width:2,top:i ? -space.md : 24,...(i === pending.length-1 ? {height:i ? 40 : 0} : {bottom:-space.md}),backgroundColor:colors.border}} />
         <View style={{marginTop:21,width:16,height:16,borderRadius:8,borderWidth:4,borderColor:
-          s.status === 'overdue' || !s.match ? colors.warning : conditional(s) ? colors.textMuted : colors.primary,backgroundColor:i ? colors.surface : colors.journeyAccent}} />
+          s.status === 'overdue' ? colors.warning : conditional(s) ? colors.textMuted : !s.match ? colors.warning : colors.primary,backgroundColor:i ? colors.surface : colors.journeyAccent}} />
       </View>
       <View style={{flex:1}}><Milestone {...props} step={s} /></View>
     </View>)}
