@@ -13,10 +13,11 @@ const full = new Intl.DateTimeFormat('ru-RU',{ weekday:'long', day:'numeric', mo
 
 type Props = {
   dates: string[]; current: string | null; times: string[]; time?: string;
+  kind?: 'visits';
   pickDay: (day: string) => void; pickTime: (time: string) => void;
 };
 
-export function Calendar({ dates, current, times, time, pickDay, pickTime }: Props) {
+export function Calendar({ dates, current, times, time, pickDay, pickTime, kind }: Props) {
   const { colors, font } = useTheme();
   const styles = useStyles();
   const [all, setAll] = useState(false);
@@ -39,14 +40,14 @@ export function Calendar({ dates, current, times, time, pickDay, pickTime }: Pro
   ];
   return <View style={styles.list}>
     {days.length > 0 && <>
-      <Pressable accessibilityRole="button" accessibilityLabel={current && days.includes(current) ? full.format(new Date(current + 'T00:00:00Z')) + '. Показать все доступные даты' : 'Показать все доступные даты'}
+      <Pressable accessibilityRole="button" accessibilityLabel={current && days.includes(current) ? full.format(new Date(current + 'T00:00:00Z')) + '. Показать календарь' : 'Показать календарь'}
         onPress={() => setAll(true)} style={({pressed}) => [styles.allDates, pressed && styles.pressed]}>
-        <Text style={{ ...font.body, fontWeight: '600', flexShrink: 1 }}>{current && days.includes(current) ? compact.format(new Date(current + 'T00:00:00Z')) : 'Выберите день'}</Text>
+        <Text style={{ ...font.body, fontWeight: '600', flexShrink: 1 }}>{current && days.includes(current) ? compact.format(new Date(current + 'T00:00:00Z')) : kind === 'visits' ? 'Все визиты' : 'Выберите день'}</Text>
         <Text style={{ ...font.small, fontWeight: '700', color: colors.primary }}>Все даты</Text>
       </Pressable>
       <Modal visible={all} animationType={reduced ? 'none' : 'slide'} onRequestClose={() => setAll(false)}>
         <SafeAreaView style={{ flex: 1, padding: space.lg, gap: space.md, backgroundColor: colors.bg }}>
-          <Text accessibilityRole="header" style={font.title}>Доступные даты</Text>
+          <Text accessibilityRole="header" style={font.title}>{kind === 'visits' ? 'Календарь визитов' : 'Доступные даты'}</Text>
           <ScrollView contentContainerStyle={{ gap: space.sm }}>
             {width >= 340 && fontScale <= 1.35 ? [...new Set(days.map(d => d.slice(0,7)))].map(key =>
               <Month key={key} monthKey={key} days={days} current={current} select={d => { setAll(false); pickDay(d); }} />)
@@ -79,8 +80,8 @@ export function Calendar({ dates, current, times, time, pickDay, pickTime }: Pro
         </Pressable>;
       })}
     </ScrollView>
-    <Text style={font.small}>Время клиники · Алматы (UTC+5)</Text>
-    {!times.length && <Text accessibilityLiveRegion="polite" style={font.body}>На эту дату нет свободных мест. Выберите другой день или врача.</Text>}
+    {kind !== 'visits' && <Text style={font.small}>Время клиники · Алматы (UTC+5)</Text>}
+    {kind !== 'visits' && !times.length && <Text accessibilityLiveRegion="polite" style={font.body}>На эту дату нет свободных мест. Выберите другой день или врача.</Text>}
     {periods.map(({title,items}) => items.length ? <View style={{ gap: space.sm }} key={title}>
       <Text style={font.h2}>{title}</Text>
       <View style={[styles.row, { flexWrap: 'wrap' }]}>

@@ -23,11 +23,11 @@ export function useServices(branchId: number) {
   });
 }
 
-export function useDoctors(branchId: number, serviceIds: number[]) {
+export function useDoctors(branchId: number, serviceIds: number[], allowBranchCatalog = false) {
   return useQuery({
     queryKey: qk.doctors(branchId, serviceIds),
     queryFn: () => api.get<Doctor[]>(`/clinics/${branchId}/doctors?serviceIds=${serviceIds.join(',')}`),
-    enabled: serviceIds.length > 0,
+    enabled: allowBranchCatalog || serviceIds.length > 0,
     staleTime: 60_000,
   });
 }

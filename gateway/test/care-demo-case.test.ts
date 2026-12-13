@@ -244,6 +244,11 @@ describe('демонстрационный приём Nexus', () => {
     const saved = ack.json.data.find((x: any) => x.id === kidney.id);
     expect(saved.match.serviceName).toBe('УЗИ почек');
     expect(saved.match.warning).toContain('кровоток');
+    expect(saved.match.method).toBe('exact'); // решение врача, а не подсказка Nexus
+    // В память не попало: в новом случае Nexus снова не подставляет УЗИ почек.
+    const next = (await call('POST', '/doctor/demo-case', a, { branchId: 2 })).json.data;
+    const again = (await call('POST', `/doctor/protocols/${encodeURIComponent(next.id)}/care-steps/suggest`, a)).json.data.find((x: any) => /допплер/i.test(x.quote));
+    expect(again.match).toBeNull();
     // Совместимая замена подтверждения не требует.
     const ok = steps.find((x) => /общий анализ крови/i.test(x.quote));
     expect((await call('POST', '/doctor/care-steps/confirm', a, { steps: [{ id: ok.id, status: 'confirmed', serviceId: 9419 }] })).status).toBe(200);

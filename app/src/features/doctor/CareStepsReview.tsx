@@ -178,7 +178,13 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
         </Text>
       ) : null}
       {sent !== null && pending.length === 0 ? (
-        <Text style={styles.done}>{sent > 0 ? `Отправлено пациенту: ${sent}. Шаг закроется сам, когда пациент запишется или придёт.` : 'Шаги отклонены, пациент их не увидит.'}</Text>
+        <View style={styles.doneCard} accessibilityRole="summary" accessibilityLiveRegion="polite">
+          <Text style={styles.doneMark}>✓</Text>
+          <View style={styles.flex}>
+            <Text style={styles.doneTitle}>{sent > 0 ? `Маршрут отправлен пациенту · ${sent}` : 'Шаги отклонены'}</Text>
+            <Text style={styles.done}>{sent > 0 ? 'Шаг закроется сам, когда пациент запишется или придёт.' : 'Пациент их не увидит.'}</Text>
+          </View>
+        </View>
       ) : null}
 
       {pending.map((s) => (
@@ -605,6 +611,9 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   pillOk: { color: colors.success, backgroundColor: colors.bg },
   pillMuted: { color: colors.textMuted, backgroundColor: colors.bg },
   done: { fontSize: 14, color: colors.success },
+  doneCard: { flexDirection: 'row', gap: space.md, alignItems: 'center', padding: space.lg, borderRadius: radius.lg, borderWidth: 1.5, borderColor: colors.success, backgroundColor: colors.surface },
+  doneMark: { fontSize: 22, fontWeight: '700', color: colors.success, width: 36, height: 36, lineHeight: 36, textAlign: 'center', borderRadius: 18, borderWidth: 1.5, borderColor: colors.success, overflow: 'hidden' },
+  doneTitle: { fontSize: 17, fontWeight: '700', color: colors.success },
   footer: { gap: space.sm },
   primary: { backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: 14, alignItems: 'center' },
   primaryText: { color: colors.primaryText, fontWeight: '700', fontSize: 16, textAlign: 'center' },

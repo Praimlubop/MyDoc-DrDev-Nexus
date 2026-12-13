@@ -451,6 +451,8 @@ export function careRoutes(deps: CareDeps) {
    */
   function remember(s: SessionRecord, st: StoredStep, prev: StoredStep) {
     if (st.status !== 'confirmed' || st.manual || !st.memKey || !st.match) return;
+    // Выбор вопреки предупреждению о несовместимости — решение врача по этому случаю, а не образец для подсказок.
+    if (st.match.warning) return;
     // Повторное подтверждение того же решения — не новый выбор: счётчик не накручиваем.
     if (prev.status === 'confirmed' && prev.match?.serviceId === st.match.serviceId) return;
     const suggestedId = st.suggested.serviceId;

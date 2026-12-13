@@ -5,9 +5,9 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import type { DataSource, Doctor, Service } from '../../../../contracts/api';
+import type { DataSource, Doctor } from '../../../../contracts/api';
 import { useClinics, useServices } from '../../api/public';
-import { dayLabel, Doctors, priceLabel, Schedule } from '../../features/booking/Schedule';
+import { dayLabel, Doctors, Portrait, priceLabel, Schedule } from '../../features/booking/Schedule';
 import { DemoBadge, SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { radius, space, makeStyles, useTheme } from '../../ui/theme';
@@ -15,7 +15,7 @@ import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 export default function ClinicServicesScreen() {
   const { font } = useTheme();
   const styles = useStyles();
-  const { branchId } = useLocalSearchParams<{ branchId: string }>();
+  const { branchId, serviceId, doctorId } = useLocalSearchParams<{ branchId: string; serviceId?: string; doctorId?: string }>();
   const health = useHealth();
   const clinics = useClinics();
   if (clinics.isPending) return <Loading />;
@@ -35,23 +35,24 @@ export default function ClinicServicesScreen() {
             style={{minHeight:44,justifyContent:'center'}}><Text style={styles.action}>Сменить филиал</Text></Pressable>}
         </View>
       </View>
-      <Booking clinicSource={clinics.data.meta.source} key={branchId} branchId={clinic.branchId} />
+      <Booking clinicSource={clinics.data.meta.source} key={[branchId, serviceId, doctorId].join(":")} branchId={clinic.branchId} initialServiceId={Number(serviceId)} initialDoctorId={Number(doctorId)} />
     </SafeAreaView>
   );
 }
 
-function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: DataSource }) {
+function Booking({ branchId, clinicSource, initialServiceId, initialDoctorId }: { branchId: number; clinicSource: DataSource; initialServiceId: number; initialDoctorId: number }) {
   const { colors, font } = useTheme();
   const styles = useStyles();
   const query = useServices(branchId);
   const [category,setCategory] = useState<number>();
   const [search, setSearch] = useState('');
-  const [service, setService] = useState<Service>();
+  const [chosenServiceId, setChosenServiceId] = useState(initialServiceId);
   const [doctor, setDoctor] = useState<Doctor>();
   if (query.isPending) return <Loading />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   const sources = [clinicSource, query.data.meta.source];
   const available = query.data.data.services.filter(item => item.online && item.branchId === branchId);
+  const service = available.find(item => item.id === chosenServiceId);
   const categories = query.data.data.categories.filter(c => c.branchId === branchId && available.some(s => s.categoryId === c.id));
   const results = available.filter(item => (category == null || item.categoryId === category) && item.name.toLowerCase().includes(search.trim().toLowerCase()));
   const step = doctor ? 3 : service ? 2 : 1;
@@ -63,14 +64,20 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
       </View>
       {query.data.meta.source !== clinicSource && <SourceBadge source={query.data.meta.source} />}
       {service && (
-        <Pressable accessibilityRole="button" onPress={() => { setDoctor(undefined); setService(undefined); }} style={styles.change}>
+        <Pressable accessibilityRole="button" onPress={() => { setDoctor(undefined); setChosenServiceId(NaN); }} style={styles.change}>
           <Text style={font.body}>{service.name}</Text>
           <Text style={styles.action}>Изменить услугу</Text>
         </Pressable>
       )}
       {doctor && service && (
         <Pressable accessibilityRole="button" onPress={() => setDoctor(undefined)} style={styles.change}>
-          <Text style={font.body}>{doctor.fullName}</Text>
+          <View style={{flexDirection:'row',alignItems:'center',gap:space.md}}>
+            <Portrait doctor={doctor} />
+            <View style={{flex:1,gap:space.xs}}>
+              <Text style={font.h2}>{doctor.fullName}</Text>
+              {!!doctor.position && <Text style={font.small}>{doctor.position}</Text>}
+            </View>
+          </View>
           <Text style={font.small}>{priceLabel(service,doctor)} · {doctor.durationMin ?? service.durationMin} мин</Text>
           <Text style={styles.action}>Изменить врача</Text>
         </Pressable>
@@ -94,7 +101,7 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
           </Pressable>}
           {!results.length && <Empty text={available.length ? 'Попробуйте другое название.' : 'В этом филиале пока нет онлайн-записи.'} />}
           {results.map(item => (
-            <Pressable key={item.id} accessibilityRole="button" onPress={() => setService(item)}
+            <Pressable key={item.id} accessibilityRole="button" onPress={() => setChosenServiceId(item.id)}
               style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
               <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center' }}>
                 <Text style={{ ...font.h2, flex: 1 }}>{item.name}</Text>
@@ -105,7 +112,7 @@ function Booking({ branchId, clinicSource }: { branchId: number; clinicSource: D
             </Pressable>
           ))}
         </>
-      ) : doctor ? <Schedule sources={sources} service={service} doctor={doctor} /> : <Doctors sources={sources} service={service} choose={setDoctor} />}
+      ) : doctor ? <Schedule sources={sources} service={service} doctor={doctor} /> : <Doctors sources={sources} service={service} choose={setDoctor} preferredId={initialDoctorId} />}
     </ScrollView>
   );
 }

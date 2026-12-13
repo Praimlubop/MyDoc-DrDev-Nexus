@@ -97,7 +97,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
       <Stack.Screen options={{ title: template ? 'Протокол' : 'Выбор шаблона' }} />
-      <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={styles.page} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
         {!template ? (
           <>
             <Text style={font.small}>Шаблоны собраны из протоколов клиники в MyDoc: те же разделы и поля, без данных пациентов.</Text>

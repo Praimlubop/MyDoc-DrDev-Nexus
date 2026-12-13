@@ -1,3 +1,4 @@
+import { CareCategories, EditorialTitle, SearchEntry } from '../../ui/CareEditorial';
 import { Icon, TabBar } from '../../ui/Identity';
 import { Plan } from '../../features/care/Plan';
 import { Records, type Section } from '../../features/patient/Records';
@@ -79,7 +80,7 @@ export default function Patient() {
       </Pressable> : undefined }} />
     <ScrollView ref={scroll} key={key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       {home && compact && <ChoiceChip label="Уведомления" selected={false} onPress={() => archive('notifications')} />}
-      {home && <Text accessibilityRole="header" style={font.title}>Здравствуйте{nameLabel ? ', ' + nameLabel : ''}!</Text>}
+      {home && <EditorialTitle>Здравствуйте{nameLabel ? ', ' + nameLabel : ''}</EditorialTitle>}
       <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
         {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
         {me.data.data.auth?.demo && <DemoBadge />}
@@ -88,12 +89,16 @@ export default function Patient() {
         compact ? <View style={{ gap: space.sm }}>{branches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
           {branches}
         </ScrollView>}
+      {home && <SearchEntry onPress={() => router.push({ pathname: '/search', params: { branchId: owner.branchId } })} />}
       <Reveal>
         {(home || tab === 'Маршрут') && <Plan owner={owner} openVisits={() => visits()}
           openPlan={home ? () => select('Маршрут') : undefined} openProtocol={id => archive('protocols',id)} />}
         {home && <>
           <Button label="Новая запись из каталога" onPress={book} />
           <Visits address={clinic?.address} openProtocol={id => archive('protocols',id)} owner={owner} home />
+          <Text style={font.h2}>Найти помощь</Text>
+          <CareCategories onChoose={index => index === 2 ? router.push('/') : router.push({ pathname: '/search', params: { branchId: owner.branchId, mode: index === 0 ? 'doctors' : 'services' } })} />
+          <ChoiceChip label="Календарь здоровья" selected={false} onPress={() => visits()} />
         </>}
         {/* Вкладка «Записи» не размонтируется при переходе на другие вкладки: начатый перенос записи сохраняется. */}
         <View style={tab === 'Записи' ? { gap: space.md } : { display: 'none' }}>

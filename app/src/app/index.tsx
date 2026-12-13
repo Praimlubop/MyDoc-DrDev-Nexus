@@ -1,3 +1,4 @@
+import { CareCategories, EditorialTitle, SearchEntry, WelcomePhoto } from '../ui/CareEditorial';
 import { todayAlmaty, dayNumber, weekdayShort } from '../ui/format';
 import { AppearanceLink } from '../ui/AppearanceLink';
 import { useHealth } from '../api/auth';
@@ -39,7 +40,10 @@ export default function ClinicsScreen() {
       ListEmptyComponent={<Empty text="Клиники пока не подключены." />}
       ListHeaderComponent={
         <View style={{ gap: space.lg, marginBottom:space.md }}>
-          <Text accessibilityRole="header" style={font.large}>{patient ? 'Ваше здоровье' : 'Запись на приём'}</Text>
+          {!patient && <WelcomePhoto />}
+          <EditorialTitle>{patient ? 'Ваше здоровье' : 'Найдите помощь рядом'}</EditorialTitle>
+          <SearchEntry onPress={() => router.push('/search')} />
+          <CareCategories onChoose={index => index === 2 ? router.push('/search') : router.push({ pathname: '/search', params: { mode: index === 0 ? 'doctors' : 'services' } })} />
           {health.data?.data.instance === 'backup' && <Text style={font.small}>Резервный сервер</Text>}
           {patient ? <Hero>
             <Pressable accessibilityRole="button" onPress={() => router.push('/patient')} style={({ pressed }) => [styles.entry, pressed && { opacity: 0.8 }]}>

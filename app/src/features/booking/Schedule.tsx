@@ -24,7 +24,7 @@ export function dayLabel(date: string) {
   return dayFormat.format(new Date(date + 'T00:00:00Z'));
 }
 
-function Portrait({ doctor }: { doctor: Doctor }) {
+export function Portrait({ doctor }: { doctor: Doctor }) {
   const styles = useStyles();
   const [failed, setFailed] = useState(false);
   if (doctor.photoUrl?.startsWith('https://') && !failed) {
@@ -34,24 +34,27 @@ function Portrait({ doctor }: { doctor: Doctor }) {
   return <View style={styles.photo}><Text style={styles.accent}>{initials}</Text></View>;
 }
 
-export function Doctors({ service, choose, sources }: { sources: DataSource[]; service: Service; choose: (doctor: Doctor) => void }) {
+export function Doctors({ service, choose, sources, preferredId }: { sources: DataSource[]; service: Service; choose: (doctor: Doctor) => void; preferredId?: number }) {
   const { font } = useTheme();
   const styles = useStyles();
   const query = useDoctors(service.branchId, [service.id]);
   if (query.isPending) return <Placeholder />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
+  const available = [...query.data.data].sort((a, b) => Number(b.id === preferredId) - Number(a.id === preferredId));
+  const missing = Number.isFinite(preferredId) && !available.some(d => d.id === preferredId);
   return (
     <>
+      {missing && <Text style={font.small}>Выбранный врач не ведёт эту услугу. Выберите другую услугу или другого врача.</Text>}
       {!sources.includes(query.data.meta.source) && <SourceBadge source={query.data.meta.source} />}
       {!query.data.data.length && <Empty text="Для этой услуги пока нет врачей. Выберите другую услугу." />}
-      {query.data.data.map(doctor => (
+      {available.map(doctor => (
         <Pressable accessibilityRole="button" key={doctor.id} onPress={() => choose(doctor)}
           style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
           <Portrait doctor={doctor} />
           <View style={styles.details}>
             <Text style={font.h2}>{doctor.fullName}</Text>
             {!!doctor.position && <Text style={font.small}>{doctor.position}</Text>}
-            <Text style={font.small}>Ближайшее время →</Text>
+            <Text style={font.small}>{doctor.id === preferredId ? 'Выбран в каталоге · ' : ''}Карточка и расписание →</Text>
             <Text style={styles.accent}>{priceLabel(service, doctor)} · {doctor.durationMin ?? service.durationMin} мин</Text>
           </View>
 
@@ -96,7 +99,7 @@ const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
     padding: space.lg, gap: space.md, borderRadius: radius.lg, borderColor: colors.border, borderWidth: 1,
   },
   pressed: { opacity: 0.75 },
-  photo: { width: 58, height: 58, backgroundColor: colors.tint, borderRadius: 29, justifyContent: 'center', alignItems: 'center' },
+  photo: { width: 58, height: 58, backgroundColor: colors.tint, borderTopLeftRadius: 28, borderTopRightRadius: 9, borderBottomLeftRadius: 9, borderBottomRightRadius: 9, justifyContent: 'center', alignItems: 'center' },
   details: { flex: 1, gap: space.xs },
   accent: { ...font.body, fontWeight: '600', color: colors.primary },
 }));
