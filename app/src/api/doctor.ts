@@ -33,6 +33,8 @@ export interface StepDecision {
   serviceId?: number | null;
   /** null — врач явно снял условие: шаг станет обязательным. */
   condition?: string | null;
+  /** Врач подтвердил услугу, несмотря на предупреждение о несовместимости. */
+  acknowledgeIncompatible?: boolean;
 }
 
 export function useDoctorBranches() {

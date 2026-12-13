@@ -4,7 +4,7 @@
  * Пациент увидит только то, что врач отметил и отправил: без решения врача шаг не публикуется.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CareStep, CareStepKind, ISODate, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { ApiError } from '../../api/client';
 import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
@@ -47,6 +47,21 @@ interface Draft {
   dueEdited: boolean;
   /** Шаг остаётся условным. Снять условие — только явное решение врача. */
   conditional: boolean;
+  /** Врач явно подтвердил услугу, несовместимую с рекомендацией: текст предупреждения. */
+  warning?: string;
+}
+
+/** Явное подтверждение несовместимой услуги: без него шлюз выбор не примет (409). */
+function confirmIncompatible(service: string, why: string, yes: () => void) {
+  const text = `«${service}» не совпадает с рекомендацией: ${why} Пациент запишется именно на эту услугу.`;
+  if (Platform.OS === 'web') {
+    if (globalThis.confirm?.(`${text}\n\nВыбрать всё равно?`)) yes();
+    return;
+  }
+  Alert.alert('Услуга не совпадает с рекомендацией', text, [
+    { text: 'Отмена', style: 'cancel' },
+    { text: 'Выбрать всё равно', style: 'destructive', onPress: yes },
+  ]);
 }
 
 function draftOf(s: CareStep): Draft {
@@ -101,7 +116,10 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
       const out: StepDecision = { id: s.id, status: 'confirmed' };
       const title = d.title.trim();
       if (title && title !== s.title) out.title = title;
-      if (d.serviceId !== (s.match?.serviceId ?? null)) out.serviceId = d.serviceId;
+      if (d.serviceId !== (s.match?.serviceId ?? null)) {
+        out.serviceId = d.serviceId;
+        if (d.warning) out.acknowledgeIncompatible = true;
+      }
       if (d.dueEdited) {
         out.dueFrom = d.dueFrom;
         out.dueTo = d.dueTo;
@@ -425,7 +443,10 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
             <Text style={styles.label}>Услуга</Text>
             <View style={styles.flex}>
               {draft.serviceId ? (
-                <Text style={font.body}>{draft.serviceName}</Text>
+                <>
+                  <Text style={font.body}>{draft.serviceName}</Text>
+                  {draft.warning ? <Text style={styles.warnSmall}>Выбрано вами, несмотря на предупреждение: {draft.warning}</Text> : null}
+                </>
               ) : (
                 <Text style={styles.warn}>{step.noMatchReason ?? 'Услугу подберёт администратор.'}</Text>
               )}
@@ -446,7 +467,7 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
               {step.alternatives.map((a) => {
                 const on = draft.serviceId === a.serviceId;
                 return (
-                  <Pressable key={a.serviceId} onPress={() => onChange({ serviceId: a.serviceId, serviceName: a.serviceName })} style={[styles.chip, on && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}>
+                  <Pressable key={a.serviceId} onPress={() => onChange({ serviceId: a.serviceId, serviceName: a.serviceName, warning: undefined })} style={[styles.chip, on && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}>
                     <Text style={[styles.chipText, on && styles.chipTextOn]}>{a.serviceName}</Text>
                   </Pressable>
                 );
@@ -498,8 +519,12 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
                   key={x.serviceId}
                   style={styles.option}
                   onPress={() => {
-                    onChange({ serviceId: x.serviceId, serviceName: x.serviceName });
-                    setPickService(false);
+                    const pick = () => {
+                      onChange({ serviceId: x.serviceId, serviceName: x.serviceName, warning: x.incompatible });
+                      setPickService(false);
+                    };
+                    if (x.incompatible) confirmIncompatible(x.serviceName, x.incompatible, pick);
+                    else pick();
                   }}
                   accessibilityRole="button"
                 >
@@ -511,7 +536,7 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
               <Pressable
                 style={styles.option}
                 onPress={() => {
-                  onChange({ serviceId: null, serviceName: null });
+                  onChange({ serviceId: null, serviceName: null, warning: undefined });
                   setPickService(false);
                 }}
                 accessibilityRole="button"

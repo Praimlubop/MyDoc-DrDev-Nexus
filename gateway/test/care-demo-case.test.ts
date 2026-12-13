@@ -226,6 +226,40 @@ describe('демонстрационный приём Nexus', () => {
     expect(empty.sections[1].fields[0].value).toContain('Повторный приём терапевта');
   });
 
+  it('ручной выбор несовместимой услуги: без явного подтверждения 409, с подтверждением — предупреждение остаётся в шаге', async () => {
+    const { call, demo } = makeApp();
+    const a = await demo('doctor');
+    const cs = (await call('POST', '/doctor/demo-case', a, { branchId: 2 })).json.data;
+    const steps = (await call('POST', `/doctor/protocols/${encodeURIComponent(cs.id)}/care-steps/suggest`, a)).json.data as any[];
+    const kidney = steps.find((x) => /допплер/i.test(x.quote));
+    expect(kidney.match).toBeNull();
+    const silent = await call('POST', '/doctor/care-steps/confirm', a, { steps: [{ id: kidney.id, status: 'confirmed', serviceId: 9369 }] });
+    expect(silent.status).toBe(409);
+    expect(silent.json.error.message).toContain('кровоток');
+    // Ничего не сохранилось: шаг по-прежнему ждёт решения.
+    const still = (await call('GET', `/doctor/protocols/${encodeURIComponent(cs.id)}/care-steps`, a)).json.data.find((x: any) => x.id === kidney.id);
+    expect(still.status).toBe('suggested');
+    const ack = await call('POST', '/doctor/care-steps/confirm', a, { steps: [{ id: kidney.id, status: 'confirmed', serviceId: 9369, acknowledgeIncompatible: true }] });
+    expect(ack.status).toBe(200);
+    const saved = ack.json.data.find((x: any) => x.id === kidney.id);
+    expect(saved.match.serviceName).toBe('УЗИ почек');
+    expect(saved.match.warning).toContain('кровоток');
+    // Совместимая замена подтверждения не требует.
+    const ok = steps.find((x) => /общий анализ крови/i.test(x.quote));
+    expect((await call('POST', '/doctor/care-steps/confirm', a, { steps: [{ id: ok.id, status: 'confirmed', serviceId: 9419 }] })).status).toBe(200);
+  });
+
+  it('текст с персональными данными не принимается и не уходит в модель', async () => {
+    const { call, demo } = makeApp();
+    const a = await demo('doctor');
+    for (const bad of ['Позвонить по номеру +7 701 123 45 67, сдать ОАК.', 'ИИН 900101300123, ОАК.', 'Пациент Иванов Сергей, ОАК через неделю.', 'Результаты на test@example.com', 'Дата рождения 01.02.1985, ОАК.']) {
+      const r = await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: bad });
+      expect(r.status, bad).toBe(400);
+    }
+    const fine = await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: 'Сдать ОАК до 20.12. Консультация кардиолога через 2 недели, давление выше 140/90.' });
+    expect(fine.status).toBe(200);
+  });
+
   it('только демо-вход врача на тестовом стенде и только в филиале с карточкой демо-пациента', async () => {
     const off = makeApp({ DEMO_PATIENT_PHONE: '' });
     expect((await off.call('POST', '/doctor/demo-case', await off.demo('doctor'), { branchId: 2 })).status).toBe(404);

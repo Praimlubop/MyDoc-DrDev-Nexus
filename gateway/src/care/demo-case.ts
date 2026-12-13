@@ -44,6 +44,23 @@ export function cleanDemoText(v: unknown): string | null {
   return [...s].slice(0, DEMO_TEXT_MAX).join('');
 }
 
+/**
+ * Признаки персональных данных в тексте эксперта. Текст демо-приёма уходит в BGE-M3 (Workers AI),
+ * поэтому с такими признаками он не принимается вовсе: ни в хранилище, ни в модель.
+ */
+const PERSONAL: Array<[RegExp, string]> = [
+  [/(?:\+?7|8)[\s(-]*\d{3}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}/, 'номер телефона'],
+  [/\b\d{12}\b/, 'ИИН'],
+  [/\d(?:[\s-]?\d){9,}/, 'длинный номер'],
+  [/[\w.+-]+@[\w-]+\.[\w.]+/, 'e-mail'],
+  [/\b(?:0?[1-9]|[12]\d|3[01])[./](?:0?[1-9]|1[0-2])[./](?:19\d\d|20[0-2]\d)\b/, 'дата рождения'],
+  [/[А-ЯЁ][а-яё]+(?:ов|ев|ёв|ин|ын|ова|ева|ёва|ина|ына|ский|ская|цкий|цкая|енко|ук|юк)\s+[А-ЯЁ][а-яё]{2,}/u, 'фамилия и имя'],
+];
+export function personalDataIn(text: string): string | null {
+  for (const [re, what] of PERSONAL) if (re.test(text)) return what;
+  return null;
+}
+
 export function demoSections(recommendations: string = DEMO_RECOMMENDATIONS): ProtocolSection[] {
   const field = (key: string, label: string, value: string) => ({ key, label, type: 'textarea' as const, required: false, value });
   return [

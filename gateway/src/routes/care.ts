@@ -15,9 +15,9 @@ import { Hono } from 'hono';
 import type { AppNotification, CareGapRow, CareStep, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
 import { assertCareRelation, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
-import { badRequest, envelope, notFound } from '../core/http.ts';
+import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
 import { findPatients, type DoctorRecord } from '../core/identity.ts';
-import { DEMO_KEEP, cleanDemoText, activeDemoProtocolId, demoProtocol, isDemoProtocolId } from '../care/demo-case.ts';
+import { DEMO_KEEP, cleanDemoText, personalDataIn, activeDemoProtocolId, demoProtocol, isDemoProtocolId } from '../care/demo-case.ts';
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
@@ -413,7 +413,14 @@ export function careRoutes(deps: CareDeps) {
           const svc = servicesCache.get(key)!.find((x) => x.id === sid && x.online !== false);
           if (!svc) throw badRequest('Такой услуги нет в прайсе филиала.');
           if (svc.id !== step.match?.serviceId) {
-            const match: ServiceMatch = { serviceId: svc.id, serviceName: svc.name, branchId: svc.branchId, confidence: 1, method: 'exact' };
+            // Ручной выбор не обходит проверку совместимости: несовместимую услугу врач подтверждает явно,
+            // и предупреждение остаётся в шаге.
+            const warning = serviceGuard(step.quote, svc, false);
+            if (warning && (raw as { acknowledgeIncompatible?: unknown }).acknowledgeIncompatible !== true) {
+              throw new GatewayError('CONFLICT', 409, `«${svc.name}» не совпадает с рекомендацией «${step.quote}»: ${warning} Выберите другую услугу или подтвердите выбор явно.`);
+            }
+            const match: ServiceMatch = { serviceId: svc.id, serviceName: svc.name, branchId: svc.branchId, confidence: 1, method: 'exact',
+              ...(warning ? { warning, reason: `Выбрано врачом, несмотря на предупреждение: ${warning}` } : {}) };
             next.match = match;
           }
           next.noMatchReason = undefined;
@@ -706,16 +713,21 @@ export function careRoutes(deps: CareDeps) {
     const body = (await c.req.json().catch(() => null)) as { branchId?: unknown; recommendations?: unknown } | null;
     const { doctor, tenant } = doctorInBranch(s, Number(body?.branchId));
     if (!s.demo || !deps.demoPatientPhone || !tenant.config.testStand) throw notFound('Демонстрационный приём доступен только при демо-входе на тестовом стенде.');
+    const own = cleanDemoText(body?.recommendations);
+    const pd = own ? personalDataIn(own) : null;
+    if (pd) throw badRequest(`Похоже, в тексте есть персональные данные (${pd}). Демонстрационный приём — только для вымышленных рекомендаций: уберите их и повторите.`);
     const records = (await demoPatientRecords(deps.demoPatientPhone)).filter((p) => p.tenantId === tenant.config.id);
-    const branchId = Number(body?.branchId);
-    const patient = records.find((p) => p.branchId === branchId);
-    if (!patient) throw notFound('У демо-пациента нет карточки в этом филиале. Выберите другой филиал.');
+    // Сначала выбранный филиал; если там нет карточки демо-пациента — другой филиал этого врача, где она есть.
+    const allowed = allowedBranches(doctor);
+    const patient = records.find((p) => p.branchId === Number(body?.branchId)) ?? records.find((p) => allowed.has(p.branchId));
+    if (!patient) throw notFound('У демо-пациента нет карточки в филиалах этого врача.');
+    const branchId = patient.branchId;
     const stamp = new Date(now()).toISOString();
     const names = await new Catalog(tenant).resolvers();
     const protocol = demoProtocol({
       uuid: crypto.randomUUID(), tenantId: tenant.config.id, branchId, patientId: patient.patientId,
       doctorId: doctor.userId, doctorName: names.doctorName(doctor.userId), stamp,
-      recommendations: cleanDemoText(body?.recommendations) ?? undefined,
+      recommendations: own ?? undefined,
     });
     store.set(LOCAL_PROTOCOLS, demoKey(protocol), protocol);
     // Храним несколько последних случаев: остальные удаляем вместе с шагами, чтобы маршрут демо-пациента не разрастался.
