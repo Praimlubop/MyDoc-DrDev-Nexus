@@ -1,0 +1,16 @@
+# Слепой набор care-match (175 случаев), первый ДЕЙСТВИТЕЛЬНЫЙ прогон (прогон 0 испорчен полем online — см. blind-run0). Движок и набор не менялись.
+bc0f7694a34da92fd72d2d1f6f9fd74b7fd5a4f953faf8c4610cbdb4f96e80da  src/care/engine.ts
+949d212fee60a04a03f6179073ea97cb63deacd4192b0b20ac5d22ac3719c95d  src/care/context.ts
+bf5dd86a3c4d0f287b074088f66bedbc47496b0b6c45057b7b22dca150e14b47  src/care/memory.ts
+7b70902cd8819b7641c2ec599ddb086c966160c6357440a6a571f93e778783ab  src/care/semantic.ts
+7f307f9c2b0bc1026ed15a4be01d7e2551bfd5a29678aabb3351a09933b85369  test/care-match.eval.ts
+e759c30913cdf8f134f12c181217cbca87ac195e94b8fc8266fb84296c69cc00  test/care-match.data.ts
+{"variant":"rules","top1":"56.8% (84/148)","recall3":"79.7% (118/148)","recall5":"79.7% (118/148)","refusedWhenNone":"80.0% (12/15)","ambiguousRefused":"58.3% (7/12)","dangerous":"9.7% (9/93)","wrongService":6,"falseWhenNone":3,"bySource":"rules:93/84 memory:0/0 semantic:0/0","msPerCase":"3.93"}
+  by category (верно/всего): ambiguous 7/12, plain 16/20, abbr 19/25, synonym 9/20, morph 11/15, typo 6/10, memory 9/25, kazakh 1/8, trap 13/25, none 12/15
+{"variant":"memory","top1":"60.8% (90/148)","recall3":"79.7% (118/148)","recall5":"79.7% (118/148)","refusedWhenNone":"80.0% (12/15)","ambiguousRefused":"58.3% (7/12)","dangerous":"15.1% (16/106)","wrongService":13,"falseWhenNone":3,"bySource":"rules:83/74 memory:23/16 semantic:0/0","msPerCase":"2.57"}
+  by category (верно/всего): ambiguous 7/12, plain 17/20, abbr 19/25, synonym 7/20, morph 13/15, typo 6/10, memory 12/25, kazakh 3/8, trap 13/25, none 12/15
+{"variant":"semantic","top1":"60.8% (90/148)","recall3":"93.9% (139/148)","recall5":"93.9% (139/148)","refusedWhenNone":"80.0% (12/15)","ambiguousRefused":"83.3% (10/12)","dangerous":"9.1% (9/99)","wrongService":6,"falseWhenNone":3,"bySource":"rules:93/84 memory:0/0 semantic:6/6","msPerCase":"17.16"}
+  by category (верно/всего): ambiguous 10/12, plain 16/20, abbr 20/25, synonym 12/20, morph 11/15, typo 6/10, memory 9/25, kazakh 1/8, trap 15/25, none 12/15
+{"variant":"hybrid","top1":"64.9% (96/148)","recall3":"93.9% (139/148)","recall5":"93.9% (139/148)","refusedWhenNone":"80.0% (12/15)","ambiguousRefused":"83.3% (10/12)","dangerous":"14.3% (16/112)","wrongService":13,"falseWhenNone":3,"bySource":"rules:83/74 memory:23/16 semantic:6/6","msPerCase":"17.57"}
+  by category (верно/всего): ambiguous 10/12, plain 17/20, abbr 20/25, synonym 10/20, morph 13/15, typo 6/10, memory 12/25, kazakh 3/8, trap 15/25, none 12/15
+hybrid, Workers AI недоступен: {"variant":"hybrid","top1":"64.9% (96/148)","recall3":"90.5% (134/148)","recall5":"90.5% (134/148)","refusedWhenNone":"73.3% (11/15)","ambiguousRefused":"83.3% (10/12)","dangerous":"15.0% (17/113)","wrongService":13,"falseWhenNone":4,"bySource":"rules:83/74 memory:23/16 semantic:7/6"}

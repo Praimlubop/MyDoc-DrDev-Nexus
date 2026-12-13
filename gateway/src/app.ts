@@ -20,11 +20,14 @@ import { publicRoutes } from './routes/public.ts';
 import { ENGINE_VERSION } from './care/engine.ts';
 import { financeRoutes } from './routes/finance.ts';
 import { pruner } from './core/retention.ts';
+import { SemanticSearch, type EmbeddingProvider } from './care/semantic.ts';
 
 export interface AppDeps {
   registry?: TenantRegistry;
   store?: Store;
   now?: () => number;
+  /** Модель эмбеддингов (Workers AI BGE-M3). Нет — подбор работает на правилах, памяти врача и поиске по словам. */
+  embeddings?: EmbeddingProvider | null;
 }
 
 export function createApp(env: Env, deps: AppDeps = {}) {
@@ -84,6 +87,8 @@ export function createApp(env: Env, deps: AppDeps = {}) {
             : {}),
           instance: env.GATEWAY_INSTANCE === 'backup' ? 'backup' : 'primary',
           engineVersion: ENGINE_VERSION,
+          // Смысловой поиск: модель подключена и не выключена. Включается только для клиник тестового стенда.
+          semantic: deps.embeddings && env.SEMANTIC_SEARCH !== '0' ? deps.embeddings.model : 'off',
           tenants: registry.all().map((t) => ({ id: t.config.id, stats: t.client.stats })),
         },
         { source: 'live' },
@@ -100,7 +105,8 @@ export function createApp(env: Env, deps: AppDeps = {}) {
 
   app.route('/v1', protocolRoutes({ registry, sessions, store, now: deps.now }));
   app.route('/v1', doctorRoutes({ registry, sessions, store, now: deps.now }));
-  app.route('/v1', careRoutes({ registry, sessions, store, now: deps.now }));
+  const semantic = new SemanticSearch({ store, vectorStore: new Store(), provider: env.SEMANTIC_SEARCH === '0' ? null : (deps.embeddings ?? null), now: deps.now ?? Date.now });
+  app.route('/v1', careRoutes({ registry, sessions, store, semantic, now: deps.now }));
   app.route('/v1', financeRoutes({ registry, sessions, store, secret, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));

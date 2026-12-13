@@ -12,7 +12,7 @@
  * записи, услуги и цены — живые данные MyDoc.
  */
 import { Hono } from 'hono';
-import type { CareGapRow, CareStep, ClinicMetric, ISODate, Protocol, Service, ServiceMatch } from '../../../contracts/api.ts';
+import type { CareGapRow, CareStep, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
 import { assertCareRelation, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { badRequest, envelope, notFound } from '../core/http.ts';
@@ -20,7 +20,9 @@ import type { DoctorRecord } from '../core/identity.ts';
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
-import { analyzeSteps, extractSteps, type StepDraft } from '../care/engine.ts';
+import { analyzeSteps, extractSteps, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
+import { forgetChoice, listMemory, lookupMemory, memoryKey, recordChoice, type MemoryActor } from '../care/memory.ts';
+import { SEMANTIC_POLICY, SemanticSearch } from '../care/semantic.ts';
 import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
 import { LOCAL_PROTOCOLS, linkAppointment, parseProtocolId, patientJournal, type LocalProtocol } from './protocols.ts';
 
@@ -38,7 +40,11 @@ export interface StoredStep extends CareStep {
   sourceAppointmentId: number | null;
   concept: string;
   /** Что предложил разбор, до правок врача. */
-  suggested: { title: string; serviceId: number | null; dueFrom: ISODate | null; dueTo: ISODate | null };
+  suggested: { title: string; serviceId: number | null; dueFrom: ISODate | null; dueTo: ISODate | null; condition?: string; engineServiceId?: number | null };
+  /** Ключ памяти выбора врача: по нему подтверждение записывает выбор. */
+  memKey?: string;
+  /** Врач явно снял условие: шаг стал обязательным. Исходное условие — в suggested.condition. */
+  conditionClearedAt?: string;
   edited?: boolean;
   decidedAt?: string;
   createdAt: string;
@@ -48,6 +54,8 @@ export interface CareDeps {
   registry: TenantRegistry;
   sessions: Sessions;
   store: Store;
+  /** Поиск услуги по смыслу (BGE-M3). Без него — правила, память и поиск по словам. */
+  semantic?: SemanticSearch | null;
   now?: () => number;
 }
 
@@ -57,7 +65,7 @@ const MAX_STEPS = 30;
 const ADMIN_MIN_PER_STEP = 4;
 
 export function publicStep(s: StoredStep): CareStep {
-  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, ...pub } = s;
+  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, conditionClearedAt, memKey, ...pub } = s;
   return pub;
 }
 
@@ -97,7 +105,8 @@ function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { stat
     const upcoming = rows.find((r) => r.status !== 3 && endMs(r) > nowMs);
     if (upcoming) return { status: 'booked', appointmentId: upcoming.id, row: upcoming };
   }
-  if (step.dueTo && step.dueTo < today) return { status: 'overdue', appointmentId: null };
+  // Условный шаг («если ТТГ выше нормы») не просрочивается: выполнилось ли условие, знает только врач и пациент.
+  if (step.dueTo && step.dueTo < today && !step.condition) return { status: 'overdue', appointmentId: null };
   return { status: 'confirmed', appointmentId: null };
 }
 
@@ -159,7 +168,7 @@ export function careRoutes(deps: CareDeps) {
     throw notFound('Протокол не найден.');
   };
 
-  const toStored = (d: StepDraft, p: Protocol, doctor: DoctorRecord, protocolDate: ISODate, stamp: string): StoredStep => ({
+  const toStored = (d: StepDraft & { engineServiceId?: number | null; memKey?: string }, p: Protocol, doctor: DoctorRecord, protocolDate: ISODate, stamp: string): StoredStep => ({
     id: `step:${crypto.randomUUID()}`,
     tenantId: p.tenantId,
     branchId: p.branchId,
@@ -183,9 +192,71 @@ export function careRoutes(deps: CareDeps) {
     protocolAt: p.createdAt,
     sourceAppointmentId: p.appointmentId ?? null,
     concept: d.concept,
-    suggested: { title: d.title, serviceId: d.match?.serviceId ?? null, dueFrom: d.dueFrom, dueTo: d.dueTo },
+    suggested: { title: d.title, serviceId: d.match?.serviceId ?? null, dueFrom: d.dueFrom, dueTo: d.dueTo, ...(d.condition ? { condition: d.condition } : {}), engineServiceId: d.engineServiceId ?? d.match?.serviceId ?? null },
+    ...(d.memKey ? { memKey: d.memKey } : {}),
     createdAt: stamp,
   });
+
+  /** Демо-аккаунт общий для всех экспертов: память его сессии — в песочнице и в общую память филиала не попадает. */
+  const actorOf = (s: SessionRecord, tenantId: string, branchId: number, doctorId: number): MemoryActor => ({ tenantId, branchId, doctorId, ...(s.demo ? { sandbox: s.sid } : {}) });
+
+  /**
+   * Подсказка после правил движка. Порядок и права:
+   * 1) память выбора врача (и филиала) — только явные решения врачей, только совместимые с текстом услуги;
+   * 2) смысловой поиск BGE-M3 — только когда правила ничего не нашли и не было неоднозначности, только на тестовом стенде,
+   *    с порогом, отрывом от второго варианта и строгой проверкой уточнений. Иначе — только варианты для выбора врачом.
+   * Всё это — предложение: шаг уходит пациенту только после подтверждения врачом.
+   */
+  const enrich = async (d: StepDraft, tenant: Tenant, branchId: number, services: Service[], actor: MemoryActor) => {
+    const bookable = services.filter((x) => x.online !== false);
+    const memKey = memoryKey(d.kind, d.concept, d.quote);
+    const out: StepDraft & { engineServiceId: number | null; memKey: string } = { ...d, engineServiceId: d.match?.serviceId ?? null, memKey };
+    if (d.concept === 'manual') return out;
+    const mem = lookupMemory(store, actor, memKey, bookable, (svc) => serviceGuard(d.quote, svc, false), now(), {
+      quote: d.quote,
+      engineServiceId: d.match?.serviceId ?? null,
+      alternatives: (d.alternatives ?? []).map((a) => a.serviceId),
+    });
+    if (mem.suggestion) {
+      const m = mem.suggestion;
+      const prev = d.match && d.match.serviceId !== m.serviceId ? [{ serviceId: d.match.serviceId, serviceName: d.match.serviceName }] : [];
+      out.match = { serviceId: m.serviceId, serviceName: m.serviceName, branchId, confidence: m.confidence, method: 'learned', reason: m.reason };
+      out.alternatives = [...prev, ...(d.alternatives ?? []).filter((a) => a.serviceId !== m.serviceId)].slice(0, 5);
+      if (!out.alternatives.length) out.alternatives = undefined;
+      out.noMatchReason = undefined;
+      return out;
+    }
+    if (mem.conflict?.length && !d.match) {
+      const names = mem.conflict.map((x) => `«${x.serviceName}» (${x.doctors})`).join(', ');
+      out.alternatives = [...mem.conflict.map((x) => ({ serviceId: x.serviceId, serviceName: x.serviceName })), ...(d.alternatives ?? []).filter((a) => !mem.conflict!.some((x) => x.serviceId === a.serviceId))].slice(0, 5);
+      out.noMatchReason = `Врачи филиала выбирали по-разному: ${names}. Выберите услугу.`;
+      return out;
+    }
+    const engineRefusedAmbiguity = !d.match && (d.alternatives?.length ?? 0) > 1;
+    if (d.match || engineRefusedAmbiguity || !deps.semantic || deps.semantic.allowed(tenant.config)) return out;
+    const res = await deps.semantic.search(tenant.config, branchId, d.quote, bookable, { limit: 5, actor: actor.sandbox ?? `${actor.tenantId}:${actor.doctorId}`, guard: (svc) => serviceGuard(d.quote, svc, false) });
+    if (res.mode !== 'semantic') return out;
+    // Вид распознан, а услуги такого вида нет — модель только перечисляет варианты, сама не предлагает.
+    const mayPropose = !specificConcept(d.concept);
+    const ok = res.items.filter((x) => !x.incompatible);
+    const top = ok[0];
+    const second = ok[1]?.score ?? 0;
+    const topSvc = top && bookable.find((x) => x.id === top.serviceId);
+    if (mayPropose && top && topSvc && top.score >= SEMANTIC_POLICY.proposeTau && top.score - second >= SEMANTIC_POLICY.proposeMargin && !serviceGuard(d.quote, topSvc, true)) {
+      out.match = {
+        serviceId: top.serviceId,
+        serviceName: top.serviceName,
+        branchId,
+        confidence: Math.round(Math.min(0.8, top.score) * 100) / 100,
+        method: 'ai',
+        reason: `Правила не нашли услугу; ближайшая по смыслу (BGE-M3, сходство ${top.score.toFixed(2)}). Проверьте: похожая не значит та же.`,
+      };
+      out.noMatchReason = undefined;
+    }
+    const alts = ok.filter((x) => x.serviceId !== out.match?.serviceId).slice(0, 4).map((x) => ({ serviceId: x.serviceId, serviceName: x.serviceName }));
+    out.alternatives = alts.length ? alts : d.alternatives;
+    return out;
+  };
 
   const stepsOfProtocol = (tenantId: string, protocolId: string) =>
     store.values<StoredStep>(CARE_STEPS).filter((x) => x.tenantId === tenantId && x.protocolId === protocolId);
@@ -201,12 +272,16 @@ export function careRoutes(deps: CareDeps) {
     const protocolDate = todayAlmaty(Date.parse(protocol.createdAt));
     const drafts = extractSteps(protocol.sections, { date: protocolDate, title: protocol.title, specialty, services });
     const existing = stepsOfProtocol(tenant.config.id, protocol.id);
+    const actor = actorOf(s, tenant.config.id, protocol.branchId, doctor.userId);
     // Добавленные врачом вручную шаги повторный разбор не трогает.
     for (const old of existing) if (old.status === 'suggested' && !old.manual) store.delete(CARE_STEPS, old.id);
     const decided = existing.filter((x) => x.status !== 'suggested' || x.manual);
-    const same = (d: StepDraft, x: StoredStep) => x.concept === d.concept && x.suggested.serviceId === (d.match?.serviceId ?? null) && x.quote === d.quote;
+    const engineId = (x: StoredStep) => (x.suggested.engineServiceId !== undefined ? x.suggested.engineServiceId : x.suggested.serviceId);
+    const same = (d: StepDraft, x: StoredStep) => x.concept === d.concept && engineId(x) === (d.match?.serviceId ?? null) && x.quote === d.quote;
     const stamp = new Date(now()).toISOString();
-    const fresh = drafts.filter((d) => !decided.some((x) => same(d, x))).map((d) => toStored(d, protocol, doctor, protocolDate, stamp));
+    const open = drafts.filter((d) => !decided.some((x) => same(d, x)));
+    const enriched = await Promise.all(open.map((d) => enrich(d, tenant, protocol.branchId, services, actor)));
+    const fresh = enriched.map((d) => toStored(d, protocol, doctor, protocolDate, stamp));
     for (const st of fresh) store.set(CARE_STEPS, st.id, st);
     const list = [...decided, ...fresh].map(publicStep);
     return c.json(envelope(list, { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
@@ -283,6 +358,7 @@ export function careRoutes(deps: CareDeps) {
     const servicesCache = new Map<string, Service[]>();
     const out: StoredStep[] = [];
     const updates: StoredStep[] = [];
+    const before = new Map<string, StoredStep>();
     for (const raw of input) {
       const id = typeof raw?.id === 'string' ? raw.id : '';
       const step = store.get<StoredStep>(CARE_STEPS, id);
@@ -306,6 +382,23 @@ export function careRoutes(deps: CareDeps) {
       }
       if (next.dueFrom && next.dueTo && next.dueFrom > next.dueTo) throw badRequest('Начало срока позже окончания.');
       if (raw.dueFrom !== undefined || raw.dueTo !== undefined) next.dueReason = 'Срок выбран врачом.';
+      if (raw.condition !== undefined) {
+        // Снять условие можно только явным решением врача: шаг станет обязательным и сможет просрочиться.
+        if (raw.condition === null) {
+          if (next.condition) {
+            delete next.condition;
+            next.conditionClearedAt = stamp;
+          }
+        } else {
+          // Новое условие придумать нельзя: так можно было бы спрятать просроченный шаг из списка потерянных.
+          // Разрешено только вернуть исходное условие из протокола.
+          if (typeof raw.condition !== 'string' || !step.suggested.condition || raw.condition.trim() !== step.suggested.condition) {
+            throw badRequest('Условие можно только снять или вернуть исходное из протокола.');
+          }
+          next.condition = step.suggested.condition;
+          next.conditionClearedAt = undefined;
+        }
+      }
       if (raw.serviceId !== undefined) {
         if (raw.serviceId === null) {
           next.match = null;
@@ -328,15 +421,89 @@ export function careRoutes(deps: CareDeps) {
         next.title !== step.suggested.title ||
         (next.match?.serviceId ?? null) !== step.suggested.serviceId ||
         next.dueFrom !== step.suggested.dueFrom ||
-        next.dueTo !== step.suggested.dueTo;
+        next.dueTo !== step.suggested.dueTo ||
+        (next.condition ?? null) !== (step.suggested.condition ?? null);
       updates.push(next);
+      before.set(next.id, step);
     }
     // Всё проверено — сохраняем разом: ошибка в одном шаге не оставляет половину решений.
     for (const next of updates) {
       store.set(CARE_STEPS, next.id, next);
       out.push(next);
+      remember(s, next, before.get(next.id)!);
     }
     return c.json(envelope(out.map(publicStep), { source: 'local' }));
+  });
+
+  /**
+   * Память выбора: записываем только явное решение врача — услугу, выбранную вместо предложенной (или когда её не было),
+   * и подтверждённую подсказку памяти. Подтверждение собственного выбора движка не записываем: правила и так его повторят.
+   */
+  function remember(s: SessionRecord, st: StoredStep, prev: StoredStep) {
+    if (st.status !== 'confirmed' || st.manual || !st.memKey || !st.match) return;
+    // Повторное подтверждение того же решения — не новый выбор: счётчик не накручиваем.
+    if (prev.status === 'confirmed' && prev.match?.serviceId === st.match.serviceId) return;
+    const suggestedId = st.suggested.serviceId;
+    const wasLearned = st.match.method === 'learned' && st.match.serviceId === suggestedId;
+    const changed = st.match.serviceId !== suggestedId;
+    if (!wasLearned && !changed) return;
+    recordChoice(store, actorOf(s, st.tenantId, st.branchId, st.doctorId), st.memKey, {
+      at: st.decidedAt ?? new Date(now()).toISOString(),
+      serviceId: st.match.serviceId,
+      serviceName: st.match.serviceName,
+      quote: st.quote,
+      action: wasLearned ? 'accepted' : 'chosen',
+    });
+  }
+
+  /** «Мои соответствия»: что помнится и почему. Демо-аккаунт видит только память своей сессии. */
+  r.get('/doctor/memory', sessions.require('doctor'), (c) => {
+    const s = sessionOf(c);
+    const branchId = Number(c.req.query('branchId'));
+    const { doctor, tenant } = doctorInBranch(s, branchId);
+    const list: DoctorMemoryEntry[] = listMemory(store, actorOf(s, tenant.config.id, branchId, doctor.userId), now());
+    return c.json(envelope(list, { source: 'local', tenantId: tenant.config.id, branchId }));
+  });
+
+  /** Забыть выбор: память перестаёт предлагать эту услугу, история остаётся для разбора. */
+  r.post('/doctor/memory/forget', sessions.require('doctor'), async (c) => {
+    const s = sessionOf(c);
+    const body = (await c.req.json().catch(() => null)) as { branchId?: unknown; key?: unknown } | null;
+    const branchId = Number(body?.branchId);
+    const key = typeof body?.key === 'string' ? body.key : '';
+    if (!key || key.length > 300) throw badRequest('Неверный ключ.');
+    const { doctor, tenant } = doctorInBranch(s, branchId);
+    const forgotten = forgetChoice(store, actorOf(s, tenant.config.id, branchId, doctor.userId), key, new Date(now()).toISOString());
+    return c.json(envelope({ forgotten }, { source: 'local', tenantId: tenant.config.id, branchId }));
+  });
+
+  /**
+   * Поиск услуги в окне «Другая услуга». С моделью — по смыслу и словам, без неё — по словам (причину показываем).
+   * stepId — шаг врача: услуги, не совместимые с его рекомендацией, уходят в конец с причиной.
+   */
+  r.get('/doctor/services/search', sessions.require('doctor'), async (c) => {
+    const s = sessionOf(c);
+    const branchId = Number(c.req.query('branchId'));
+    const q = (c.req.query('q') ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim();
+    if (!q || Array.from(q).length > SEMANTIC_POLICY.queryMaxChars) throw badRequest('Запрос: от 1 до 200 символов.');
+    const { doctor, tenant } = doctorInBranch(s, branchId);
+    const stepId = c.req.query('stepId');
+    let quote: string | null = null;
+    if (stepId) {
+      const st = store.get<StoredStep>(CARE_STEPS, stepId);
+      if (!st || st.tenantId !== tenant.config.id || st.doctorId !== doctor.userId || st.branchId !== branchId) throw notFound('Шаг не найден.');
+      quote = st.manual ? null : st.quote;
+    }
+    const services = (await branchServices(tenant, branchId)).filter((x) => x.online !== false);
+    const guard = quote ? (svc: Service) => serviceGuard(quote!, svc, false) : undefined;
+    // Без модели тот же поиск работает по словам и честно говорит почему.
+    const res = await (deps.semantic ?? new SemanticSearch({ store, provider: null, now })).search(tenant.config, branchId, q, services, { limit: 8, guard, actor: s.sid });
+    const out: ServiceSearchResult = {
+      items: res.items.map((x) => ({ serviceId: x.serviceId, serviceName: x.serviceName, score: Math.round(x.score * 100) / 100, ...(x.incompatible ? { incompatible: x.incompatible } : {}) })),
+      mode: res.mode,
+      ...(res.fallbackReason ? { fallbackReason: res.fallbackReason } : {}),
+    };
+    return c.json(envelope(out, { source: 'local', tenantId: tenant.config.id, branchId }));
   });
 
   /** План пациента: только подтверждённые врачом шаги его карточек, статус — по живому журналу. */
@@ -392,6 +559,7 @@ export function careRoutes(deps: CareDeps) {
     const soon = new Date(Date.parse(today) + 7 * 86400_000).toISOString().slice(0, 10);
     const rows: CareGapRow[] = [];
     for (const { step, live } of out) {
+      if (step.condition) continue; // условный шаг — не потерянный визит, пока условие не наступило
       if (live.status !== 'overdue' && !(live.status === 'confirmed' && step.dueTo && step.dueTo <= soon)) continue;
       const p = ((await tenant.client.get<RawPatient[]>('patients', { id: step.patientId, limit: 5 }, TTL.reference)).Data ?? []).find((x) => x.id === step.patientId);
       const daysOverdue = step.dueTo ? Math.round((Date.parse(today) - Date.parse(step.dueTo)) / 86400_000) : 0;
@@ -425,7 +593,8 @@ export function careRoutes(deps: CareDeps) {
     const pct = (a: number, b: number) => (b === 0 ? 0 : Math.round((100 * a) / b));
     const booked = out.filter((o) => o.live.status === 'booked' || o.live.status === 'done');
     const done = out.filter((o) => o.live.status === 'done');
-    const open = new Set(out.filter((o) => o.live.status === 'confirmed' || o.live.status === 'overdue').map((o) => o.step.patientId));
+    const open = new Set(out.filter((o) => !o.step.condition && (o.live.status === 'confirmed' || o.live.status === 'overdue')).map((o) => o.step.patientId));
+    const conditional = out.filter((o) => o.step.condition && o.live.status === 'confirmed').length;
     const repeatDone = done.filter((o) => o.step.kind === 'follow_up').length;
     const matchedConfirmed = confirmed.filter((x) => x.match);
     // Динамика: визиты по шагам, состоявшиеся за последние 30 дней и за 30 дней до них.
@@ -440,7 +609,8 @@ export function careRoutes(deps: CareDeps) {
       { key: 'done', label: 'Выполнено', value: done.length, unit: 'шт', basis: 'measured', formula: 'Визит по шагу состоялся: отметка «пришёл» в MyDoc после подписи протокола.' },
       { key: 'repeat_visits', label: 'Повторные приёмы состоялись', value: repeatDone, unit: 'шт', basis: 'measured', formula: 'Шаги «повторный приём», по которым пациент пришёл.' },
       { key: 'open_routes', label: 'Пациентов с незавершённым маршрутом', value: open.size, unit: 'шт', basis: 'measured', formula: 'Пациенты, у которых есть отправленный шаг без записи и без визита.' },
-      { key: 'overdue', label: 'Просрочено без записи', value: count('overdue'), unit: 'шт', basis: 'measured', formula: 'Срок прошёл, записи на услугу шага в журнале нет.' },
+      { key: 'overdue', label: 'Просрочено без записи', value: count('overdue'), unit: 'шт', basis: 'measured', formula: 'Срок прошёл, записи на услугу шага в журнале нет. Условные шаги сюда не входят.' },
+      { key: 'conditional', label: 'Условных шагов ждут условия', value: conditional, unit: 'шт', basis: 'measured', formula: 'Шаги вида «если … — …» без записи. Не считаются просроченными: наступило ли условие, решает врач и пациент.' },
       { key: 'done_last30', label: 'Выполнено за 30 дней', value: last30, unit: 'шт', basis: 'measured', formula: `Визиты по шагам за последние 30 дней. За предыдущие 30 дней: ${prev30}.` },
       { key: 'steps_suggested', label: 'Шагов предложено разбором', value: all.length, unit: 'шт', basis: 'measured', formula: 'Шаги, найденные в подписанных протоколах (без добавленных вручную).' },
       { key: 'accepted_as_is', label: 'Принято без правок', value: pct(confirmed.filter((x) => !x.edited).length, decided.length), unit: '%', basis: 'measured', formula: 'Подтверждено без изменений ÷ все ваши решения (подтверждено + отклонено).' },

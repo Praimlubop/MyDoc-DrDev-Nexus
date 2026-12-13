@@ -44,11 +44,11 @@ export class Store {
   }
 
   /** Удаляет записи, для которых predicate вернул true. */
-  prune<T>(collection: string, predicate: (v: T) => boolean): number {
+  prune<T>(collection: string, predicate: (v: T, key: string) => boolean): number {
     const c = this.col(collection);
     let n = 0;
     for (const [k, v] of Object.entries(c)) {
-      if (predicate(v as T)) {
+      if (predicate(v as T, k)) {
         delete c[k];
         n++;
       }

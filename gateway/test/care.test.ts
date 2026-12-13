@@ -3,6 +3,7 @@ import { createApp } from '../src/app.ts';
 import { Store } from '../src/core/store.ts';
 import { TENANTS, TenantRegistry } from '../src/core/tenants.ts';
 import { MyDocClient } from '../src/mydoc/client.ts';
+import type { EmbeddingProvider } from '../src/care/semantic.ts';
 
 // Синтетические данные: телефоны, имена и тексты протоколов выдуманы.
 const SECRET = 'z'.repeat(32);
@@ -32,6 +33,7 @@ const jr = (id: number, patientId: number, master: number, day: number, status: 
 const bsvc = (id: number, name: string, cost: number) => ({ id, cat_id: 1, branch_id: 2, name, cost, minCost: cost, maxCost: cost, duration: 1800, isonline: 1, status: 1, slots_count: 5, max_window: 30, first_date: null });
 
 let seeings: ReturnType<typeof seeing>[];
+let extraServices: ReturnType<typeof bsvc>[] = [];
 const requests: string[] = [];
 let payments: Array<{ id: number; client_id: number; record_id: number | null; money: number }> = [];
 let journal: ReturnType<typeof jr>[];
@@ -63,7 +65,7 @@ function fakeFetch(): typeof fetch {
       );
     }
     if (path === 'journalpayments') data = payments.filter((p) => !q.get('client_id') || String(p.client_id) === q.get('client_id'));
-    if (path === 'bookingservices') data = { categories: [], services: [bsvc(9419, 'ОАК', 2500), bsvc(9487, 'Консультация кардиолога', 12000), bsvc(9370, 'Консультация врача терапевта', 9000)] };
+    if (path === 'bookingservices') data = { categories: [], services: [bsvc(9419, 'ОАК', 2500), bsvc(9487, 'Консультация кардиолога', 12000), bsvc(9370, 'Консультация врача терапевта', 9000), ...extraServices] };
     if (path === 'users') data = [{ id: 437, fullname: 'Врач Синтетический', username: DOCTOR }];
     if (path === 'userpositions') data = [{ id: 1, user_id: 437, pos_id: '5', branch_id: 2 }];
     if (path === 'positions') data = [{ id: 5, branch_id: 2, name: 'Кардиолог' }];
@@ -73,11 +75,11 @@ function fakeFetch(): typeof fetch {
   };
 }
 
-function makeApp() {
+function makeApp(embeddings: EmbeddingProvider | null = null) {
   const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, TENANTS, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch(), now: () => nowMs }));
   const app = createApp(
     { SESSION_SECRET: SECRET, DEMO_MODE: '1', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: [OWNER, OTHER, DOCTOR].join(',') },
-    { registry, store: new Store(), now: () => nowMs },
+    { registry, store: new Store(), now: () => nowMs, embeddings },
   );
   const call = async (method: string, path: string, token?: string, body?: unknown) => {
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
@@ -94,6 +96,7 @@ function makeApp() {
 
 beforeEach(() => {
   nowMs = (D0 + 12 * 3600) * 1000;
+  extraServices = [];
   seeings = [
     seeing(701, 3001, 'ОАК через 2 недели. Консультация терапевта. Аторвастатин 20 мг 1 раз в день.'),
     seeing(703, 3002, 'ОАК через месяц'),
@@ -277,5 +280,100 @@ describe('шаги после приёма (C-06/C-07)', () => {
     paymentCalls = requests.filter((p) => p === 'journalpayments').length;
     expect(paymentCalls).toBe(0); // платежи даже не запрашиваются
     payments = [];
+  });
+
+  it('условный шаг не просрочивается и не попадает в потерянные; снять условие можно только явно', async () => {
+    seeings[0] = seeing(701, 3001, 'При повышении давления — ОАК через 2 недели.');
+    const { res, login, call, doc } = await suggested();
+    const [lab] = res.json.data;
+    expect(lab).toMatchObject({ condition: 'При повышении давления', dueTo: '2030-01-22' });
+    // Подтверждение врачом не означает, что условие выполнено: шаг остаётся условным.
+    const ok = await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed' }] });
+    expect(ok.json.data[0].condition).toBe('При повышении давления');
+    nowMs = (DAY('2030-01-25') + 12 * 3600) * 1000;
+    const pat = await login('patient', OWNER);
+    expect((await call('GET', '/patient/care-steps', pat)).json.data[0]).toMatchObject({ status: 'confirmed', condition: 'При повышении давления' });
+    const doc2 = await login('doctor', DOCTOR);
+    expect((await call('GET', '/doctor/care-gaps?branchId=2', doc2)).json.data).toEqual([]);
+    let m = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc2)).json.data.map((x: any) => [x.key, x.value]));
+    expect([m.overdue, m.conditional, m.open_routes]).toEqual([0, 1, 0]);
+    // Пустое условие — ошибка; null — врач явно сделал шаг обязательным, теперь срок работает.
+    expect((await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', condition: '  ' }] })).status).toBe(400);
+    // Новое условие придумать нельзя — иначе просроченный шаг можно спрятать из потерянных.
+    expect((await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', condition: 'Если захочет' }] })).status).toBe(400);
+    const made = await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', condition: null }] });
+    expect(made.json.data[0].condition).toBeUndefined();
+    tick();
+    expect((await call('GET', '/patient/care-steps', pat)).json.data[0].status).toBe('overdue');
+    expect((await call('GET', '/doctor/care-gaps?branchId=2', doc2)).json.data).toHaveLength(1);
+    m = Object.fromEntries((await call('GET', '/clinic/metrics?branchId=2', doc2)).json.data.map((x: any) => [x.key, x.value]));
+    expect([m.overdue, m.conditional]).toEqual([1, 0]);
+  });
+
+  it('память выбора: учится на явном выборе врача, объясняет подсказку, изолирует демо-сессии, забывает по просьбе', async () => {
+    extraServices = [bsvc(9421, 'Общий анализ крови развёрнутый (5-diff)', 3000)];
+    seeings.push(seeing(704, 3001, 'ОАК через месяц.'));
+    const { res, call, login, doc } = await suggested();
+    const lab = res.json.data.find((s: any) => s.kind === 'lab');
+    expect(lab.match?.method).not.toBe('learned');
+    // Подтверждение предложенного не записывается — только выбор другой услуги.
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed', serviceId: 9421 }] });
+    const next = (await call('POST', '/doctor/protocols/mydoc:704/care-steps/suggest', doc)).json.data.find((s: any) => s.kind === 'lab');
+    expect(next.match).toMatchObject({ serviceId: 9421, method: 'learned' });
+    expect(next.match.reason).toMatch(/Вы выбирали эту услугу/);
+    const mem = (await call('GET', '/doctor/memory?branchId=2', doc)).json.data;
+    expect(mem).toHaveLength(1);
+    expect(mem[0]).toMatchObject({ serviceId: 9421, count: 1, clinic: 'personal_only', quote: 'ОАК через 2 недели' });
+    // Повторное подтверждение того же решения счётчик не накручивает.
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed', serviceId: 9421 }] });
+    expect((await call('GET', '/doctor/memory?branchId=2', doc)).json.data[0].count).toBe(1);
+    // Другой эксперт на том же демо-аккаунте этой памяти не видит.
+    const other = await login('doctor', DOCTOR);
+    const fresh = (await call('POST', '/doctor/protocols/mydoc:704/care-steps/suggest', other)).json.data.find((s: any) => s.kind === 'lab');
+    expect(fresh.match?.method).not.toBe('learned');
+    expect((await call('GET', '/doctor/memory?branchId=2', other)).json.data).toEqual([]);
+    // Забыть: подсказка исчезает. Чужой филиал — 404, пациенту — 403.
+    expect((await call('POST', '/doctor/memory/forget', doc, { branchId: 77, key: mem[0].key })).status).toBe(404);
+    expect((await call('POST', '/doctor/memory/forget', doc, { branchId: 2, key: mem[0].key })).json.data).toEqual({ forgotten: true });
+    const after = (await call('POST', '/doctor/protocols/mydoc:704/care-steps/suggest', doc)).json.data.find((s: any) => s.kind === 'lab');
+    expect(after.match?.method).not.toBe('learned');
+    const pat = await login('patient', OWNER);
+    expect((await call('GET', '/doctor/memory?branchId=2', pat)).status).toBe(403);
+  });
+
+  it('поиск услуги без модели работает по словам и говорит почему; шаг чужого филиала — 404', async () => {
+    const { res, call, doc, login } = await suggested();
+    const r = await call('GET', '/doctor/services/search?branchId=2&q=' + encodeURIComponent('анализ крови') + '&stepId=' + encodeURIComponent(res.json.data[0].id), doc);
+    expect(r.status).toBe(200);
+    expect(r.json.data.mode).toBe('lexical');
+    expect(r.json.data.fallbackReason).toMatch(/модель не подключена/);
+    expect(r.json.data.items[0].serviceId).toBe(9419);
+    expect((await call('GET', '/doctor/services/search?branchId=2&q=', doc)).status).toBe(400);
+    expect((await call('GET', '/doctor/services/search?branchId=2&q=x&stepId=step:nope', doc)).status).toBe(404);
+    const pat = await login('patient', OWNER);
+    expect((await call('GET', '/doctor/services/search?branchId=2&q=x', pat)).status).toBe(403);
+  });
+
+  it('смысловая подсказка: только когда правила ничего не нашли, с объяснением; подтверждает врач', async () => {
+    extraServices = [bsvc(9431, 'Денситометрия (рентгеновская остеоденситометрия)', 15000), bsvc(9432, 'Кальций ионизированный', 2000)];
+    seeings[0] = seeing(701, 3001, 'Сдать кровь на кальций через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
+    // Фальшивая модель: «кость» и «денситометрия» — одно направление, всё остальное — другое. Во внешний сервис ничего не уходит.
+    let calls = 0;
+    const fake: EmbeddingProvider = { model: 'fake', embed: async (texts) => (calls++, texts.map((x) => (/кальц/iu.test(x) ? [1, 0, 0] : /рентген/iu.test(x) ? [0, 1, 0] : [0, 0, 1]))) };
+    const ctx = makeApp(fake);
+    const doc = await ctx.login('doctor', DOCTOR);
+    const steps = (await ctx.call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', doc)).json.data;
+    const ca = steps.find((s: any) => /кальций/u.test(s.quote));
+    const xray = steps.find((s: any) => /снимок/u.test(s.quote));
+    const lab = steps.find((s: any) => s.kind === 'lab');
+    expect(ca.match).toMatchObject({ serviceId: 9432, method: 'ai' });
+    expect(ca.match.reason).toMatch(/похожая не значит та же/);
+    expect(ca.status).toBe('suggested');
+    // Рентгенографии в прайсе нет: «рентгеновская денситометрия» близка по смыслу, но модель её не предлагает — только вариант для врача.
+    expect(xray.match).toBeNull();
+    expect(xray.alternatives?.map((a: any) => a.serviceId)).toContain(9431);
+    // Правила нашли услугу сами — модель её не трогает.
+    expect(lab.match).toMatchObject({ serviceId: 9419, method: expect.not.stringMatching(/ai|learned/) });
+    expect(calls).toBeGreaterThan(0);
   });
 });

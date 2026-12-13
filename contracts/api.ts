@@ -448,7 +448,42 @@ export interface ServiceMatch {
   branchId: number;
   /** 0..1 */
   confidence: number;
-  method: 'exact' | 'rules' | 'fuzzy' | 'ai';
+  /**
+   * exact — выбрал врач; rules/fuzzy — правила движка; learned — память выбора врача или филиала;
+   * ai — семантический поиск (BGE-M3), только на тестовом стенде. Любой вариант подтверждает врач.
+   */
+  method: 'exact' | 'rules' | 'fuzzy' | 'ai' | 'learned';
+  /** Почему предложена эта услуга — для врача: «Вы выбирали её для такой рекомендации 3 раза…». */
+  reason?: string;
+}
+
+/** Запомненный выбор врача: экран «Мои соответствия». Память — не обучение нейросети, а явные решения врача. */
+export interface DoctorMemoryEntry {
+  key: string;
+  serviceId: number;
+  serviceName: string;
+  /** Цитата рекомендации, на которой врач выбрал услугу. */
+  quote: string;
+  /** Сколько раз подряд врач выбирал эту услугу. */
+  count: number;
+  lastAt: string;
+  /** agrees — так же выбирают другие врачи филиала; conflict — другие выбирают иначе; personal_only — только вы. */
+  clinic: 'agrees' | 'conflict' | 'personal_only';
+}
+
+/** Поиск услуги в окне «Другая услуга». */
+export interface ServiceSearchItem {
+  serviceId: number;
+  serviceName: string;
+  score: number;
+  /** Услуга не совпадает с рекомендацией по проверкам движка (анатомия, материал, тип процедуры) — в конце списка. */
+  incompatible?: string;
+}
+export interface ServiceSearchResult {
+  items: ServiceSearchItem[];
+  /** semantic — с моделью BGE-M3; lexical — по словам. */
+  mode: 'semantic' | 'lexical';
+  fallbackReason?: string;
 }
 
 export interface CareStep {
@@ -655,7 +690,10 @@ export const ROUTES = {
   addStep: 'POST /v1/doctor/protocols/:id/care-steps', // {title, kind, serviceId?: number|null, dueTo?: ISODate|null} → CareStep (suggested, quote «Добавлено врачом»)
   protocolSteps: 'GET /v1/doctor/protocols/:id/care-steps', // CareStep[] — все шаги протокола с решениями врача
   skippedFragments: 'GET /v1/doctor/protocols/:id/care-steps/skipped', // SkippedFragment[] — что не стало шагом и почему (отменено, выполнено, анамнез, отказ, условие)
-  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null}]} → CareStep[]
+  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null, condition?: string|null}]} → CareStep[]; condition: null — врач явно снял условие
+  doctorMemory: 'GET /v1/doctor/memory?branchId=', // DoctorMemoryEntry[] — личная память выбора услуг (в демо — только эта сессия)
+  forgetMemory: 'POST /v1/doctor/memory/forget', // {branchId, key} → {forgotten: boolean}
+  serviceSearch: 'GET /v1/doctor/services/search?branchId=&q=&stepId=', // ServiceSearchResult; stepId — проверить совместимость с рекомендацией шага
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
   clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
 

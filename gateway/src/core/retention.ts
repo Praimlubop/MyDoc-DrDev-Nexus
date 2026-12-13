@@ -5,6 +5,7 @@
  * Не трогаем: пароли (хеши), протоколы врача, шаги плана, имитацию оплаты — это данные пользователей.
  */
 import type { Store } from './store.ts';
+import { pruneMemory } from '../care/memory.ts';
 
 const HOUR = 3600_000;
 
@@ -19,6 +20,10 @@ export function pruneExpired(store: Store, now: number): number {
   n += store.prune<{ exp: number }>('usedTickets', (v) => v.exp < now);
   n += store.prune<{ times?: number[] }>('demoWrites', (v) => !v.times?.some((t) => t > now - HOUR));
   n += store.prune<{ exp: number }>('docLinks', (v) => v.exp < now);
+  // Память выбора врача: события старше года и песочницы закончившихся демо-сессий.
+  n += pruneMemory(store, now, (sid) => !!store.get('sessions', sid));
+  // Учёт расхода модели — 14 дней.
+  n += store.prune<unknown>('aiUsage', (_v, day) => Date.parse(day) < now - 14 * 24 * HOUR);
   return n;
 }
 

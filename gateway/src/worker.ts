@@ -6,6 +6,7 @@
  * простой и повторное развёртывание. Код шлюза тот же, что в Node (`createApp`), меняется только хранение.
  */
 import { createApp } from './app.ts';
+import { workersAiProvider, type AiBinding } from './care/semantic.ts';
 import { Store, type Collection } from './core/store.ts';
 import type { Env } from './core/tenants.ts';
 
@@ -22,7 +23,7 @@ interface DurableNamespace {
   idFromName(name: string): unknown;
   get(id: unknown): { fetch(request: Request): Promise<Response> };
 }
-type WorkerEnv = Record<string, string | DurableNamespace | undefined> & { GATEWAY?: DurableNamespace };
+type WorkerEnv = Record<string, string | DurableNamespace | AiBinding | undefined> & { GATEWAY?: DurableNamespace; AI?: AiBinding };
 
 /** Строка SQLite ограничена 2 МБ; кириллица — до 2 байт на символ, поэтому режем с запасом. */
 const CHUNK = 400_000;
@@ -54,7 +55,8 @@ export class Gateway {
     });
     // В env есть привязки (объекты), шлюзу нужны только строки.
     const vars: Env = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => typeof e[1] === 'string'));
-    this.app = createApp(vars, { store: this.store });
+    // Workers AI (BGE-M3) — только для клиник тестового стенда; без привязки подбор работает без модели.
+    this.app = createApp(vars, { store: this.store, embeddings: env.AI ? workersAiProvider(env.AI) : null });
   }
 
   async fetch(request: Request): Promise<Response> {
