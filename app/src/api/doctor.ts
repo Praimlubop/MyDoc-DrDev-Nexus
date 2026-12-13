@@ -1,6 +1,6 @@
 /** Запросы кабинета врача. Права проверяет шлюз; приложение передаёт только филиал и номера из своих же ответов. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, SkippedFragment } from '../../../contracts/api';
+import type { Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment } from '../../../contracts/api';
 import { api } from './client';
 
 export type VisitState = NonNullable<Appointment['visitState']>;
@@ -18,6 +18,8 @@ export const dk = {
   services: (branchId: number) => ['doctor', 'services', branchId] as const,
   gaps: (branchId: number) => ['doctor', 'gaps', branchId] as const,
   metrics: (branchId: number) => ['doctor', 'metrics', branchId] as const,
+  memory: (branchId: number) => ['doctor', 'memory', branchId] as const,
+  search: (branchId: number, q: string, stepId: string | null) => ['doctor', 'search', branchId, q, stepId] as const,
 };
 
 /** Решение врача по одному шагу. Поля правок передаём, только если врач их изменил. */
@@ -28,6 +30,8 @@ export interface StepDecision {
   dueFrom?: ISODate | null;
   dueTo?: ISODate | null;
   serviceId?: number | null;
+  /** null — врач явно снял условие: шаг станет обязательным. */
+  condition?: string | null;
 }
 
 export function useDoctorBranches() {
@@ -153,6 +157,7 @@ export function useConfirmSteps(protocolId: string, branchId: number) {
       void qc.invalidateQueries({ queryKey: dk.steps(protocolId) });
       void qc.invalidateQueries({ queryKey: dk.gaps(branchId) });
       void qc.invalidateQueries({ queryKey: dk.metrics(branchId) });
+      void qc.invalidateQueries({ queryKey: dk.memory(branchId) });
     },
   });
 }
@@ -188,4 +193,35 @@ export function useClinicMetrics(branchId: number | null) {
 /** Значения формы → разделы шаблона. */
 export function toSections(template: ProtocolTemplate, values: Record<string, string>): ProtocolSection[] {
   return template.sections.map((s) => ({ ...s, fields: s.fields.map((f) => ({ ...f, value: values[f.key] ?? '' })) }));
+}
+
+/** Поиск услуги в окне «Другая услуга»: по смыслу (на тестовом стенде) или по словам. */
+export function useServiceSearch(branchId: number, q: string, stepId: string | null, enabled: boolean) {
+  const query = q.trim();
+  return useQuery({
+    queryKey: dk.search(branchId, query, stepId),
+    queryFn: () =>
+      api.get<ServiceSearchResult>(`/doctor/services/search?branchId=${branchId}&q=${encodeURIComponent(query)}${stepId ? `&stepId=${encodeURIComponent(stepId)}` : ''}`),
+    enabled: enabled && query.length >= 2,
+    staleTime: 5 * 60_000,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** «Память выбора услуг»: что шлюз помнит из ваших решений в этом филиале. */
+export function useDoctorMemory(branchId: number | null) {
+  return useQuery({
+    queryKey: dk.memory(branchId ?? 0),
+    queryFn: () => api.get<DoctorMemoryEntry[]>(`/doctor/memory?branchId=${branchId}`),
+    enabled: !!branchId,
+    staleTime: 60_000,
+  });
+}
+
+export function useForgetMemory(branchId: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => api.post<{ forgotten: boolean }>('/doctor/memory/forget', { branchId, key }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: dk.memory(branchId) }),
+  });
 }

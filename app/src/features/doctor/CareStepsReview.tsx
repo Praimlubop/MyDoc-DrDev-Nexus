@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CareStep, CareStepKind, ISODate, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { ApiError } from '../../api/client';
-import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
+import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
 import { addDays, dayMonth } from '../../ui/format';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { colors, font, radius, space } from '../../ui/theme';
@@ -23,7 +23,8 @@ const METHOD: Record<string, string> = {
   exact: 'точное совпадение с прайсом',
   rules: 'подобрано по правилам',
   fuzzy: 'похожее название — проверьте',
-  ai: 'подобрано моделью — проверьте',
+  ai: 'близко по смыслу (модель BGE-M3) — проверьте',
+  learned: 'по вашим прошлым решениям',
 };
 
 /** Быстрые сроки от даты протокола: на телефоне удобнее, чем календарь. */
@@ -44,6 +45,8 @@ interface Draft {
   dueFrom: ISODate | null;
   dueTo: ISODate | null;
   dueEdited: boolean;
+  /** Шаг остаётся условным. Снять условие — только явное решение врача. */
+  conditional: boolean;
 }
 
 function draftOf(s: CareStep): Draft {
@@ -55,6 +58,7 @@ function draftOf(s: CareStep): Draft {
     dueFrom: s.dueFrom,
     dueTo: s.dueTo,
     dueEdited: false,
+    conditional: !!s.condition,
   };
 }
 
@@ -106,6 +110,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
         out.dueFrom = d.dueFrom;
         out.dueTo = d.dueTo;
       }
+      if (s.condition && !d.conditional) out.condition = null;
       return out;
     });
     const n = decisions.filter((d) => d.status === 'confirmed').length;
@@ -347,10 +352,22 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
   const [editDue, setEditDue] = useState(false);
   const [q, setQ] = useState('');
   const services = useBranchServices(step.branchId, pickService);
-  const options = (services.data?.data.services ?? [])
+  // От двух букв ищет шлюз: по смыслу и словам (на тестовом стенде) или только по словам; несовместимые с рекомендацией — в конце с причиной.
+  // Запрос уходит через 300 мс после последней буквы, а не на каждую.
+  const [typed, setTyped] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setTyped(q), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  const search = useServiceSearch(step.branchId, typed, step.quote === 'Добавлено врачом' ? null : step.id, pickService);
+  const searching = typed.trim().length >= 2;
+  const local = (services.data?.data.services ?? [])
     .filter((x) => x.online !== false)
     .filter((x) => !q.trim() || x.name.toLowerCase().includes(q.trim().toLowerCase()))
-    .slice(0, 12);
+    .slice(0, 12)
+    .map((x) => ({ serviceId: x.id, serviceName: x.name, incompatible: undefined as string | undefined }));
+  const found = search.data?.data;
+  const options = searching && found ? found.items : local;
   const changedService = draft.serviceId !== (step.match?.serviceId ?? null);
   const off = !draft.include;
 
@@ -372,7 +389,18 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
 
       <Text style={styles.quote}>{step.quote === 'Добавлено врачом' ? 'Добавлено вами вручную' : `Из протокола: «${step.quote}»`}</Text>
       {step.condition ? (
-        <Text style={styles.condition}>Условный шаг: «{step.condition}». Пациент увидит его с этим условием, а не как обязательное действие.</Text>
+        <View style={styles.condBox}>
+          <Text style={styles.condition}>
+            {draft.conditional
+              ? `Условный шаг: «${step.condition}». Пациент увидит его с этим условием. Подтверждение не означает, что условие наступило: шаг не станет просроченным и не попадёт в список потерянных.`
+              : `Условие «${step.condition}» снято: пациент увидит шаг как обязательный, срок будет отслеживаться.`}
+          </Text>
+          {!off ? (
+            <Pressable onPress={() => onChange({ conditional: !draft.conditional })} accessibilityRole="button" hitSlop={6}>
+              <Text style={styles.link}>{draft.conditional ? 'Условие уже выполнено — сделать обязательным' : 'Вернуть условие'}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {!off ? (
@@ -398,18 +426,19 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
                 <Text style={styles.warn}>{step.noMatchReason ?? 'Услугу подберёт администратор.'}</Text>
               )}
               {draft.serviceId && step.match && !changedService ? (
-                <Text style={font.small}>
+                <Text style={[font.small, (step.match.method === 'ai' || step.match.method === 'fuzzy') && styles.warnSmall]}>
                   {METHOD[step.match.method] ?? ''}
                   {step.match.method === 'fuzzy' ? ` (${Math.round(step.match.confidence * 100)}%)` : ''}
                 </Text>
               ) : null}
+              {draft.serviceId && step.match?.reason && !changedService ? <Text style={font.small}>{step.match.reason}</Text> : null}
               {changedService ? <Text style={font.small}>выбрано врачом</Text> : null}
             </View>
           </View>
 
           {step.alternatives?.length && (!changedService || step.alternatives.some((a) => a.serviceId === draft.serviceId)) ? (
             <View style={styles.chips}>
-              <Text style={font.small}>Подходит несколько — выберите:</Text>
+              <Text style={font.small}>{step.match ? 'Другие варианты:' : 'Подходит несколько — выберите:'}</Text>
               {step.alternatives.map((a) => {
                 const on = draft.serviceId === a.serviceId;
                 return (
@@ -450,20 +479,26 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
           {pickService ? (
             <View style={styles.picker}>
               <TextInput value={q} onChangeText={setQ} placeholder="Поиск по прайсу филиала" placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel="Поиск услуги" />
-              {services.isPending ? <ActivityIndicator color={colors.primary} /> : null}
-              {options.map((x) => (
+              {services.isPending || (searching && search.isFetching && !found) ? <ActivityIndicator color={colors.primary} /> : null}
+              {searching && found ? (
+                <Text style={font.small}>{found.mode === 'semantic' ? 'Поиск по смыслу и словам (BGE-M3, синтетические данные стенда).' : found.fallbackReason ?? 'Поиск по словам.'}</Text>
+              ) : null}
+              {searching && search.isError ? <Text style={styles.warn}>Поиск недоступен — показываем совпадения по названию.</Text> : null}
+              {(searching && search.isError ? local : options).map((x) => (
                 <Pressable
-                  key={x.id}
+                  key={x.serviceId}
                   style={styles.option}
                   onPress={() => {
-                    onChange({ serviceId: x.id, serviceName: x.name });
+                    onChange({ serviceId: x.serviceId, serviceName: x.serviceName });
                     setPickService(false);
                   }}
                   accessibilityRole="button"
                 >
-                  <Text style={font.body}>{x.name}</Text>
+                  <Text style={[font.body, x.incompatible && styles.muted]}>{x.serviceName}</Text>
+                  {x.incompatible ? <Text style={styles.warnSmall}>Не совпадает с рекомендацией: {x.incompatible}</Text> : null}
                 </Pressable>
               ))}
+              {searching && found && found.items.length === 0 ? <Text style={font.small}>Ничего не найдено. Попробуйте другое слово.</Text> : null}
               <Pressable
                 style={styles.option}
                 onPress={() => {
@@ -510,6 +545,9 @@ const styles = StyleSheet.create({
   struck: { textDecorationLine: 'line-through', color: colors.textMuted },
   quote: { fontSize: 13, color: colors.textMuted, fontStyle: 'italic' },
   condition: { fontSize: 13, color: colors.warning },
+  condBox: { gap: 4 },
+  warnSmall: { fontSize: 12, color: colors.warning },
+  muted: { color: colors.textMuted },
   skipped: { gap: space.sm },
   skipRow: { flexDirection: 'row', gap: space.sm, alignItems: 'flex-start' },
   skipPill: { minWidth: 112, textAlign: 'center' },
