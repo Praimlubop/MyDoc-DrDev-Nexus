@@ -91,7 +91,7 @@ export function templateFrom(p: Protocol, specialty: string): ProtocolTemplate {
       type: f.type,
       ...(f.options ? { options: f.options } : {}),
       ...(f.unit ? { unit: f.unit } : {}),
-      required: false,
+      required: isRequiredField(s.title, f, i === s.fields.findIndex((x) => TEXT_LIKE(x.type))),
       value: '',
     })),
   }));
@@ -166,6 +166,25 @@ function cleanValue(v: unknown, multiline: boolean): string {
  * Заполнение шаблона значениями врача. Структуру берём только из шаблона: лишние поля и разделы из запроса
  * отбрасываются, подписи и типы подменить нельзя. Выбор — только из вариантов, число — только число.
  */
+/**
+ * R37: обязательные поля протокола — диагноз (поле МКБ или «Диагноз») и заключение/рекомендации.
+ * В конструкторе MyDoc признака обязательности нет, поэтому правило задаёт шлюз. Черновик сохраняется без них, подпись — нет.
+ */
+const REQUIRED_NAME = /^(диагноз|заключени|рекомендаци)/i;
+const TEXT_LIKE = (t: string) => t === 'textarea' || t === 'text' || t === 'mkb';
+export function isRequiredField(sectionTitle: string, f: { label: string; type: string }, firstTextInSection = false): boolean {
+  if (f.type === 'mkb') return true;
+  if (!TEXT_LIKE(f.type)) return false;
+  // Поле с таким названием или первое текстовое поле раздела «Диагноз», «Заключение», «Рекомендации».
+  return REQUIRED_NAME.test(f.label.trim()) || (REQUIRED_NAME.test(sectionTitle.trim()) && firstTextInSection);
+}
+const firstTextKey = (fields: Array<{ key: string; type: string }>) => fields.find((x) => TEXT_LIKE(x.type))?.key;
+
+/** Обязательные поля без значения: пусто — можно подписывать. */
+export function missingRequired(sections: ProtocolSection[]): string[] {
+  return sections.flatMap((s) => s.fields.filter((f) => f.required && !String(f.value ?? '').trim()).map((f) => f.label.trim() || s.title));
+}
+
 export function fillTemplate(template: ProtocolTemplate, input: ProtocolSection[]): ProtocolSection[] {
   const given = new Map<string, unknown>();
   for (const s of Array.isArray(input) ? input : []) {
@@ -175,7 +194,7 @@ export function fillTemplate(template: ProtocolTemplate, input: ProtocolSection[
   const sections = template.sections.map((s) => ({
     order: s.order,
     title: s.title,
-    fields: s.fields.map((f): ProtocolField => {
+    fields: s.fields.map((f, _i, all): ProtocolField => {
       let value = cleanValue(given.get(f.key), f.type === 'textarea');
       // Черновики до 12.12 хранили вариант с точкой на конце, как в конструкторе MyDoc («антефлексио.»).
       if (value && f.type === 'select2') value = value.replace(/\.+$/, '').trim();
@@ -186,7 +205,7 @@ export function fillTemplate(template: ProtocolTemplate, input: ProtocolSection[
         throw badRequest(`«${f.label}»: нужно число.`);
       }
       total += value.length;
-      return { ...f, value };
+      return { ...f, required: f.required || isRequiredField(s.title, f, f.key === firstTextKey(all)), value };
     }),
   }));
   if (total > MAX_TOTAL) throw badRequest('Протокол слишком длинный.');
@@ -345,6 +364,10 @@ export function protocolRoutes(deps: ProtocolDeps) {
     const template = (await templatesFor(tenant, row.branch_id)).find((t) => t.id === body.templateId);
     if (!template) throw badRequest('Шаблон не найден. Обновите список шаблонов.');
     const sections = fillTemplate(template, body.sections as ProtocolSection[]);
+    if (body.final === true) {
+      const missing = missingRequired(sections);
+      if (missing.length) throw badRequest(`Перед подписью заполните: ${[...new Set(missing)].join(', ')}. Черновик можно сохранить и без них.`);
+    }
     const key = localProtocolKey(tenant.config.id, row.id);
     const existing = store.get<LocalProtocol>(LOCAL_PROTOCOLS, key);
     if (existing?.final) throw new GatewayError('CONFLICT', 409, 'Протокол уже подписан, его видит пациент. Изменить его нельзя.');

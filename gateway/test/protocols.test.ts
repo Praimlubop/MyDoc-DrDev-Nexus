@@ -335,6 +335,20 @@ describe('протокол врача по шаблону (C-10)', () => {
     expect(dotted.json.data.sections[1].fields[1].value).toBe('Через месяц');
   });
 
+  it('R37: черновик без обязательных полей сохраняется, подпись — только с ними', async () => {
+    const { call, doc, t, fill } = await setup();
+    const rec = t.sections.find((s: any) => s.title === 'Рекомендации');
+    expect(rec.fields[0].required).toBe(true);
+    expect(t.sections[0].fields.every((f: any) => !f.required || f.type === 'mkb')).toBe(true);
+    const draft = await call('POST', '/doctor/protocols', doc, { appointmentId: 802, templateId: t.id, final: false, sections: fill({ '1.0': 'Жалоб нет' }) });
+    expect(draft.status).toBe(200);
+    const sign = await call('POST', '/doctor/protocols', doc, { appointmentId: 802, templateId: t.id, final: true, sections: fill({ '1.0': 'Жалоб нет' }) });
+    expect(sign.status).toBe(400);
+    expect(sign.json.error.message).toContain(rec.fields[0].label);
+    const ok = await call('POST', '/doctor/protocols', doc, { appointmentId: 802, templateId: t.id, final: true, sections: fill({ '1.0': 'Жалоб нет', [rec.fields[0].key]: 'Повторный приём через 2 недели' }) });
+    expect(ok.status).toBe(200);
+  });
+
   it('пациент не сохраняет протоколы', async () => {
     const { call, login, t, fill } = await setup();
     const pat = await login('patient', OWNER);

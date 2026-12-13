@@ -73,6 +73,17 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
   const template = useMemo(() => list.find((t) => t.id === templateId) ?? null, [list, templateId]);
 
   const filled = Object.values(values).filter((v) => v.trim()).length;
+  // R37: обязательные поля (диагноз, заключение, рекомендации) — проверка до подписи; черновик сохраняется без них.
+  const missing = template ? template.sections.flatMap((s) => s.fields.filter((f) => f.required && !(values[f.key] ?? '').trim()).map((f) => f.label || s.title)) : [];
+  const [hint, setHint] = useState('');
+  const askSign = () => {
+    if (missing.length) {
+      setHint(`Перед подписью заполните: ${[...new Set(missing)].join(', ')}. Черновик можно сохранить и без них.`);
+      return;
+    }
+    setHint('');
+    setConfirm(true);
+  };
   const submit = (final: boolean) => {
     if (!template) return;
     setConfirm(false);
@@ -125,6 +136,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
       </ScrollView>
       {template ? (
         <View style={styles.footer}>
+          {hint ? <Text style={styles.error} accessibilityRole="alert">{hint}</Text> : null}
           {error ? <Text style={styles.error}>{error}</Text> : null}
           {savedAt && !error ? <Text style={font.small}>Черновик сохранён в {savedAt}</Text> : null}
           {confirm ? (
@@ -146,7 +158,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
               </Pressable>
               <Pressable
                 style={[styles.primary, styles.flex, (save.isPending || filled === 0) && { opacity: 0.5 }]}
-                onPress={() => setConfirm(true)}
+                onPress={askSign}
                 disabled={save.isPending || filled === 0}
                 accessibilityRole="button"
               >
@@ -163,7 +175,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
 function FieldInput({ field, value, onChange }: { field: ProtocolField; value: string; onChange: (v: string) => void }) {
   const { colors, font } = useTheme();
   const styles = useStyles();
-  const label = field.label || 'Заключение';
+  const label = (field.label || 'Заключение') + (field.required ? ' *' : '');
   if (field.type === 'select2' && field.options?.length) {
     return (
       <View style={styles.field}>
