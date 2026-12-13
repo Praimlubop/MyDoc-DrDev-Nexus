@@ -112,6 +112,20 @@ async function suggested() {
 }
 
 describe('шаги после приёма (C-06/C-07)', () => {
+  it('условный шаг несёт условие; «не стало шагом» — только врачу протокола, с причиной', async () => {
+    seeings[0] = seeing(701, 3001, 'ЭКГ отменить. ОАК, ОАМ сданы. При сохранении болей — консультация невролога.');
+    const { res, login, call, doc } = await suggested();
+    expect(res.json.data.map((s: any) => [s.kind, s.condition])).toEqual([['specialist', 'При сохранении болей']]);
+    const sk = await call('GET', '/doctor/protocols/mydoc:701/care-steps/skipped', doc);
+    expect(sk.status).toBe(200);
+    expect(sk.json.data.map((x: any) => x.status)).toEqual(['cancelled', 'completed', 'completed']);
+    expect(sk.json.data[0]).toMatchObject({ quote: 'ЭКГ отменить', trigger: 'отменить' });
+    // Пациент этот список не получает; протокол чужого пациента — 404.
+    const pat = await login('patient', OWNER);
+    expect((await call('GET', '/doctor/protocols/mydoc:701/care-steps/skipped', pat)).status).toBe(403);
+    expect((await call('GET', '/doctor/protocols/mydoc:703/care-steps/skipped', doc)).status).toBe(404);
+  });
+
   it('предложение: цитата, срок, услуга; лекарства не попадают; пациент не видит неподтверждённое', async () => {
     const { res, login, call } = await suggested();
     expect(res.status).toBe(200);

@@ -1,6 +1,6 @@
 /** Запросы кабинета врача. Права проверяет шлюз; приложение передаёт только филиал и номера из своих же ответов. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service } from '../../../contracts/api';
+import type { Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, SkippedFragment } from '../../../contracts/api';
 import { api } from './client';
 
 export type VisitState = NonNullable<Appointment['visitState']>;
@@ -14,6 +14,7 @@ export const dk = {
   templates: (branchId: number) => ['doctor', 'templates', branchId] as const,
   visitProtocol: (appointmentId: number) => ['doctor', 'visitProtocol', appointmentId] as const,
   steps: (protocolId: string) => ['doctor', 'steps', protocolId] as const,
+  skipped: (protocolId: string) => ['doctor', 'skipped', protocolId] as const,
   services: (branchId: number) => ['doctor', 'services', branchId] as const,
   gaps: (branchId: number) => ['doctor', 'gaps', branchId] as const,
   metrics: (branchId: number) => ['doctor', 'metrics', branchId] as const,
@@ -112,6 +113,16 @@ export function useProtocolSteps(protocolId: string) {
   return useQuery({
     queryKey: dk.steps(protocolId),
     queryFn: () => api.get<CareStep[]>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps`),
+  });
+}
+
+/** Что разбор прочитал, но не сделал шагом, и почему. Загружается, когда врач раскрывает список. */
+export function useSkippedFragments(protocolId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: dk.skipped(protocolId),
+    queryFn: () => api.get<SkippedFragment[]>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps/skipped`),
+    enabled,
+    staleTime: Infinity,
   });
 }
 

@@ -58,6 +58,10 @@
 - `/journalpayments` — история платежей (`client_id`, `record_id`, `money`). `POST /payments` регистрирует оплату в кассе без списания денег — из приложения не вызываем. [док]
 - Авторизации пользователей в API нет — вход реализован в шлюзе. [ментор]
 
+- `/journalpayments` (док): фильтры `client_id`, `record_id`, `status` (0 — удалён, 1 — норма), `operation_type` income/expense/refund, `parent_id` (возвраты), `check_id` (есть, если пробит фискальный чек), `is_product` (1 — товар). `money` — строка «5000.00», `date` — unix. Шлюз перепроверяет `client_id` и `status`. На стенде у тестового пациента 6 оплат income, `check_id` пуст (13.12, через облако). [док][стенд]
+- `/paymentchecks` (док): фильтр `patient_id`, поля `money`, `type` (2 — приход, 3 — возврат), `time` (unix), `url` (сайт ОФД consumer.oofd.kz), `status`, `branch_id`, `number`. Офсетная пагинация, `limit` до 100. [док]
+- `/branches`: полей адреса нет (`id, name, short_name, director, bin`). Адрес филиала — только из реестра шлюза. [док]
+
 ## 6. Шлюз: контракт и поведение
 - Контракт — `contracts/api.ts` (`CONTRACT_VERSION = 1`, поля только добавляем). Конверт ответа `{data, meta: {source, generatedAt, …}}`; ошибки `{error: {code, message, retryable, correlationId}}`, тексты по-русски, текст MyDoc наружу не уходит.
 - `meta.source`: `live` — данные MyDoc, `local` — функция шлюза (вход, протоколы, план), `mock` — имитация внешней системы (WhatsApp, оплата).

@@ -25,11 +25,14 @@ import type {
   AlternativesResponse,
   SlotSuggestion,
 } from '../../../contracts/api.ts';
-import { ownPatientRecords } from '../core/access.ts';
+import { findOwnAppointment, ownPatientRecords } from '../core/access.ts';
+import { getCredential, setCredential, temporaryPassword } from '../core/credentials.ts';
+import { KeyedLock } from '../core/lock.ts';
+import { MyDocError } from '../mydoc/client.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { hmac, verifyToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
-import { resolveIdentity } from '../core/identity.ts';
+import { resolveIdentity, type PatientRecord } from '../core/identity.ts';
 import { parseIin } from '../core/iin.ts';
 import { sessionOf, unauthenticated, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
@@ -65,6 +68,12 @@ interface RawCreated {
 }
 
 interface IdemRecord { state: 'pending' | 'done'; body?: unknown; at: number }
+/** Результат гостевой записи в журнале идемпотентности: без сессии и пароля. */
+interface StoredGuestResult extends Omit<GuestBookingResponse, 'session' | 'demoPassword'> {
+  patient: PatientRecord;
+  /** Сессия, выданная последним ответом: при повторе она гасится, чтобы повторы не множили сессии. */
+  sid?: string;
+}
 
 const ALMATY_OFFSET_MS = 5 * 3600_000;
 const IDEM_TTL_MS = 24 * 3600_000;
@@ -186,6 +195,9 @@ export function bookingRoutes(deps: BookingDeps) {
   };
 
   /** Идемпотентность: повтор того же нажатия возвращает тот же результат, а не вторую запись. */
+  /** Запросы на запись одного пациента в один слот и одного гостя выполняются по очереди (core/lock.ts). */
+  const writeLock = new KeyedLock();
+
   const idem = (scope: string, phone: string, key: string) => {
     const id = `${scope}:${phone}:${key}`;
     const prev = store.get<IdemRecord>('idem', id);
@@ -258,15 +270,7 @@ export function bookingRoutes(deps: BookingDeps) {
   };
 
   /** Своя запись пациента: ищем только среди записей карточек из сессии. */
-  const findOwn = async (s: SessionRecord, id: number) => {
-    for (const rec of ownPatientRecords(s)) {
-      const tenant = registry.get(rec.tenantId);
-      if (!tenant) continue;
-      const row = (await journalOf(tenant, rec.patientId)).find((x) => x.id === id);
-      if (row) return { tenant, row };
-    }
-    throw notFound('Запись не найдена.');
-  };
+  const findOwn = (s: SessionRecord, id: number) => findOwnAppointment(registry, s, id, journalOf);
 
   const assertChangeable = (row: RawJournal) => {
     if (row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись уже отменена.');
@@ -303,96 +307,131 @@ export function bookingRoutes(deps: BookingDeps) {
     if (!ticket || ticket.t !== 'booking' || ticket.exp < now()) throw unauthenticated('Подтвердите номер телефона ещё раз.');
     const phone = normalizePhone(ticket.phone);
     const key = parseIdemKey(b.idempotencyKey);
-    // Повтор того же нажатия (тот же ключ) возвращает готовый результат; новая запись по использованному билету — нет.
-    const replay = store.get<IdemRecord>('idem', `guest:${phone}:${key}`);
-    if (replay?.state === 'done' && replay.at > now() - IDEM_TTL_MS) return c.json(envelope(replay.body, { source: 'live' }));
-    if (store.get('usedTickets', ticketId)) throw unauthenticated('Подтвердите номер телефона ещё раз.');
-    const run = idem('guest', phone, key);
-
-    try {
-      // 2. Данные пациента.
-      const fullName = parseName(b.fullName);
-      const birth = parseBirthDate(b.birthDate, now());
-      if (b.sex !== 'male' && b.sex !== 'female') throw badRequest('Укажите пол.');
-      const resident = b.resident !== false;
-      let iin: string | undefined;
-      let passport: string | undefined;
-      if (resident) {
-        iin = String(b.iin ?? '').replace(/\D/g, '');
-        const info = parseIin(iin);
-        if (!info) throw badRequest('Проверьте ИИН: 12 цифр без ошибок.');
-        if (info.birthDate !== birth.iso) throw badRequest('Дата рождения не совпадает с ИИН.');
-        if (info.sex !== b.sex) throw badRequest('Пол не совпадает с ИИН.');
-      } else {
-        passport = String(b.passport ?? '').replace(/\s/g, '').toUpperCase();
-        if (!/^[A-Z0-9]{5,20}$/.test(passport)) throw badRequest('Проверьте номер паспорта.');
+    // Два одновременных запроса одного гостя — по очереди: иначе оба пройдут проверку билета до того, как он погашен.
+    return writeLock.run(`guest:${phone}`, async () => {
+      // Повтор того же нажатия (тот же ключ) возвращает готовый результат; новая запись по использованному билету — нет.
+      const replay = store.get<IdemRecord>('idem', `guest:${phone}:${key}`);
+      if (replay?.state === 'done' && replay.at > now() - IDEM_TTL_MS) {
+        // Токены сессии в журнал не пишем: при повторе выдаём новую сессию тому же подтверждённому телефону.
+        const stored = replay.body as StoredGuestResult;
+        // Сессию даём только при действующем подтверждении этого телефона (билет проверен выше, живёт 20 минут);
+        // ключ повтора без кода из WhatsApp ничего не даёт.
+        const { patient, sid: prevSid, ...rest } = stored;
+        const identity = await resolveIdentity(registry, phone);
+        if (!identity.patients.some((p) => p.tenantId === patient.tenantId && p.patientId === patient.patientId)) identity.patients.push(patient);
+        if (prevSid) sessions.revoke(prevSid);
+        const session = await sessions.create(identity, ['patient'], 'patient', { authMethod: 'otp', demo: deps.demoMode && deps.demoPhones.has(phone) });
+        store.set<IdemRecord>('idem', `guest:${phone}:${key}`, { ...replay, body: { ...stored, sid: (await sessions.fromAccessToken(session.accessToken)).sid } });
+        return c.json(envelope({ ...rest, session } satisfies GuestBookingResponse, { source: 'live' }));
       }
-      const slot = await slotBase(b as Required<GuestBookingRequest>);
-      const commitDemoWrite = demoWriteGuard(phone);
-      const { tenant } = slot;
+      if (store.get('usedTickets', ticketId)) throw unauthenticated('Подтвердите номер телефона ещё раз.');
+      const run = idem('guest', phone, key);
 
-      // 3. Личность — до любой записи в MyDoc.
-      let clId: number | undefined;
-      if (iin) {
-        const found = ((await tenant.client.get<RawPatient[]>('patients', { iin, limit: 20 })).Data ?? []).filter((p) => p.iin === iin);
-        if (found.length) {
-          const mine = found.find((p) => normalizePhone(p.phone ?? '') === phone);
-          if (!mine) throw identityMismatch();
-          clId = mine.id;
+      try {
+        // 2. Данные пациента.
+        const fullName = parseName(b.fullName);
+        const birth = parseBirthDate(b.birthDate, now());
+        if (b.sex !== 'male' && b.sex !== 'female') throw badRequest('Укажите пол.');
+        const resident = b.resident !== false;
+        let iin: string | undefined;
+        let passport: string | undefined;
+        if (resident) {
+          iin = String(b.iin ?? '').replace(/\D/g, '');
+          const info = parseIin(iin);
+          if (!info) throw badRequest('Проверьте ИИН: 12 цифр без ошибок.');
+          if (info.birthDate !== birth.iso) throw badRequest('Дата рождения не совпадает с ИИН.');
+          if (info.sex !== b.sex) throw badRequest('Пол не совпадает с ИИН.');
+        } else {
+          passport = String(b.passport ?? '').replace(/\s/g, '').toUpperCase();
+          if (!/^[A-Z0-9]{5,20}$/.test(passport)) throw badRequest('Проверьте номер паспорта.');
         }
-      } else {
-        const sameName = (x: string) => x.replace(/\s+/g, ' ').trim().toLowerCase();
-        const found = ((await tenant.client.get<RawPatient[]>('patients', { phone, limit: 20 })).Data ?? []).find(
-          (p) => normalizePhone(p.phone ?? '') === phone && sameName(p.fio) === sameName(fullName) && p.dob === birth.dmy,
+        const slot = await slotBase(b as Required<GuestBookingRequest>);
+        const commitDemoWrite = demoWriteGuard(phone);
+        const { tenant } = slot;
+
+        // 3. Личность — до любой записи в MyDoc.
+        let clId: number | undefined;
+        if (iin) {
+          const found = ((await tenant.client.get<RawPatient[]>('patients', { iin, limit: 20 })).Data ?? []).filter((p) => p.iin === iin);
+          if (found.length) {
+            const mine = found.find((p) => normalizePhone(p.phone ?? '') === phone);
+            if (!mine) throw identityMismatch();
+            clId = mine.id;
+          }
+        } else {
+          const sameName = (x: string) => x.replace(/\s+/g, ' ').trim().toLowerCase();
+          const found = ((await tenant.client.get<RawPatient[]>('patients', { phone, limit: 20 })).Data ?? []).find(
+            (p) => normalizePhone(p.phone ?? '') === phone && sameName(p.fio) === sameName(fullName) && p.dob === birth.dmy,
+          );
+          clId = found?.id;
+        }
+
+        // 4. Запись. Новую карточку создаём без обновления найденной (cl_need_update=0).
+        const body = clId
+          ? { ...slot.body, cl_id: clId }
+          : {
+              ...slot.body,
+              cl_name: fullName,
+              cl_dob: birth.dmy,
+              cl_sex: b.sex === 'male' ? '1' : '0',
+              cl_phone: phone,
+              cl_resident: resident ? 1 : 0,
+              ...(iin ? { cl_iin: iin } : { cl_passport: passport }),
+              cl_need_update: 0,
+            };
+        const created = (await tenant.client.post<RawCreated>('appointments', body)).Data;
+        if (!created?.id) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Попробуйте ещё раз.', true);
+        commitDemoWrite();
+
+        // 5. Повторная сверка: карточка записи действительно с подтверждённым телефоном.
+        const card = ((await tenant.client.get<RawPatient[]>('patients', { id: created.patient_id, limit: 1 })).Data ?? []).find(
+          (p) => p.id === created.patient_id,
         );
-        clId = found?.id;
+        if (!card || normalizePhone(card.phone ?? '') !== phone) {
+          await tenant.client.delete(`appointments/${created.id}`, { branch_id: slot.branchId, comment: 'Отменено шлюзом: телефон не совпал с карточкой' }).catch(() => undefined);
+          throw identityMismatch();
+        }
+
+        // 6. Сессия — только после проверки.
+        const identity = await resolveIdentity(registry, phone);
+        if (!identity.patients.some((p) => p.tenantId === tenant.config.id && p.patientId === card.id)) {
+          identity.patients.push({ tenantId: tenant.config.id, branchId: card.branch_id, patientId: card.id });
+        }
+        const session = await sessions.create(identity, ['patient'], 'patient', { authMethod: 'otp', demo: deps.demoMode && deps.demoPhones.has(phone) });
+        store.set('usedTickets', ticketId, { exp: ticket.exp });
+
+        // 7. Временный пароль — если своего ещё нет. В пилоте уходит в WhatsApp через канал клиники (здесь имитация);
+        // на демо-стенде тестовым номерам возвращается в ответе, остальным никуда не уходит.
+        let demoPassword: string | undefined;
+        let passwordIssued = false;
+        if (!getCredential(store, 'patient', phone)) {
+          const temp = temporaryPassword();
+          await setCredential(store, 'patient', phone, temp, now(), true);
+          passwordIssued = true;
+          if (deps.demoMode && deps.demoPhones.has(phone)) demoPassword = temp;
+        }
+        const res: GuestBookingResponse = {
+          appointment: await freshAppointment(tenant, slot.branchId, slot.serviceIds, created),
+          session,
+          isNewPatient: !!created.is_new_patient,
+          passwordIssued,
+          ...(demoPassword ? { demoPassword } : {}),
+        };
+        // В журнал идемпотентности не кладём ни пароль, ни токены сессии: повтор получит новую сессию и ответ без пароля.
+        const stored: StoredGuestResult = {
+          appointment: res.appointment,
+          isNewPatient: res.isNewPatient,
+          passwordIssued,
+          patient: { tenantId: tenant.config.id, branchId: card.branch_id, patientId: card.id },
+          sid: (await sessions.fromAccessToken(session.accessToken)).sid,
+        };
+        run.finish(stored);
+        return c.json(envelope(res, { source: 'live', tenantId: tenant.config.id, branchId: slot.branchId }));
+      } catch (e) {
+        run.abort();
+        throw e;
       }
-
-      // 4. Запись. Новую карточку создаём без обновления найденной (cl_need_update=0).
-      const body = clId
-        ? { ...slot.body, cl_id: clId }
-        : {
-            ...slot.body,
-            cl_name: fullName,
-            cl_dob: birth.dmy,
-            cl_sex: b.sex === 'male' ? '1' : '0',
-            cl_phone: phone,
-            cl_resident: resident ? 1 : 0,
-            ...(iin ? { cl_iin: iin } : { cl_passport: passport }),
-            cl_need_update: 0,
-          };
-      const created = (await tenant.client.post<RawCreated>('appointments', body)).Data;
-      if (!created?.id) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Попробуйте ещё раз.', true);
-      commitDemoWrite();
-
-      // 5. Повторная сверка: карточка записи действительно с подтверждённым телефоном.
-      const card = ((await tenant.client.get<RawPatient[]>('patients', { id: created.patient_id, limit: 1 })).Data ?? []).find(
-        (p) => p.id === created.patient_id,
-      );
-      if (!card || normalizePhone(card.phone ?? '') !== phone) {
-        await tenant.client.delete(`appointments/${created.id}`, { branch_id: slot.branchId, comment: 'Отменено шлюзом: телефон не совпал с карточкой' }).catch(() => undefined);
-        throw identityMismatch();
-      }
-
-      // 6. Сессия — только после проверки.
-      const identity = await resolveIdentity(registry, phone);
-      if (!identity.patients.some((p) => p.tenantId === tenant.config.id && p.patientId === card.id)) {
-        identity.patients.push({ tenantId: tenant.config.id, branchId: card.branch_id, patientId: card.id });
-      }
-      const session = await sessions.create(identity, ['patient'], 'patient', { authMethod: 'otp', demo: deps.demoMode && deps.demoPhones.has(phone) });
-      store.set('usedTickets', ticketId, { exp: ticket.exp });
-
-      const res: GuestBookingResponse = {
-        appointment: await freshAppointment(tenant, slot.branchId, slot.serviceIds, created),
-        session,
-        isNewPatient: !!created.is_new_patient,
-      };
-      run.finish(res);
-      return c.json(envelope(res, { source: 'live', tenantId: tenant.config.id, branchId: slot.branchId }));
-    } catch (e) {
-      run.abort();
-      throw e;
-    }
+    });
   });
 
   /* ── Пациент ── */
@@ -428,26 +467,40 @@ export function bookingRoutes(deps: BookingDeps) {
     // Карточка — только из сессии, в том же подписчике, что и филиал.
     const rec = ownPatientRecords(s, { tenantId: slot.tenant.config.id })[0];
     if (!rec) throw notFound('В этой клинике у вас пока нет карточки. Запишитесь как новый пациент.');
-    const run = idem('patient', s.phone, key);
-    if (run.replay) return c.json(envelope(run.replay, { source: 'live' }));
-    try {
-      const existing = await sameActive(slot.tenant, rec.patientId, slot.body);
-      if (existing) {
-        const appointment = await toAppointment(slot.tenant, existing);
+    const slotKey = `slot:${slot.tenant.config.id}:${rec.patientId}:${slot.body.branch_id}:${slot.body.master_id}:${slot.body.day}:${slot.body.time_from}`;
+    return writeLock.run(slotKey, async () => {
+      const run = idem('patient', s.phone, key);
+      if (run.replay) return c.json(envelope(run.replay, { source: 'live' }));
+      try {
+        const existing = await sameActive(slot.tenant, rec.patientId, slot.body);
+        if (existing) {
+          const appointment = await toAppointment(slot.tenant, existing);
+          run.finish(appointment);
+          return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
+        }
+        const commitDemoWrite = demoWriteGuard(s.phone);
+        let created: RawCreated | undefined;
+        try {
+          created = (await slot.tenant.client.post<RawCreated>('appointments', { ...slot.body, cl_id: rec.patientId })).Data;
+        } catch (e) {
+          // MyDoc сам не даёт занять одно время дважды (блокировка на врача и день). Если время занял
+          // этот же пациент через другой шлюз (облако и резервный работали одновременно), отдаём его запись.
+          const mine = e instanceof MyDocError && e.kind === 'slot_taken' ? await sameActive(slot.tenant, rec.patientId, slot.body) : undefined;
+          if (!mine) throw e;
+          const appointment = await toAppointment(slot.tenant, mine);
+          run.finish(appointment);
+          return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
+        }
+        if (!created?.id || created.patient_id !== rec.patientId) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Проверьте список записей.', true);
+        commitDemoWrite();
+        const appointment = await freshAppointment(slot.tenant, slot.branchId, slot.serviceIds, created);
         run.finish(appointment);
         return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
+      } catch (e) {
+        run.abort();
+        throw e;
       }
-      const commitDemoWrite = demoWriteGuard(s.phone);
-      const created = (await slot.tenant.client.post<RawCreated>('appointments', { ...slot.body, cl_id: rec.patientId })).Data;
-      if (!created?.id || created.patient_id !== rec.patientId) throw new GatewayError('UPSTREAM', 502, 'Клиника не подтвердила запись. Проверьте список записей.', true);
-      commitDemoWrite();
-      const appointment = await freshAppointment(slot.tenant, slot.branchId, slot.serviceIds, created);
-      run.finish(appointment);
-      return c.json(envelope(appointment, { source: 'live', tenantId: slot.tenant.config.id, branchId: slot.branchId }));
-    } catch (e) {
-      run.abort();
-      throw e;
-    }
+    });
   });
 
   r.patch('/patient/appointments/:id', sessions.require('patient'), async (c) => {

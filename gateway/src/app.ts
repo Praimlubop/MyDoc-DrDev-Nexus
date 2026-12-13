@@ -17,6 +17,9 @@ import { protocolRoutes } from './routes/protocols.ts';
 import { doctorRoutes } from './routes/doctor.ts';
 import { careRoutes } from './routes/care.ts';
 import { publicRoutes } from './routes/public.ts';
+import { ENGINE_VERSION } from './care/engine.ts';
+import { financeRoutes } from './routes/finance.ts';
+import { pruner } from './core/retention.ts';
 
 export interface AppDeps {
   registry?: TenantRegistry;
@@ -49,7 +52,12 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
 
+  const prune = pruner(store, deps.now ?? Date.now);
   app.use('*', secureHeaders());
+  app.use('/v1/*', async (_c, next) => {
+    prune();
+    await next();
+  });
   app.use('*', async (c, next) => {
     c.header('X-Contract-Version', String(CONTRACT_VERSION));
     c.header('Cache-Control', 'no-store');
@@ -75,6 +83,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
             ? { demo: { patientLogin: !!demoAccounts.patient, doctorLogin: !!demoAccounts.doctor, ...(demoGuestPhone ? { guestPhone: demoGuestPhone } : {}) } }
             : {}),
           instance: env.GATEWAY_INSTANCE === 'backup' ? 'backup' : 'primary',
+          engineVersion: ENGINE_VERSION,
           tenants: registry.all().map((t) => ({ id: t.config.id, stats: t.client.stats })),
         },
         { source: 'live' },
@@ -92,6 +101,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   app.route('/v1', protocolRoutes({ registry, sessions, store, now: deps.now }));
   app.route('/v1', doctorRoutes({ registry, sessions, store, now: deps.now }));
   app.route('/v1', careRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', financeRoutes({ registry, sessions, store, secret, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));
 

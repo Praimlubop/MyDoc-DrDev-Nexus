@@ -13,7 +13,7 @@
  */
 import { Hono } from 'hono';
 import type { Appointment, Clinic, ISODate, PatientProfile, Protocol } from '../../../contracts/api.ts';
-import { assertCareRelation } from '../core/access.ts';
+import { assertCareRelation, findDoctorVisit } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
 import { dobToISO, type DoctorRecord } from '../core/identity.ts';
@@ -177,14 +177,8 @@ export function doctorRoutes(deps: DoctorDeps) {
     const body = (await c.req.json().catch(() => null)) as { state?: unknown } | null;
     const state = body?.state as VisitState;
     if (typeof state !== 'string' || !Object.hasOwn(NEXT, state)) throw badRequest('Неизвестный статус приёма.');
-    if (!Number.isInteger(id) || id <= 0) throw notFound('Запись не найдена.');
-    for (const doctor of s.doctors) {
-      const tenant = registry.get(doctor.tenantId);
-      if (!tenant) continue;
-      const row = ((await tenant.client.get<RawJournal[]>('journal', { id, master_id: doctor.userId, limit: 5 }, 0)).Data ?? []).find(
-        (x) => x.id === id && x.master_id === doctor.userId,
-      );
-      if (!row) continue;
+    {
+      const { doctor, tenant, row } = await findDoctorVisit(registry, s, id);
       if (row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись отменена.');
       const current = visitOf(tenant.config.id, id);
       if (current !== state && !NEXT[current].includes(state)) {
@@ -196,7 +190,6 @@ export function doctorRoutes(deps: DoctorDeps) {
       const appt = withLocal(mapJournal(row, { tenantId: tenant.config.id, serviceName: names.serviceName, doctorName: names.doctorName, patientName }));
       return c.json(envelope({ ...appt, source: 'local' as const }, { source: 'local', tenantId: tenant.config.id, branchId: row.branch_id }));
     }
-    throw notFound('Запись не найдена.');
   });
 
   return r;

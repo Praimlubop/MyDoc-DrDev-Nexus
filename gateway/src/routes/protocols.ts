@@ -15,7 +15,7 @@
  */
 import { Hono } from 'hono';
 import type { Protocol, ProtocolField, ProtocolSection, ProtocolTemplate, SaveProtocolRequest } from '../../../contracts/api.ts';
-import { ownPatientRecords } from '../core/access.ts';
+import { findDoctorVisit, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import type { DoctorRecord } from '../core/identity.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
@@ -308,18 +308,9 @@ export function protocolRoutes(deps: ProtocolDeps) {
 
   /** Запись этого врача (не отменённая). Чужая или несуществующая — 404. */
   const ownVisit = async (s: SessionRecord, appointmentId: number): Promise<{ doctor: DoctorRecord; tenant: Tenant; row: RawJournal }> => {
-    if (!Number.isInteger(appointmentId) || appointmentId <= 0) throw notFound('Запись не найдена.');
-    for (const doctor of s.doctors) {
-      const tenant = registry.get(doctor.tenantId);
-      if (!tenant) continue;
-      const rows = (await tenant.client.get<RawJournal[]>('journal', { id: appointmentId, master_id: doctor.userId, limit: 5 }, 0)).Data ?? [];
-      const row = rows.find((x) => x.id === appointmentId && x.master_id === doctor.userId);
-      if (row) {
-        if (row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись отменена.');
-        return { doctor, tenant, row };
-      }
-    }
-    throw notFound('Запись не найдена.');
+    const visit = await findDoctorVisit(registry, s, appointmentId);
+    if (visit.row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись отменена.');
+    return visit;
   };
 
   r.get('/doctor/templates', sessions.require('doctor'), async (c) => {

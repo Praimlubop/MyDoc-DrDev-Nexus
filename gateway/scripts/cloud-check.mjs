@@ -84,6 +84,10 @@ for (const [name, path, token] of [
   ['пациент: записи', '/patient/appointments', P],
   ['пациент: протоколы', '/patient/protocols', P],
   ['пациент: шаги плана', '/patient/care-steps', P],
+  ['пациент: платежи', '/patient/payments', P],
+  ['пациент: документы', '/patient/documents', P],
+  ['пациент: бонусы (имитация)', '/patient/bonuses', P],
+  ['пациент: уведомления', '/patient/notifications', P],
   ['врач: филиалы', '/doctor/branches', D],
   ['врач: расписание', `/doctor/schedule?branchId=${branch}&day=${day()}`, D],
   ['врач: шаблоны', `/doctor/templates?branchId=${branch}`, D],
@@ -91,6 +95,19 @@ for (const [name, path, token] of [
 ]) {
   const r = await call('GET', path, { token });
   check(name, r.status === 200, `HTTP ${r.status}, ${r.ms} мс`);
+}
+
+// 5а. Документ по подписанной ссылке открывается без токена; врачу финансы пациента не отдаются
+{
+  const docs = await call('GET', '/patient/documents', { token: P });
+  const consent = docs.json?.data?.find((d) => d.kind === 'consent');
+  const page = consent ? await fetch(consent.url) : null;
+  check('документ по ссылке', !!page && page.status === 200 && (await page.text()).includes('Образец документа'), page ? `HTTP ${page.status}` : 'нет ссылки');
+  check('поддельная ссылка на документ — 404', (await fetch(`${BASE}/v1/files/document?t=x.y`)).status === 404);
+  check('тестовому аккаунту нельзя задать свой пароль', (await call('POST', '/auth/password', { token: P, body: { newPassword: 'Takeover-123' } })).status === 403);
+  check('врачу платежи пациента недоступны', [401, 403].includes((await call('GET', '/patient/payments', { token: D })).status));
+  const notes = await call('GET', '/patient/notifications', { token: P });
+  check('уведомления без медицинских сведений', notes.status === 200 && !/диагноз|анализ|приём [а-я]+а\b/i.test(JSON.stringify(notes.json?.data ?? [])));
 }
 
 // 6. Ошибки ввода не роняют шлюз

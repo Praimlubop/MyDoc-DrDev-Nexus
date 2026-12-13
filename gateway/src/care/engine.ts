@@ -9,7 +9,8 @@
  * - шаг — только предложение. Пациент увидит его после подтверждения врачом;
  * - срок не придумываем: нет срока в тексте — поле пустое, врач выбирает сам.
  */
-import type { CareStepKind, ISODate, ProtocolSection, Service, ServiceMatch } from '../../../contracts/api.ts';
+import type { CareStepKind, ISODate, ProtocolSection, Service, ServiceMatch, SkippedFragment } from '../../../contracts/api.ts';
+import { assessAction } from './context.ts';
 
 export interface StepDraft {
   kind: CareStepKind;
@@ -25,6 +26,14 @@ export interface StepDraft {
   noMatchReason?: string;
   /** Кандидаты, если услуг несколько: врач выбирает. */
   alternatives?: Array<{ serviceId: number; serviceName: string }>;
+  /** Условный шаг: дословное условие врача («при сохранении болей»). Пациенту показывается вместе с условием. */
+  condition?: string;
+}
+
+export interface StepAnalysis {
+  steps: StepDraft[];
+  /** Упомянутые действия, которые не стали шагами, с причиной — врач видит, что движок не потерял их молча. */
+  skipped: SkippedFragment[];
 }
 
 export interface ExtractContext {
@@ -38,6 +47,9 @@ export interface ExtractContext {
   services: Service[];
 }
 
+/** Версия правил разбора. Меняется при каждой правке правил; по ней видно, какой движок развёрнут и на какой версии мерили слепые наборы. */
+export const ENGINE_VERSION = 'rules-2026.12.13-h6-context';
+
 /* ───────────── Текст ───────────── */
 
 const L = '[\\p{L}\\d]';
@@ -46,6 +58,18 @@ const word = (src: string) => new RegExp(`(?<!${L})(?:${src})(?!${L})`, 'iu');
 
 /** Сокращения врачей → полные формы. Применяются к тексту и к названиям услуг одинаково. */
 const ABBR: Array<[RegExp, string]> = [
+  // Полные названия исследований в любом падеже → принятое сокращение (найдено независимым тестом Codex: «электрокардиографию»).
+  [word('электрокардиограф\\p{L}*|электрокардиограм\\p{L}*'), 'экг'],
+  [word('(эзофаго|фибро)?гастродуоденоскоп\\p{L}*|эзофагогастроскоп\\p{L}*'), 'фгдс'],
+  [word('ультразвуков\\p{L}* (исследовани|диагностик)\\p{L}*'), 'узи'],
+  [word('магнитно[- ]?резонансн\\p{L}* (томограф|исследовани)\\p{L}*'), 'мрт'],
+  [word('компьютерн\\p{L}* томограф\\p{L}*'), 'кт'],
+  [word('электроэнцефалограф\\p{L}*'), 'ээг'],
+  [word('р-гр\\.?|рентгеногр\\.?|r-гр\\.?'), 'рентгенография'],
+  [word('ппн'), 'придаточных пазух носа'],
+  // Казахские вставки: «қайта қаралу» — повторный осмотр, «тапсыру» — сдать (анализ).
+  [word('қайта қарал\\p{L}*|қайта келу'), 'повторный осмотр'],
+  [word('тапсыру'), 'сдать'],
   [word('ч/з|ч\\.з\\.?'), 'через'],
   [word('оак'), 'общий анализ крови'],
   [word('оам'), 'общий анализ мочи'],
@@ -78,7 +102,65 @@ const ABBR: Array<[RegExp, string]> = [
   [word('re-?visit'), 'повторный прием'],
   [word('holter'), 'холтер'],
   [word('нед\\.?'), 'недель'],
+  // Латиница в протоколах (найдено слепым набором-4): сокращения исследований и анализов.
+  [word('ecg|ekg'), 'экг'],
+  [word('echo-?cg|echocardiography|echo'), 'эхокардиография'],
+  [word('mri'), 'мрт'],
+  [word('ct|msct'), 'кт'],
+  [word('usg|ultrasound'), 'узи'],
+  [word('x-?ray'), 'рентген'],
+  [word('tsh'), 'ттг'],
+  [word('ft4'), 'т4 свободный'],
+  [word('ft3'), 'т3 свободный'],
+  [word('anti-?tpo|ат-?тпо|ат к тпо'), 'антитела к тпо'],
+  [word('alt'), 'алт'],
+  [word('ast'), 'аст'],
+  [word('inr'), 'мно'],
+  [word('urinalysis'), 'общий анализ мочи'],
+  [word('невр\\.'), 'невролога'],
+  [word('нейрохир\\.?'), 'нейрохирурга'],
+  [word('рез-?там'), 'результатам'],
 ];
+
+/**
+ * Опечатки в длинных медицинских словах («конултация», «гастроэнтеролга», «натощяк»): слово из 8+ букв,
+ * отличающееся от словарного на одну букву (на две — от 10 букв), заменяем словарным. Короткие слова не трогаем:
+ * там одна буква меняет смысл.
+ */
+const VOCAB = ['консультация', 'консультацию', 'консультации', 'натощак', 'хеликобактер', 'гастроэнтеролога', 'гастроэнтеролог', 'эндокринолога', 'эндокринолог', 'кардиолога', 'невролога', 'офтальмолога', 'оториноларинголога', 'дерматолога', 'ревматолога', 'пульмонолога', 'аллерголога', 'травматолога', 'гинеколога', 'терапевта', 'педиатра', 'нейрохирурга', 'инфекциониста', 'гематолога', 'нефролога', 'маммолога', 'флеболога', 'фтизиатра', 'рентгенография', 'флюорография', 'эхокардиография', 'маммография', 'колоноскопия', 'гастроскопия', 'спирометрия', 'денситометрия', 'биохимический', 'коагулограмма', 'липидограмма', 'электролиты', 'кальцитонин', 'ферритин', 'гемоглобин', 'повторный', 'повторно', 'контрольный'];
+const typoCache = new Map<string, string>();
+function lev(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]);
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+function fixTypo(w: string): string {
+  if (w.length < 8 || !/^\p{L}+$/u.test(w)) return w;
+  const hit = typoCache.get(w);
+  if (hit !== undefined) return hit;
+  let out = w;
+  if (!VOCAB.includes(w)) {
+    const max = w.length >= 10 ? 2 : 1;
+    // Совпадение начала обязательно: «кардиолога» не превратится в «гинеколога».
+    const scored = VOCAB.filter((v) => v.slice(0, 3) === w.slice(0, 3)).map((v) => [v, lev(w, v, max)] as const).filter(([, d]) => d <= max);
+    const best = Math.min(...scored.map(([, d]) => d));
+    const cand = scored.filter(([, d]) => d === best).map(([v]) => v);
+    // Несколько равных — только формы одного слова («гастроэнтеролог», «гастроэнтеролога»): берём ближайшую по длине.
+    if (cand.length && cand.every((v) => v.slice(0, 7) === cand[0].slice(0, 7))) out = cand.sort((a, b) => Math.abs(a.length - w.length) - Math.abs(b.length - w.length))[0];
+  }
+  typoCache.set(w, out);
+  return out;
+}
 
 export function normalize(s: string): string {
   let t = s.toLowerCase().replace(/ё/g, 'е');
@@ -87,7 +169,10 @@ export function normalize(s: string): string {
     .replace(/[-–—/]/g, ' ')
     .replace(/[^\p{L}\d\s,]/gu, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .split(' ')
+    .map(fixTypo)
+    .join(' ');
 }
 
 /** Грубая основа слова: первые 5 букв (4 — для коротких). Хватает для падежей: «почек/почки», «кардиолога/кардиолог». */
@@ -118,6 +203,7 @@ interface Concept {
 }
 
 const SPECIALTIES: Array<[string, string]> = [
+  ['онкогинеколог\\p{L}*', 'онкогинеколога'],
   // Составные специальности раньше простых: «сосудистый хирург» — не «хирург», «кардиохирург» — не «кардиолог».
   ['хирург\\p{L}* стоматолог\\p{L}*|стоматолог\\p{L}* хирург\\p{L}*', 'хирурга-стоматолога'],
   // «стоматолог-терапевт» — стоматолог, а не терапевт.
@@ -151,6 +237,8 @@ const SPECIALTIES: Array<[string, string]> = [
   ['лор\\p{L}*|оториноларинголог\\p{L}*', 'ЛОР-врача'],
   ['дерматолог\\p{L}*|дерматовенеролог\\p{L}*', 'дерматолога'],
   ['генетик\\p{L}*', 'генетика'],
+  ['логопед\\p{L}*', 'логопеда'],
+  ['сурдолог\\p{L}*', 'сурдолога'],
   ['фтизиатр\\p{L}*', 'фтизиатра'],
 ];
 
@@ -166,7 +254,7 @@ const CONCEPTS: Concept[] = [
   { id: 'screening', kind: 'diagnostic', title: 'Скрининговое УЗИ при беременности', text: /скрининг(?!.*биохим)(?<!биохимический скрининг)/u, service: /скрининг/u },
   { id: 'echo', kind: 'diagnostic', title: 'Эхокардиография', text: /эхокардиограф/u, service: /эхокардиограф|эхо ?кг/u },
   { id: 'holter', kind: 'diagnostic', title: 'Холтеровское мониторирование ЭКГ', text: /холтер/u, service: /холтер/u },
-  { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен)/u, service: /смад|мониторирование ад|давлени/u },
+  { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен|артериальн\p{L}* давлен)/u, service: /смад|мониторирование ад|давлени/u },
   { id: 'eeg', kind: 'diagnostic', title: 'ЭЭГ', text: /(?<!\p{L})ээг(?!\p{L})|электроэнцефалограф/u, service: /ээг|электроэнцефал/u },
   { id: 'oct', kind: 'diagnostic', title: 'ОКТ', text: /(?<!\p{L})окт(?!\p{L})|когерентн\p{L}* томограф/u, service: /(?<!\p{L})окт(?!\p{L})|когерентн/u },
   { id: 'perimetry', kind: 'diagnostic', title: 'Периметрия', text: /периметри/u, service: /периметри/u },
@@ -216,7 +304,8 @@ const CONCEPTS: Concept[] = [
     text: /(?<!\p{L})(алт|аст|щф|ггтп?|билирубин\p{L}*|креатинин\p{L}*|мочевин\p{L}*|холестерин\p{L}*|хлвп|хлнп|липид\p{L}*|глюкоз\p{L}*|ферритин\p{L}*|амилаз\p{L}*|диастаз\p{L}*|витамин\p{L}*|вит д|вит\p{L}* д|коагулограм\p{L}*|гликирован\p{L}*|микроальбумин\p{L}*|гтт|пгтт|глюкозотолерантн\p{L}*|калий|кали[яю]|натри\p{L}*|биохими\p{L}*)(?!\p{L})/u,
     service: /биохими|холестерин|глюкоз|алт|аст|липид/u,
   },
-  { id: 'lab_hormones', kind: 'lab', title: 'Гормоны', text: /(?<!\p{L})фсг(?!\p{L})|пролактин|эстрадиол|прогестерон|тестостерон|кортизол|альдостерон|(?<!\p{L})ренин|инсулин|(?<!\p{L})амг(?!\p{L})|антимюллер|дгэа|papp ?a/u, service: /фсг|пролактин|эстрадиол|прогестерон|тестостерон|кортизол|альдостерон|ренин|инсулин|амг/u },
+  { id: 'lab_hormones', kind: 'lab', title: 'Гормоны', text: /(?<!\p{L})фсг(?!\p{L})|пролактин|эстрадиол|прогестерон|тестостерон|кортизол|альдостерон|(?<!\p{L})ренин|инсулин|(?<!\p{L})амг(?!\p{L})|антимюллер|дгэа|papp ?a|кальцитонин\p{L}*|паратгормон\p{L}*|(?<!\p{L})птг(?!\p{L})/u, service: /фсг|пролактин|эстрадиол|прогестерон|тестостерон|кортизол|альдостерон|ренин|инсулин|амг|кальцитонин|паратгормон/u },
+  { id: 'lab_coag', kind: 'lab', title: 'Свёртываемость крови', text: /(?<!\p{L})(мно|ачтв|пти|протромбин\p{L}*|коагулограм\p{L}*|фибриноген\p{L}*|д ?димер\p{L}*)(?!\p{L})/u, service: /мно|ачтв|протромбин|коагулограм|фибриноген|димер/u },
   { id: 'lab_inflam', kind: 'lab', title: 'Маркеры воспаления', text: /(?<!\p{L})срб(?!\p{L})|с реактивн|ревмо\p{L}*|ревматоидн\p{L}* фактор|(?<!\p{L})асло?(?!\p{L})|прокальцитон|д димер/u, service: /срб|реактивн|ревмо|асл|прокальцитон|димер/u },
   { id: 'lab_stool', kind: 'lab', title: 'Анализ кала', text: /(?<!\p{L})кал[аь]?(?!\p{L})|копрограм|яйц\p{L}* глист|(?<!\p{L})я г(?!\p{L})|соскоб|энтеробиоз|скрыт\p{L}* кров/u, service: /кал|копрограм|глист|соскоб|энтеробиоз/u },
   { id: 'lab_allergy', kind: 'lab', title: 'Аллергодиагностика (IgE)', text: /(?<!\p{L})ige(?!\p{L})|иммуноглобулин\p{L}* e(?!\p{L})|аллергопанел|аллергопроб/u, service: /ige|аллерг/u },
@@ -235,6 +324,8 @@ const CONCEPTS: Concept[] = [
 const FOLLOW_UP_STRONG = /повторн\p{L}* (прием|визит|осмотр|консультац)|повторно (к|у)(?!\p{L})|(?<!\p{L})явк\p{L}*|контрольн\p{L}* (осмотр|прием|визит)/u;
 /** «с результатами УЗИ» после повторного визита — упоминание, а не назначение. */
 const RESULTS_TAIL = /\s(с|по|после получения|после) результат\p{L}*.*$/u;
+/** «Явка после ОАК через 10 дней» — визит, привязанный к анализу; сам анализ назначен отдельно. */
+const AFTER_TAIL = /\sпосле\s+(?!того|еды|приема|приёма)\p{L}.*$/u;
 
 /** Срок в названии шага не нужен: он показан отдельно. «БХС в течение недели.» → «БХС». */
 export function stripDue(text: string): string {
@@ -252,12 +343,12 @@ const CONSULT = /консультаци\p{L}*|направ\p{L}*|(?<!\p{L})ак�
 /** Лекарства и дозы: такие строки не превращаем в шаги. */
 const MEDICATION = /\d+\s*(мг|мкг|мл|ед|ме|таб|капс|кап)(?!\p{L})|принима\p{L}*|таблет\p{L}*|капсул\p{L}*|мазь|капли|раз в (день|сутки)|р\/д|инъекц\p{L}*|курсом/u;
 const MEDICATION_EXTRA = /(?<!\p{L})по \d+([.,]\d+)?\s*(т|таб\p{L}*|капл\p{L}*|кап|доз\p{L}*|ед)(?!\p{L})|капл\p{L}*|по схеме|препарат\p{L}*|для снижени\p{L}*|для промывани\p{L}*|(?<!\p{L})(?!физио|лфк)\p{L}{3,}о?терапи\p{L}*|глюкозамин|(?<!\p{L})(в\/в|в\/м|п\/к|р\/д)(?!\p{L})|\d\s*%|(?<!\p{L})курс\p{L}* (антибиот|лечени|препарат|приема)/u;
-const NEGATION = /не (требуется|показан\p{L}*|нужн\p{L}*|нужен|рекомендован\p{L}*|проводил\p{L}*|делать|сдавать|проводить|назначать|повторять|обязательн\p{L}*)|нет показаний|нет необходимости|нецелесообраз\p{L}*|воздерж\p{L}*|пока не|отменить|не проводить/u;
+const NEGATION = /не (требуется|показан\p{L}*|нужн\p{L}*|нужен|рекомендован\p{L}*|проводил\p{L}*|делать|сдавать|проводить|назначать|повторять|обязательн\p{L}*)|нет показаний|нет необходимости|нецелесообраз\p{L}*|воздерж\p{L}*|пока не|не надо|не исследовать|по требованию|по необходимости|рассмотреть вопрос|отменить|не проводить/u;
 /** Отказ пациента, уже сделанное, страховочные фразы — не план. */
 const REFUSAL = /отказал\p{L}*|отказывается|от \p{L}+.* отказ/u;
 const ALREADY = /(?<!\p{L})(выполнен[аоы]?|проведен[аоы]?|сдан[аоы]?|получен[аоы]?)(?!\p{L})|в норме|без патологи|доступн\p{L}* (онлайн|в приложении)|результаты \p{L}+ будут|без (\p{L}+ )?изменени|ритм синус|заключени\p{L}* (прилага|приложен)|(?<!\p{L})чсс \d|(?<!\p{L})от \d{1,2}\.\d{1,2}|учитывая (данные|результат\p{L}*)|(?<!\p{L})по данным(?!\p{L})|(?<!\p{L})(осмотрен|консультирован)\p{L}*/u;
 /** Значение с единицей: «Глюкоза 6,1 ммоль/л» — результат, а не назначение. */
-const VALUE = /\d+([.,]\d+)?\s*(ммоль|мкмоль|нмоль|пмоль|г\/л|мг\/дл|ед\/л|ме\/л|мм рт|уд\/мин|мкме|×?10)/u;
+const VALUE = /\d+([.,]\d+)?\s*(ммоль|мкмоль|нмоль|пмоль|г\/л|мг\/дл|ед\/л|ме\/л|мме\/л|мме|мкме\/мл|пг\/мл|нг\/мл|мм рт|уд\/мин|мкме|×?10)/u;
 const ACTION = /сдать|пройти|сделать|выполнить|повтор|контрол|через|в течение|до \d|консульт|запис|явк|направ|провести|рекоменд/u;
 /** Делается в другом месте: стационар, поликлиника по прикреплению. Клиника на это не записывает. */
 const ELSEWHERE = /в стационар|госпитализ|по месту (прикреплен|жительств)/u;
@@ -477,9 +568,14 @@ interface RawItem {
   sentence: string;
 }
 
+/** «ОАК сдан, повторить через месяц»: «повторить» без предмета — повтор предыдущего пункта того же предложения. */
+// «повторно ко мне через месяц», «повторно на приём» — это визит, а не повтор анализа: берём только глаголы повтора исследования.
+const BARE_REPEAT = /^(повторить|повторно сдать|пересдать|повторно сделать|повторно пройти)(?!\p{L})(?!.*(?<!\p{L})(ко мне|прием|визит|осмотр|явк\p{L}*|консультац\p{L}*)(?!\p{L}))/u;
+
 function itemsOf(text: string): RawItem[] {
   const out: RawItem[] = [];
   for (const sentence of sentences(text)) {
+    let prevConcept: string | null = null;
     // «;» разделяет самостоятельные пункты: способ обследования через неё не переносим
     // («УЗДС вен; компрессионный трикотаж» — трикотаж не УЗИ).
     // «ОАК ОАМ» без запятой — два пункта.
@@ -492,11 +588,15 @@ function itemsOf(text: string): RawItem[] {
       const head = norm.match(MODALITY);
       let shown = quote;
       if (head) modality = head[1];
-      else if (modality && !conceptOf(norm) && !FOLLOW_UP.test(norm) && !/кров|анализ|мазок|моч|кал/u.test(norm) && stripDue(norm).split(' ').length <= 4) {
+      // Способ обследования не переносим на пункт со своим специалистом: «…, нужна консультация эндокринолога», «ЛОР по показаниям».
+      else if (modality && !conceptOf(norm) && !specialtyIn(norm) && !FOLLOW_UP.test(norm) && !/кров|анализ|мазок|моч|кал/u.test(norm) && stripDue(norm).split(' ').length <= 4) {
         norm = `${modality} ${norm}`;
         // «почек» без начала пункта врачу непонятно — цитируем пункт целиком.
         shown = sentence;
       }
+      const c = conceptOf(norm);
+      if (!c && prevConcept && BARE_REPEAT.test(norm) && !specialtyIn(norm)) norm = `${prevConcept} ${norm}`;
+      else if (c) prevConcept = norm.match(c.text)?.[0] ?? prevConcept;
       out.push({ quote: shown.replace(/[\s.;,]+$/u, ''), norm, sentence });
     }
     }
@@ -590,7 +690,7 @@ function byEvidence(text: string, list: Service[]): Service | null {
  * Слоты уточнения, по которым услуги одного вида различаются: анатомия, материал, возбудитель, возрастная группа.
  * Совпадение вида исследования и одного слова — не доказательство: «МРТ коленного сустава» ≠ «МРТ головного мозга».
  */
-const SLOT = /^(грудн|клетк|головн|мозг|сустав|колен|тазобедр|голеностоп|плеч|локт|кист|позвон|шейн|шеи|поясн|крестц|копчик|брюшн|полост|почеч|почк|почек|печен|желчн|щитов|паращит|таз|молочн|вен|артер|сосуд|аорт|нижн|верхн|конечн|пазух|нос|носа|ух|уш|сердц|легк|легоч|простат|предстат|мочев|надпоч|лимф|слюн|детск|сосудист|челюст|пластич|бца|стоп|бедр|голен|мягк|ткан|кож|придат|мошон|яичк|матк|яичн|плевр|средост|трахе|бронх|кишеч|желуд|пищев|поджел|селез|ногт|кров|моч|кал|мокрот|зев|глотк|уретр|цервик|влагал|флор|впч|цитол|гриб|бактер|микопл|хламид|уреапл|гонор|трихом|кандид|[a-z])/u;
+const SLOT = /^(грудн|клетк|головн|мозг|сустав|колен|тазобедр|голеностоп|плеч|локт|кист|позвон|шейн|шеи|поясн|крестц|копчик|брюшн|полост|почеч|почк|почек|печен|желчн|щитов|паращит|таз|молочн|вен|артер|сосуд|аорт|нижн|верхн|конечн|пазух|нос|носа|ух|уш|сердц|легк|легоч|простат|предстат|мочев|надпоч|лимф|слюн|детск|сосудист|челюст|пластич|бца|стоп|бедр|голен|мягк|ткан|кож|придат|мошон|яичк|матк|яичн|плевр|средост|трахе|бронх|кишеч|желуд|пищев|поджел|селез|ногт|кров|моч|кал|мокрот|зев|глотк|уретр|цервик|влагал|флор|впч|цитол|гриб|бактер|микопл|хламид|уреапл|гонор|трихом|кандид|гельмин|глист|яйц|лямбл|скрыт|энтероб|[a-z])/u;
 const DROP = /^(\d+|нед\p{L}*|дн\p{L}*|день|мес\p{L}*|год\p{L}*|час\p{L}*|h|орган\p{L}*)$/u;
 /** Слова уточнения с учётом сокращений врача: «БЦА» — по первым буквам слов названия, «св.» — по началу слова, «н/к» — буквы подряд. */
 function slots(text: string, name: string): { onlyText: string[]; onlyName: string[] } {
@@ -630,15 +730,71 @@ function slots(text: string, name: string): { onlyText: string[]; onlyName: stri
  * strict — для визуализации и приёмов: уточнение в названии, которого нет в тексте, тоже не угадываем («Рентген» ↔ «Рентген ОГК», «хирург» ↔ «детский хирург»).
  */
 function conflicts(text: string, service: Service, strict: boolean): boolean {
-  const { onlyText, onlyName } = slots(text, service.name);
+  // «Пояснично-крестцовый отдел» — это позвоночник, даже если слово не написано.
+  const implied = /(шейн|поясн|крестц|грудн)\p{L}*\s+отдел/u.test(normalize(text)) ? `${text} позвоночника` : text;
+  const { onlyText, onlyName } = slots(implied, service.name);
   const nameSlot = onlyName.some((w) => SLOT.test(w));
-  return nameSlot && (strict || onlyText.some((w) => SLOT.test(w)));
+  return (nameSlot && (strict || onlyText.some((w) => SLOT.test(w)))) || mustDiffer(text, service.name);
 }
 
-function pickService(
-  item: { norm: string; specialty?: string | null; concept?: Concept | null; weeks?: [number, number] },
-  services: Service[],
-): { match: ServiceMatch | null; reason?: string; alternatives?: StepDraft['alternatives'] } {
+/**
+ * Уточнения, которые меняют услугу, даже если всё остальное совпало (найдено слепым набором-4):
+ * детский приём ↔ взрослый, онлайн и на дому ↔ в клинике, с контрастом ↔ без, с ЦДК, антиген ↔ антитела.
+ * Уточнение в тексте, которого нет в названии, — не та услуга. «Без …» в тексте при «… » в названии — тоже не та.
+ */
+const MUST: Array<[string, RegExp]> = [
+  ['child', /^детск/u],
+  ['remote', /^(онлайн|видео|дистанц|телемед)/u],
+  ['home', /^(дом|дому|выезд\p{L}*|вызов\p{L}*)$/u],
+  ['contrast', /^контраст/u],
+  ['doppler', /^(цдк|доппл|уздг|узд?с)/u],
+  ['antigen', /^антиген/u],
+  ['antibody', /^антител/u],
+  ['sedation', /^(седац|наркоз)/u],
+];
+const mustTag = (w: string) => MUST.find(([, re]) => re.test(w))?.[0];
+function mustDiffer(text: string, name: string): boolean {
+  const t = normalize(stripDue(text));
+  const n = normalize(name);
+  const words = (x: string) => x.split(/[\s,]+/).map(mustTag).filter(Boolean) as string[];
+  const negated = new Set(
+    [...t.matchAll(/(?<!\p{L})(?:без|не)\s+(\p{L}+)/gu), ...t.matchAll(/(\p{L}+)\s+(?:не|нет)\s+(?:нужн|треб|показ|обяз|надо)/gu)]
+      .map((m) => mustTag(m[1]))
+      .filter(Boolean) as string[],
+  );
+  const inName = new Set(words(n));
+  const inText = words(t).filter((w) => !negated.has(w));
+  return inText.some((w) => !inName.has(w)) || [...negated].some((w) => inName.has(w));
+}
+
+/** Показатель из текста есть в названии услуги, или услуга — общая биохимическая панель. «Калий» ≠ «Глюкоза крови». */
+function analyteIn(text: string, name: string, concept: Concept): boolean {
+  const n = normalize(name);
+  if (/биохими|панел|профил/u.test(n)) return true;
+  const re = new RegExp(concept.text.source, 'gu');
+  const said = [...text.matchAll(re)].map((m) => m[0]);
+  if (!said.length) return true;
+  const ALIAS: Record<string, RegExp> = { кал: /кали|электролит|(?<!\p{L})k(?!\p{L})/u, нат: /натри|электролит|(?<!\p{L})na(?!\p{L})/u, вит: /витамин|(?<!\p{L})d(?!\p{L})|25/u, хлв: /хлвп|липид|холестер/u, хлн: /хлнп|липид|холестер/u, лип: /липид|холестер/u, хол: /холестер|липид/u, гтт: /гтт|толерант/u, пгт: /гтт|толерант/u };
+  return said.some((w) => (ALIAS[w.slice(0, 3)] ?? new RegExp(w.slice(0, Math.min(5, w.length)), 'u')).test(n));
+}
+
+type Picked = { match: ServiceMatch | null; reason?: string; alternatives?: StepDraft['alternatives'] };
+type PickItem = { norm: string; specialty?: string | null; concept?: Concept | null; weeks?: [number, number] };
+
+/** Последний рубеж для любого пути подбора: услугу с другим обязательным уточнением не выбираем, а показываем врачу. */
+function pickService(item: PickItem, services: Service[]): Picked {
+  const picked = pickServiceInner(item, services);
+  if (!picked.match) return picked;
+  const svc = services.find((x) => x.id === picked.match!.serviceId);
+  if (!svc) return picked;
+  if (item.concept?.id === 'lab_biochem' && !analyteIn(item.norm, svc.name, item.concept)) {
+    return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: «${svc.name}» — другой показатель.` };
+  }
+  if (!mustDiffer(item.norm, svc.name)) return picked;
+  return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: в прайсе «${svc.name}» — уточнение не совпадает с рекомендацией.` };
+}
+
+function pickServiceInner(item: PickItem, services: Service[]): Picked {
   const allowRemote = REMOTE.test(item.norm) && !NOT_REMOTE.test(item.norm);
   // Врач прямо написал «онлайн» или «на дом» — сначала ищем среди таких услуг того же вида: «на дом» — выезд, «онлайн» — видео.
   if (allowRemote && services !== remoteOnly(services)) {
@@ -744,19 +900,33 @@ function pickService(
 /* ───────────── Главная функция ───────────── */
 
 export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): StepDraft[] {
+  return analyzeSteps(sections, ctx).steps;
+}
+
+export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): StepAnalysis {
   const allText = sections.flatMap((s) => s.fields.map((f) => `${f.label} ${f.value}`)).join('\n');
   const gaDays = gestationDays(allText);
   const services = ctx.services;
   const out: StepDraft[] = [];
   const seen = new Set<string>();
   /** Анализы без услуги в прайсе одного предложения собираем в один шаг, а не в десяток. */
-  const pendingLabs = new Map<string, { quotes: string[]; sentence: string }>();
+  const pendingLabs = new Map<string, { quotes: string[]; sentence: string; condition?: string }>();
+  const skipped: SkippedFragment[] = [];
+  /** Условие текущего пункта (слой статуса, context.ts): переносится на все шаги пункта. */
+  let condition: string | undefined;
 
   const push = (d: StepDraft) => {
+    if (condition) d = { ...d, condition };
     const key = `${d.concept}:${d.match?.serviceId ?? d.title.toLowerCase()}:${d.dueTo ?? ''}`;
     if (seen.has(key)) return;
     seen.add(key);
     out.push(d);
+  };
+  /** Пропущенный пункт, похожий на действие, — в список «не стало шагом» с причиной. */
+  const skip = (quote: string, norm: string, status: SkippedFragment['status'], reason: string, trigger?: string) => {
+    if (!(conceptOf(norm) || specialtyIn(norm) || FOLLOW_UP.test(norm))) return;
+    if (skipped.some((x) => x.quote === quote)) return;
+    skipped.push({ quote, status, reason, ...(trigger ? { trigger } : {}) });
   };
 
   for (const sec of sections) {
@@ -773,27 +943,67 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
       const perSentence = new Map<string, number>();
       for (const it of items) perSentence.set(it.sentence, (perSentence.get(it.sentence) ?? 0) + 1);
       for (const it of items) {
-        const n = it.norm;
+        let n = it.norm;
         const sn = normalize(it.sentence);
         // Отрицание всего предложения гасит его, только если пункт в нём один: «Отказ от ОАК, ОАМ сдать» — ОАМ остаётся.
         const raw = it.quote.toLowerCase().replace(/ё/g, 'е');
         // Исходную строку проверяем только в своей части до «;»: цитата может охватывать соседний пункт с лекарством.
         const key = n.split(' ').find((w) => w.length >= 3) ?? n;
         const rawPart = raw.split(';').find((p) => normalize(p).includes(key)) ?? raw;
-        if (MEDICATION.test(n) || MEDICATION_EXTRA.test(n) || MEDICATION_EXTRA.test(rawPart) || VALUE.test(rawPart)) continue;
+        condition = undefined;
+        // «повторить через месяц на фоне приёма препаратов железа»: фон лечения — контекст, а не назначение препарата.
+        const BACKGROUND = /на фоне (приема|приёма|терапии|лечения|приема препаратов)[^,;.]*/gu;
+        const nMed = n.replace(BACKGROUND, ' '), rawMed = rawPart.replace(BACKGROUND, ' ');
+        if (MEDICATION.test(nMed) || MEDICATION_EXTRA.test(nMed) || MEDICATION_EXTRA.test(rawMed)) continue;
+        if (VALUE.test(rawPart)) {
+          skip(it.quote, n, 'finding', 'Не стало шагом: это результат с числовым значением, а не назначение.');
+          continue;
+        }
+        // Статус действия: отменено, выполнено, анамнез, отрицание, отказ, предмет условия — не шаг; условие — условный шаг.
+        const st = assessAction(it.sentence, it.quote);
+        if (st.status === 'conditional') {
+          condition = st.trigger;
+          // Предмет условия не определяет тип шага: «При выявлении ВПЧ — консультация онкогинеколога» — консультация, а не анализ.
+          const at = st.trigger ? it.quote.toLowerCase().indexOf(st.trigger.toLowerCase()) : -1;
+          if (at >= 0) {
+            const core = normalize(it.quote.slice(0, at) + ' ' + it.quote.slice(at + st.trigger!.length));
+            if (/\p{L}{2,}/u.test(core) && (conceptOf(core) || specialtyIn(core) || FOLLOW_UP.test(core))) n = core;
+          }
+        }
+        else if (st.status !== 'active') {
+          skip(it.quote, n, st.status, st.reason, st.trigger);
+          continue;
+        }
         // «МРТ (контрастирование не требуется)», «ФГДС — седация не нужна»: отрицание касается уточнения, если в нём есть своё слово.
         const tail = raw.match(/\(([^)]*)\)|\s[—–-]\s(.*)$/u);
         const tailText = tail ? normalize(tail[1] ?? tail[2] ?? '') : '';
         const qualifierOnly = !!tail && NEGATION.test(tailText) && /\p{L}{5,}/u.test(tailText.replace(new RegExp(NEGATION.source, 'gu'), ' ').replace(/(?<!\p{L})(не|нет|без)(?!\p{L})/gu, ' '));
         const negBody = qualifierOnly ? normalize(raw.replace(tail![0], ' ')) : n;
-        if (NEGATION.test(negBody) || (!qualifierOnly && perSentence.get(it.sentence) === 1 && NEGATION.test(sn))) continue;
+        if (NEGATION.test(negBody) || (!qualifierOnly && perSentence.get(it.sentence) === 1 && NEGATION.test(sn))) {
+          const opt = /по (требованию|необходимости)|рассмотреть вопрос|пока не/u.test(negBody + ' ' + sn);
+          skip(it.quote, n, opt ? 'optional' : 'negated', opt ? 'Не стало шагом: «по необходимости» или «рассмотреть» — решение о записи не принято.' : 'Не стало шагом: врач указал, что не нужно.');
+          continue;
+        }
         // «ЭКГ: синусовая тахикардия», «Кардиолог: противопоказаний нет», «ОАК 28.12: гемоглобин 128» — находка, а не назначение.
         const colon = it.quote.match(/^([^:]{1,30}):\s*(.+)$/u);
         if (colon) {
           const after = normalize(colon[2]);
-          if (!ACTION.test(after) && (/(?<![\p{L}\d])\d+([.,]\d+)?(?![\p{L}\d])/u.test(after) || (!conceptOf(after) && !specialtyIn(after)))) continue;
+          if (!ACTION.test(after) && (/(?<![\p{L}\d])\d+([.,]\d+)?(?![\p{L}\d])/u.test(after) || (!conceptOf(after) && !specialtyIn(after)))) {
+            skip(it.quote, normalize(colon[1]), 'finding', 'Не стало шагом: это находка или результат («…: …»), а не назначение.');
+            continue;
+          }
         }
-        if (REFUSAL.test(n) || ALREADY.test(n) || SAFETY_NET.test(n) || ELSEWHERE.test(n) || (perSentence.get(it.sentence) === 1 && (REFUSAL.test(sn) || SAFETY_NET.test(sn)))) continue;
+        // «ОАК сдан — повторить через месяц»: отметка о сделанном, но действие — повтор.
+        const repeatAfterDone = /(?<!\p{L})(повтор\p{L}*|пересдать)(?!\p{L})/u.test(n);
+        if (REFUSAL.test(n) || (ALREADY.test(n) && !repeatAfterDone) || SAFETY_NET.test(n) || ELSEWHERE.test(n) || (perSentence.get(it.sentence) === 1 && (REFUSAL.test(sn) || SAFETY_NET.test(sn)))) {
+          const [status, reason]: [SkippedFragment['status'], string] = REFUSAL.test(n) || REFUSAL.test(sn)
+            ? ['refused', 'Не стало шагом: отказ пациента.']
+            : ALREADY.test(n) ? ['completed', 'Не стало шагом: уже выполнено или это результат.']
+            : ELSEWHERE.test(n) ? ['elsewhere', 'Не стало шагом: делается в другом учреждении (стационар, поликлиника по прикреплению).']
+            : ['safety_net', 'Не стало шагом: «при ухудшении — скорая помощь» — инструкция пациенту, а не запись.'];
+          skip(it.quote, n, status, reason);
+          continue;
+        }
         const due = parseDue(it.quote, ctx.date, gaDays);
         // Срок из предложения переносим на все его пункты («ОАК, ОАМ через 2 недели»),
         // кроме окна по неделям беременности: оно относится к своему пункту («…, УЗИ скрининг в 19–21 нед.»).
@@ -808,7 +1018,8 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
         const short = stripDue(n).split(' ').length <= 4 && !conceptOf(n) && !/(рекомендац|назначени|согласова|осмотрен|консультирова|противопоказан|лечени|терапи|заключени|соблюд)\p{L}*/u.test(n);
         const specialty = CONSULT.test(n) || FOLLOW_UP.test(n) || CONTROL_AT.test(n) || short ? specialtyIn(n) : null;
         const followUp = FOLLOW_UP_STRONG.test(n);
-        const concept = conceptOf(followUp ? n.replace(RESULTS_TAIL, '') : n);
+        // «По результатам ОАК — повторный приём»: анализ здесь повод визита, а не назначение.
+        const concept = conceptOf(followUp ? n.replace(RESULTS_TAIL, '').replace(AFTER_TAIL, '').replace(/^(по|с|после получения|после) результат\p{L}*(?: \p{L}+){0,6}? (?=(повторн|контрольн|явк))/u, '') : n);
 
         const own = specialtyIn(normalize(ctx.title)) ?? specialtyIn(normalize(ctx.specialty ?? ''));
         if (specialty && specialty === own) {
@@ -845,10 +1056,13 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
           continue;
         }
         if (concept) {
-          if (SELF_CARE.test(n) && !/(?<!\p{L})(узи|кт|мрт|экг)(?!\p{L})/u.test(n)) continue;
+          if (SELF_CARE.test(n) && !/(?<!\p{L})(узи|кт|мрт|экг)(?!\p{L})/u.test(n)) {
+            skip(it.quote, n, 'self_care', 'Не стало шагом: самоконтроль или режим, запись не нужна.');
+            continue;
+          }
           const picked = pickService({ norm: n, concept, weeks: sentenceDue.weeks }, services);
           if (!picked.match && concept.kind === 'lab' && !picked.alternatives?.length) {
-            const g = pendingLabs.get(it.sentence) ?? { quotes: [], sentence: it.sentence };
+            const g = pendingLabs.get(it.sentence) ?? { quotes: [], sentence: it.sentence, condition };
             g.quotes.push(it.quote);
             pendingLabs.set(it.sentence, g);
             continue;
@@ -888,6 +1102,7 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
   }
 
   for (const g of pendingLabs.values()) {
+    condition = g.condition;
     const whole = parseDue(g.sentence, ctx.date, gaDays);
     const due = whole.weeks ? parseDue(g.quotes.join(', '), ctx.date, gaDays) : whole;
     push({
@@ -900,7 +1115,8 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
       noMatchReason: 'Этих анализов нет в прайсе онлайн-записи — пациент сдаст их через администратора.',
     });
   }
-  return out;
+  // Пункт стал шагом в другом месте разбора (например, как часть группы) — из «не стало шагом» его убираем.
+  return { steps: out, skipped: skipped.filter((x) => !out.some((s) => s.quote === x.quote)) };
 }
 
 const dueFields = (d: Due) => ({ dueFrom: d.dueFrom, dueTo: d.dueTo, dueReason: d.reason });

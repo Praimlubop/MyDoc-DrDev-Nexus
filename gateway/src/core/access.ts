@@ -15,7 +15,7 @@ import type { DoctorRecord, PatientRecord } from './identity.ts';
 import { TTL } from './catalog.ts';
 import { GatewayError, notFound } from './http.ts';
 import type { SessionRecord } from './session.ts';
-import type { TenantRegistry } from './tenants.ts';
+import type { Tenant, TenantRegistry } from './tenants.ts';
 import type { RawJournal } from '../mydoc/mappers.ts';
 
 const wrongRole = (role: 'patient' | 'doctor') =>
@@ -41,6 +41,41 @@ export function ownPatientRecord(s: SessionRecord, tenantId: string, patientId: 
 /** Запись принадлежит одной из карточек пациента сессии. */
 export function assertOwnAppointment(s: SessionRecord, tenantId: string, row: Pick<RawJournal, 'patient_id'>): PatientRecord {
   return ownPatientRecord(s, tenantId, row.patient_id);
+}
+
+/**
+ * Своя запись пациента по номеру: ищем только в журналах карточек из сессии, владелец строки сверяется ещё раз.
+ * `load` — загрузчик журнала (с кэшем маршрута). Чужой или несуществующий номер — одинаковый 404.
+ */
+export async function findOwnAppointment(
+  registry: TenantRegistry,
+  s: SessionRecord,
+  appointmentId: number,
+  load: (tenant: Tenant, patientId: number) => Promise<RawJournal[]>,
+  records: PatientRecord[] = ownPatientRecords(s),
+): Promise<{ tenant: Tenant; rec: PatientRecord; row: RawJournal }> {
+  if (!Number.isInteger(appointmentId) || appointmentId <= 0) throw notFound('Запись не найдена.');
+  for (const rec of records) {
+    const tenant = registry.get(rec.tenantId);
+    if (!tenant) continue;
+    const row = (await load(tenant, rec.patientId)).find((x) => x.id === appointmentId);
+    if (row) return { tenant, rec: assertOwnAppointment(s, rec.tenantId, row), row };
+  }
+  throw notFound('Запись не найдена.');
+}
+
+/** Запись врача из сессии по номеру: `master_id` сверяется с сессией. Чужая или несуществующая — 404. */
+export async function findDoctorVisit(registry: TenantRegistry, s: SessionRecord, appointmentId: number): Promise<{ doctor: DoctorRecord; tenant: Tenant; row: RawJournal }> {
+  if (s.activeRole !== 'doctor') throw wrongRole('doctor');
+  if (!Number.isInteger(appointmentId) || appointmentId <= 0) throw notFound('Запись не найдена.');
+  for (const doctor of s.doctors) {
+    const tenant = registry.get(doctor.tenantId);
+    if (!tenant) continue;
+    const rows = (await tenant.client.get<RawJournal[]>('journal', { id: appointmentId, master_id: doctor.userId, limit: 5 }, 0)).Data ?? [];
+    const row = rows.find((x) => x.id === appointmentId && x.master_id === doctor.userId);
+    if (row) return { doctor, tenant, row };
+  }
+  throw notFound('Запись не найдена.');
 }
 
 export interface CareRelation {
@@ -78,6 +113,15 @@ export async function assertDoctorCanReadPatientDoc(
 export function assertFinanceAccess(s: SessionRecord): PatientRecord[] {
   if (s.activeRole !== 'patient') throw new GatewayError('FORBIDDEN', 403, 'Платежи доступны только пациенту.');
   return ownPatientRecords(s);
+}
+
+/**
+ * Строки MyDoc одной клиники, принадлежащие карточкам пациента сессии: владелец (`client_id`, `patient_id`)
+ * сверяется с сессией. Фильтр запроса к API одному не доверяем — чужие строки отбрасываются здесь.
+ */
+export function ownRows<T>(s: SessionRecord, tenantId: string, rows: T[], owner: (row: T) => number): T[] {
+  const ids = new Set(ownPatientRecords(s, { tenantId }).map((p) => p.patientId));
+  return rows.filter((r) => ids.has(owner(r)));
 }
 
 /** Платёж принадлежит одной из карточек пациента сессии (`/journalpayments.client_id`). */
