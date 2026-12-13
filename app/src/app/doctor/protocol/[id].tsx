@@ -4,16 +4,16 @@
  * Хранится в шлюзе приложения: метода сохранения протоколов в API MyDoc нет.
  */
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { ProtocolField } from '../../../../../contracts/api';
+import type { Protocol, ProtocolField, ProtocolTemplate } from '../../../../../contracts/api';
 import { ApiError } from '../../../api/client';
 import { toSections, useSaveProtocol, useTemplates, useVisitProtocol } from '../../../api/doctor';
 import { CareStepsReview } from '../../../features/doctor/CareStepsReview';
 import { ProtocolView } from '../../../ui/ProtocolView';
 import { Empty, ErrorState, Loading } from '../../../ui/States';
 import { RoleGate } from '../../../auth/RoleGate';
-import { colors, font, radius, space } from '../../../ui/theme';
+import { makeStyles, radius, space, useTheme } from '../../../ui/theme';
 
 export default function ProtocolScreenScreen() {
   // Ключ по записи: при переходе к другой записи экран создаётся заново.
@@ -27,36 +27,18 @@ export default function ProtocolScreenScreen() {
 }
 
 function ProtocolScreen() {
+  const styles = useStyles();
   const p = useLocalSearchParams<{ id: string; branchId: string }>();
   const id = Number(p.id);
   const branchId = Number(p.branchId);
   const templates = useTemplates(branchId);
   const existing = useVisitProtocol(id);
-  const save = useSaveProtocol(id);
-  const [templateId, setTemplateId] = useState<string | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [confirm, setConfirm] = useState(false);
-  const [savedAt, setSavedAt] = useState<string | null>(null);
-
-  const list = templates.data?.data ?? [];
-  const own = existing.data?.data ?? null;
-
-  // Черновик открываем в том же шаблоне и с теми же значениями.
-  useEffect(() => {
-    if (templateId || !templates.data || existing.isPending) return;
-    const match = own ? list.find((t) => t.title === own.title) : undefined;
-    if (match && own) {
-      setTemplateId(match.id);
-      const v: Record<string, string> = {};
-      for (const s of own.sections) for (const f of s.fields) if (f.value) v[f.key] = f.value;
-      setValues(v);
-    }
-  }, [templates.data, existing.isPending, own, list, templateId]);
-
-  const template = useMemo(() => list.find((t) => t.id === templateId) ?? null, [list, templateId]);
 
   if (templates.isPending || existing.isPending) return <Loading />;
   if (templates.isError) return <ErrorState error={templates.error} onRetry={() => templates.refetch()} />;
+  // Черновик не загрузился — пустую форму не показываем: сохранение затёрло бы черновик.
+  if (existing.isError) return <ErrorState error={existing.error} onRetry={() => existing.refetch()} />;
+  const own = existing.data.data;
   if (own?.final) {
     return (
       <ScrollView contentContainerStyle={styles.page}>
@@ -66,7 +48,29 @@ function ProtocolScreen() {
       </ScrollView>
     );
   }
+  const list = templates.data.data;
   if (list.length === 0) return <Empty text="В клинике пока нет шаблонов протоколов." />;
+  return <ProtocolEditor id={id} list={list} own={own} />;
+}
+
+/** Черновик открываем в том же шаблоне и с теми же значениями — один раз, при открытии экрана. */
+function draftOf(list: ProtocolTemplate[], own: Protocol | null) {
+  const match = own ? list.find((t) => t.title === own.title) : undefined;
+  const values: Record<string, string> = {};
+  if (match && own) for (const s of own.sections) for (const f of s.fields) if (f.value) values[f.key] = f.value;
+  return { templateId: match?.id ?? null, values };
+}
+
+function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[]; own: Protocol | null }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const save = useSaveProtocol(id);
+  const [draft] = useState(() => draftOf(list, own));
+  const [templateId, setTemplateId] = useState<string | null>(draft.templateId);
+  const [values, setValues] = useState<Record<string, string>>(draft.values);
+  const [confirm, setConfirm] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const template = useMemo(() => list.find((t) => t.id === templateId) ?? null, [list, templateId]);
 
   const filled = Object.values(values).filter((v) => v.trim()).length;
   const submit = (final: boolean) => {
@@ -157,6 +161,8 @@ function ProtocolScreen() {
 }
 
 function FieldInput({ field, value, onChange }: { field: ProtocolField; value: string; onChange: (v: string) => void }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const label = field.label || 'Заключение';
   if (field.type === 'select2' && field.options?.length) {
     return (
@@ -201,7 +207,7 @@ function FieldInput({ field, value, onChange }: { field: ProtocolField; value: s
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex: { flex: 1 },
   page: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
   bold: { fontWeight: '600' },
@@ -229,5 +235,5 @@ const styles = StyleSheet.create({
   secondaryText: { color: colors.primary, fontWeight: '600', fontSize: 16, textAlign: 'center' },
   disabled: { opacity: 0.5 },
   error: { color: colors.danger, fontSize: 14 },
-});
+}));
 

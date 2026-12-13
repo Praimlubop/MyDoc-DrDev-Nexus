@@ -51,7 +51,7 @@ export function useSchedule(branchId: number | null, date: string) {
 export function useScheduleDays(branchId: number | null, from: string) {
   return useQuery({
     queryKey: dk.days(branchId ?? 0, from),
-    queryFn: () => api.get<Array<{ date: string; count: number }>>(`/doctor/schedule/days?branchId=${branchId}&from=${from}`),
+    queryFn: () => api.get<{ date: string; count: number }[]>(`/doctor/schedule/days?branchId=${branchId}&from=${from}`),
     enabled: !!branchId,
     staleTime: 60_000,
   });

@@ -10,7 +10,7 @@ import { ApiError } from '../../api/client';
 import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
 import { addDays, dayMonth } from '../../ui/format';
 import { SourceBadge } from '../../ui/SourceBadge';
-import { colors, font, radius, space } from '../../ui/theme';
+import { makeStyles, radius, space, useTheme } from '../../ui/theme';
 
 const KIND: Record<CareStepKind, string> = {
   follow_up: 'Повторный приём',
@@ -28,7 +28,7 @@ const METHOD: Record<string, string> = {
 };
 
 /** Быстрые сроки от даты протокола: на телефоне удобнее, чем календарь. */
-const QUICK_DUE: Array<{ label: string; days: number | null }> = [
+const QUICK_DUE: { label: string; days: number | null }[] = [
   { label: '2 нед.', days: 14 },
   { label: '1 мес.', days: 30 },
   { label: '3 мес.', days: 91 },
@@ -70,14 +70,17 @@ export function dueText(from: ISODate | null, to: ISODate | null): string {
 }
 
 export function CareStepsReview({ protocol }: { protocol: Protocol }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const steps = useProtocolSteps(protocol.id);
   const suggest = useSuggestSteps(protocol.id);
   const confirm = useConfirmSteps(protocol.id, protocol.branchId);
   const asked = useRef(false);
+  // Только правки врача; шаг без правок берёт черновик из предложения (draftOf).
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [sent, setSent] = useState<number | null>(null);
 
-  const list = steps.data?.data ?? [];
+  const list = useMemo(() => steps.data?.data ?? [], [steps.data]);
   const pending = useMemo(() => list.filter((s) => s.status === 'suggested'), [list]);
   const decided = useMemo(() => list.filter((s) => s.status !== 'suggested'), [list]);
 
@@ -88,15 +91,8 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
     suggest.mutate();
   }, [steps.isPending, steps.isError, list.length, suggest]);
 
-  useEffect(() => {
-    setDrafts((old) => {
-      const next: Record<string, Draft> = {};
-      for (const s of pending) next[s.id] = old[s.id] ?? draftOf(s);
-      return next;
-    });
-  }, [pending]);
-
-  const update = (id: string, patch: Partial<Draft>) => setDrafts((old) => ({ ...old, [id]: { ...old[id], ...patch } }));
+  const update = (s: CareStep, patch: Partial<Draft>) =>
+    setDrafts((old) => ({ ...old, [s.id]: { ...(old[s.id] ?? draftOf(s)), ...patch } }));
 
   const send = () => {
     const decisions: StepDecision[] = pending.map((s) => {
@@ -168,7 +164,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
       ) : null}
 
       {pending.map((s) => (
-        <StepEditor key={s.id} step={s} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s.id, p)} />
+        <StepEditor key={s.id} step={s} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
       ))}
 
       {decided.length > 0 ? (
@@ -207,6 +203,8 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
 
 /** Врач добавляет шаг, который разбор не нашёл. Шаг попадает в список и уходит пациенту вместе с остальными. */
 function AddStep({ protocol }: { protocol: Protocol }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const add = useAddStep(protocol.id);
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -311,6 +309,8 @@ const SKIP_LABEL: Record<SkippedFragment['status'], string> = {
  * у каждой строки — цитата и причина. Не согласен — добавляет шаг вручную ниже.
  */
 function Skipped({ protocolId }: { protocolId: string }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const [open, setOpen] = useState(false);
   const q = useSkippedFragments(protocolId, open);
   const list = q.data?.data ?? [];
@@ -338,6 +338,8 @@ function Skipped({ protocolId }: { protocolId: string }) {
 }
 
 function Header() {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.header}>
       <Text style={[font.h2, styles.flex]}>Шаги для пациента</Text>
@@ -347,6 +349,8 @@ function Header() {
 }
 
 function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
   const [editTitle, setEditTitle] = useState(false);
   const [pickService, setPickService] = useState(false);
   const [editDue, setEditDue] = useState(false);
@@ -529,7 +533,7 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex: { flex: 1 },
   box: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.md, borderWidth: 1, borderColor: colors.border },
   header: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
@@ -568,7 +572,7 @@ const styles = StyleSheet.create({
   subTitle: { fontSize: 13, fontWeight: '700', color: colors.textMuted },
   decidedRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   pill: { fontSize: 12, fontWeight: '600', paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.pill, overflow: 'hidden' },
-  pillOk: { color: colors.success, backgroundColor: '#E7F5EF' },
+  pillOk: { color: colors.success, backgroundColor: colors.bg },
   pillMuted: { color: colors.textMuted, backgroundColor: colors.bg },
   done: { fontSize: 14, color: colors.success },
   footer: { gap: space.sm },
@@ -577,4 +581,4 @@ const styles = StyleSheet.create({
   dim: { opacity: 0.6 },
   cancel: { color: colors.textMuted, fontWeight: '600', fontSize: 14 },
   error: { color: colors.danger, fontSize: 14 },
-});
+}));

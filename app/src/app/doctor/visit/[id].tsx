@@ -11,9 +11,9 @@ import { ApiError } from '../../../api/client';
 import { ProtocolView } from '../../../ui/ProtocolView';
 import { SourceBadge } from '../../../ui/SourceBadge';
 import { ErrorState, Loading } from '../../../ui/States';
-import { STATUS_COLOR, STATUS_LABEL, dateTimeAlmaty, dayMonth, money } from '../../../ui/format';
+import { STATUS_LABEL, dateTimeAlmaty, dayMonth, money, statusColors } from '../../../ui/format';
 import { RoleGate } from '../../../auth/RoleGate';
-import { colors, font, radius, space } from '../../../ui/theme';
+import { makeStyles, radius, space, useTheme } from '../../../ui/theme';
 
 export default function VisitScreenScreen() {
   // Ключ по записи: при переходе к другой записи экран создаётся заново.
@@ -27,6 +27,9 @@ export default function VisitScreenScreen() {
 }
 
 function VisitScreen() {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const STATUS_COLOR = statusColors(colors);
   const p = useLocalSearchParams<{ id: string; branchId: string; patientId: string; date: string }>();
   const id = Number(p.id);
   const branchId = Number(p.branchId);
@@ -111,7 +114,7 @@ function VisitScreen() {
             <Text style={[font.h2, own?.final ? { color: colors.success } : { color: colors.primaryText }]}>
               {own?.final ? 'Протокол подписан' : own ? 'Продолжить протокол' : 'Заполнить протокол'}
             </Text>
-            <Text style={[font.small, own?.final ? null : { color: '#DCE6FF' }]}>
+            <Text style={[font.small, own?.final ? null : styles.ctaHint]}>
               {own?.final ? 'Пациент видит его в приложении' : own ? 'Черновик сохранён, пациент его не видит' : 'По шаблону клиники'}
             </Text>
           </View>
@@ -175,6 +178,8 @@ function age(birth: string): string {
 }
 
 function Row({ label, value }: { label: string; value: string }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   return (
     <View style={styles.between}>
       <Text style={font.small}>{label}</Text>
@@ -184,6 +189,8 @@ function Row({ label, value }: { label: string; value: string }) {
 }
 
 function Primary({ label, onPress, busy }: { label: string; onPress: () => void; busy?: boolean }) {
+  const { colors } = useTheme();
+  const styles = useStyles();
   return (
     <Pressable style={[styles.primary, busy && { opacity: 0.6 }]} onPress={onPress} disabled={busy} accessibilityRole="button">
       {busy ? <ActivityIndicator color={colors.primaryText} /> : <Text style={styles.primaryText}>{label}</Text>}
@@ -192,6 +199,7 @@ function Primary({ label, onPress, busy }: { label: string; onPress: () => void;
 }
 
 function Secondary({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
+  const styles = useStyles();
   return (
     <Pressable style={styles.secondary} onPress={onPress} disabled={disabled} accessibilityRole="button">
       <Text style={styles.secondaryText}>{label}</Text>
@@ -199,7 +207,7 @@ function Secondary({ label, onPress, disabled }: { label: string; onPress: () =>
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   page: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.sm, borderWidth: 1, borderColor: colors.border },
   rows: { gap: space.xs, marginTop: space.xs },
@@ -216,10 +224,11 @@ const styles = StyleSheet.create({
   error: { color: colors.danger, fontSize: 14 },
   protocolCta: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.primary, borderRadius: radius.lg, padding: space.lg, gap: space.md },
   protocolDone: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.success },
+  ctaHint: { color: colors.primaryText, opacity: 0.85 },
   chevron: { fontSize: 32, fontWeight: '300' },
   chevronSmall: { fontSize: 18, color: colors.textMuted },
   sectionTitle: { marginTop: space.md },
   history: { gap: space.sm },
   historyRow: { flexDirection: 'row', gap: space.md, backgroundColor: colors.surface, borderRadius: radius.md, padding: space.md, borderWidth: 1, borderColor: colors.border },
   historyDate: { width: 78, paddingTop: 2 },
-});
+}));

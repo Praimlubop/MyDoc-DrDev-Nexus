@@ -13,7 +13,7 @@ import { RoleGate } from '../../auth/RoleGate';
 import { dueText } from '../../features/doctor/CareStepsReview';
 import { ErrorState, Loading } from '../../ui/States';
 import { SourceBadge } from '../../ui/SourceBadge';
-import { colors, font, radius, space } from '../../ui/theme';
+import { makeStyles, radius, space, useTheme } from '../../ui/theme';
 
 export default function CareScreenScreen() {
   const { branchId } = useLocalSearchParams<{ branchId: string }>();
@@ -25,6 +25,8 @@ export default function CareScreenScreen() {
 }
 
 function CareScreen({ branchId }: { branchId: number }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const gaps = useCareGaps(branchId);
   const metrics = useClinicMetrics(branchId);
   const memory = useDoctorMemory(branchId);
@@ -97,6 +99,8 @@ function CareScreen({ branchId }: { branchId: number }) {
 }
 
 function GapRow({ row }: { row: CareGapRow }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const overdue = row.step.status === 'overdue';
   return (
     <View style={[styles.card, overdue && styles.cardAlert]}>
@@ -122,13 +126,15 @@ const CLINIC: Record<DoctorMemoryEntry['clinic'], string> = {
 };
 
 function MemoryRow({ m, branchId }: { m: DoctorMemoryEntry; branchId: number }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const forget = useForgetMemory(branchId);
   return (
     <View style={styles.card}>
       <Text style={font.small}>Рекомендация: «{m.quote}»</Text>
       <Text style={font.body}>{m.serviceName}</Text>
       <Text style={[font.small, m.clinic === 'conflict' && styles.warnText]}>
-        {m.count > 1 ? `выбрано ${m.count} раза подряд` : 'выбрано 1 раз'}, последний — {dayMonth(m.lastAt.slice(0, 10))} · {CLINIC[m.clinic]}
+        {m.count > 1 ? `выбрано ${m.count} ${times(m.count)} подряд` : 'выбрано 1 раз'}, последний — {dayMonth(m.lastAt.slice(0, 10))} · {CLINIC[m.clinic]}
       </Text>
       <Pressable onPress={() => forget.mutate(m.key)} disabled={forget.isPending} accessibilityRole="button" hitSlop={6}>
         <Text style={styles.link}>{forget.isPending ? 'Забываем…' : 'Забыть этот выбор'}</Text>
@@ -138,7 +144,16 @@ function MemoryRow({ m, branchId }: { m: DoctorMemoryEntry; branchId: number }) 
   );
 }
 
+/** «2 раза», «5 раз», «22 раза». */
+function times(n: number) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  return m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? 'раза' : 'раз';
+}
+
 function Metric({ m }: { m: ClinicMetric }) {
+  const { font } = useTheme();
+  const styles = useStyles();
   const [open, setOpen] = useState(false);
   // Денег врачу не показываем (решение 13.12): шлюз их не отдаёт, экран их не форматирует.
   const value = m.unit === '%' ? `${Math.round(m.value)}%` : m.unit === 'ч' ? `${m.value.toFixed(1).replace('.', ',')} ч` : String(m.value);
@@ -152,7 +167,7 @@ function Metric({ m }: { m: ClinicMetric }) {
   );
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex: { flex: 1 },
   page: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
   header: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
@@ -162,7 +177,7 @@ const styles = StyleSheet.create({
   name: { fontSize: 16, fontWeight: '600', color: colors.text },
   pill: { fontSize: 12, fontWeight: '600', paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.pill, overflow: 'hidden' },
   pillAlert: { color: colors.primaryText, backgroundColor: colors.warning },
-  pillSoon: { color: colors.warning, backgroundColor: colors.bg },
+  pillSoon: { color: colors.warning, backgroundColor: colors.warningSurface },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.md },
   metric: { flexBasis: '47%', flexGrow: 1, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.md, gap: 4, borderWidth: 1, borderColor: colors.border },
   metricValue: { fontSize: 22, fontWeight: '700', color: colors.text },
@@ -171,4 +186,4 @@ const styles = StyleSheet.create({
   formula: { fontSize: 12, color: colors.textMuted },
   link: { color: colors.primary, fontWeight: '600', fontSize: 14, marginTop: 4 },
   warnText: { color: colors.warning, fontSize: 13 },
-});
+}));

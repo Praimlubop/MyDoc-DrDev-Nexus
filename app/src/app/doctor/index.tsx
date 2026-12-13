@@ -3,14 +3,14 @@
  * Филиалы — только те, где у врача должность или график. Данные записей — живые из MyDoc.
  */
 import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Appointment } from '../../../../contracts/api';
 import { useCareGaps, useDoctorBranches, useSchedule, useScheduleDays } from '../../api/doctor';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { STATUS_COLOR, STATUS_LABEL, addDays, dayNumber, relativeDay, todayAlmaty, weekdayShort } from '../../ui/format';
+import { STATUS_LABEL, addDays, dayNumber, relativeDay, statusColors, todayAlmaty, weekdayShort } from '../../ui/format';
 import { RoleGate } from '../../auth/RoleGate';
-import { colors, font, radius, space } from '../../ui/theme';
+import { makeStyles, radius, space, useTheme } from '../../ui/theme';
 
 const VISIT_LABEL = { not_started: '', in_progress: 'Идёт приём', completed: 'Приём завершён' } as const;
 
@@ -23,12 +23,13 @@ export default function DoctorScheduleScreen() {
 }
 
 function DoctorSchedule() {
+  const { font } = useTheme();
+  const styles = useStyles();
   const branches = useDoctorBranches();
-  const [branchId, setBranchId] = useState<number | null>(null);
+  // Выбранный филиал; до выбора — первый из списка (без setState в эффекте).
+  const [picked, setBranchId] = useState<number | null>(null);
+  const branchId = picked ?? branches.data?.data[0]?.branchId ?? null;
   const [date, setDate] = useState(todayAlmaty());
-  useEffect(() => {
-    if (!branchId && branches.data?.data[0]) setBranchId(branches.data.data[0].branchId);
-  }, [branches.data, branchId]);
   const schedule = useSchedule(branchId, date);
   const days = useMemo(() => Array.from({ length: 47 }, (_, i) => addDays(todayAlmaty(), i - 2)), []);
   const busy = useScheduleDays(branchId, addDays(todayAlmaty(), -2));
@@ -36,7 +37,14 @@ function DoctorSchedule() {
   const nextBusy = (busy.data?.data ?? []).find((d) => d.date > date);
   const gaps = useCareGaps(branchId);
   const gapCount = gaps.data?.data.length ?? 0;
-
+  // Ошибка загрузки — не «всё в срок»: врач должен знать, что проверка не прошла.
+  const gapText = gaps.isError
+    ? 'Не удалось проверить записи. Откройте раздел, чтобы повторить'
+    : gaps.isPending
+      ? 'Проверяем записи…'
+      : gapCount > 0
+        ? `Без записи и срок вышел или подходит: ${gapCount}`
+        : 'Все отправленные шаги в срок или записаны';
 
   if (branches.isPending) return <Loading />;
   if (branches.isError) return <ErrorState error={branches.error} onRetry={() => branches.refetch()} />;
@@ -77,16 +85,14 @@ function DoctorSchedule() {
             <Text style={font.small}>{current.name}</Text>
           )}
           <Pressable
-            style={[styles.care, gapCount > 0 && styles.careAlert]}
+            style={[styles.care, (gapCount > 0 || gaps.isError) && styles.careAlert]}
             onPress={() => router.push({ pathname: '/doctor/care', params: { branchId: String(current.branchId) } })}
             accessibilityRole="button"
-            accessibilityLabel={gapCount > 0 ? `Шаги пациентов: требуют внимания ${gapCount}` : 'Шаги пациентов'}
+            accessibilityLabel={`Шаги пациентов после приёма. ${gapText}`}
           >
             <View style={styles.flex1}>
               <Text style={styles.careTitle}>Шаги пациентов после приёма</Text>
-              <Text style={font.small}>
-                {gaps.isPending ? 'Проверяем записи…' : gapCount > 0 ? `Без записи и срок вышел или подходит: ${gapCount}` : 'Все отправленные шаги в срок или записаны'}
-              </Text>
+              <Text style={font.small}>{gapText}</Text>
             </View>
             {gapCount > 0 ? <Text style={styles.careBadge}>{gapCount}</Text> : null}
             <Text style={styles.chevron}>›</Text>
@@ -144,6 +150,9 @@ function DoctorSchedule() {
 }
 
 function VisitCard({ item, date }: { item: Appointment; date: string }) {
+  const { colors, font } = useTheme();
+  const styles = useStyles();
+  const status = statusColors(colors)[item.status];
   const cancelled = item.status === 'cancelled';
   const visit = item.visitState && item.visitState !== 'not_started' ? VISIT_LABEL[item.visitState] : '';
   return (
@@ -170,7 +179,7 @@ function VisitCard({ item, date }: { item: Appointment; date: string }) {
           {item.services.map((s) => s.name).join(', ') || 'Услуга не указана'} · {item.durationMin} мин
         </Text>
         <View style={styles.tags}>
-          <Text style={[styles.tag, { color: STATUS_COLOR[item.status], borderColor: STATUS_COLOR[item.status] }]}>{STATUS_LABEL[item.status]}</Text>
+          <Text style={[styles.tag, { color: status, borderColor: status }]}>{STATUS_LABEL[item.status]}</Text>
           {visit ? <Text style={[styles.tag, styles.tagVisit]}>{visit}</Text> : null}
           {item.hasProtocol ? <Text style={[styles.tag, styles.tagDone]}>Протокол</Text> : null}
         </View>
@@ -187,7 +196,7 @@ function plural(n: number, one: string, few: string, many: string) {
   return many;
 }
 
-const styles = StyleSheet.create({
+const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex1: { flex: 1 },
   care: { flexDirection: 'row', alignItems: 'center', gap: space.md, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.md, borderWidth: 1, borderColor: colors.border },
   careAlert: { borderColor: colors.warning },
@@ -196,7 +205,7 @@ const styles = StyleSheet.create({
   chevron: { fontSize: 22, color: colors.textMuted },
   list: { padding: space.lg, gap: space.md, flexGrow: 1 },
   header: { gap: space.md, marginBottom: space.xs },
-  segment: { flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.md, padding: 3, gap: 3 },
+  segment: { flexDirection: 'row', backgroundColor: colors.segment, borderRadius: radius.md, padding: 3, gap: 3 },
   segmentItem: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 8, borderRadius: radius.sm },
   segmentActive: { backgroundColor: colors.surface },
   segmentText: { fontSize: 14, color: colors.textMuted, fontWeight: '600' },
@@ -225,4 +234,4 @@ const styles = StyleSheet.create({
   tag: { fontSize: 12, fontWeight: '600', borderWidth: 1, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 1, overflow: 'hidden' },
   tagVisit: { color: colors.local, borderColor: colors.local },
   tagDone: { color: colors.success, borderColor: colors.success },
-});
+}));
