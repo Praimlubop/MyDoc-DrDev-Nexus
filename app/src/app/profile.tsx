@@ -1,3 +1,4 @@
+import { EditorialTitle } from '../ui/CareEditorial';
 import { PasswordPanel } from '../ui/PasswordPanel';
 import { AppearanceLink } from '../ui/AppearanceLink';
 /**
@@ -58,9 +59,7 @@ export default function ProfileScreen() {
           <Text style={styles.avatarText}>{initials(name)}</Text>
         </View>
         <View style={styles.flex}>
-          <Text style={font.title} numberOfLines={2}>
-            {name ?? 'Профиль'}
-          </Text>
+          <EditorialTitle>{name ?? 'Профиль'}</EditorialTitle>
           <Text style={font.small}>{ROLE[data.activeRole]}</Text>
         </View>
       </View>

@@ -8,9 +8,9 @@ const shared = {
   warningSurface: '#FFF0D6', danger: '#B52D24', live: '#106B50', local: '#704090', mock: '#88410B',
 };
 const rose = {
-  ...shared, primary: '#AF125B', bg: '#FCF6F8', text: '#292434', textMuted: '#695967',
-  border: '#EDDDE5', tint: '#FBE4EF', ink: '#56213F', mint: '#FFD7E8', ornament: '#97516F',
-  journey: '#F7DBE7', onJourney: '#56213F', journeyAccent: '#A00D52', journeyTrack: '#DAB3C6',
+  ...shared, primary: '#883953', bg: '#FAF5F3', text: '#2C2027', textMuted: '#635359',
+  border: '#E1D2D4', tint: '#F0DCE2', ink: '#56213F', mint: '#FFD7E8', ornament: '#97516F',
+  journey: '#502638', onJourney: '#FFF8F5', journeyAccent: '#F3BAC8', journeyTrack: '#815A6A',
 };
 export type Palette = typeof rose;
 export function defineTheme(id: string, name: string, description: string, colors: Palette) {
@@ -27,9 +27,9 @@ export type Theme = ReturnType<typeof defineTheme>;
 export const themes = [
   defineTheme('rose', 'Rose Care', 'Пудровый фон и ягодные акценты', rose),
   defineTheme('teal', 'Medical Teal', 'Глубокий бирюзовый и свежая мята', {
-    ...shared, primary: '#006D68', bg: '#F1F6F7', ink: '#0B3945', mint: '#BCF5DF',
-    text: '#102E39', textMuted: '#4C6470', border: '#D7E4E7', tint: '#DDF4EE', ornament: '#20616A',
-    journey: '#0B3945', onJourney: '#FFFFFF', journeyAccent: '#BCF5DF', journeyTrack: '#37636B',
+    ...shared, primary: '#155B50', bg: '#EEF5F2', ink: '#143F39', mint: '#BCF5DF',
+    text: '#192E2A', textMuted: '#496057', border: '#C5D9D1', tint: '#D8EBE2', ornament: '#20616A',
+    journey: '#143F39', onJourney: '#FFFFFF', journeyAccent: '#BCF5DF', journeyTrack: '#37636B',
   }),
 ];
 export function resolveTheme(id?: string | null) {

@@ -1,3 +1,4 @@
+import { Icon } from '../../ui/Identity';
 import { ownDocument } from './financeRules';
 import { Bonuses, FileAction, Finance } from './Finance';
 import { Reminders } from './Reminders';
@@ -5,7 +6,7 @@ import { ProtocolView } from '../../ui/ProtocolView';
 import { dayMonth, dateTimeAlmaty } from '../../ui/format';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import type { AppNotification, BonusAccount, PatientDocument, Payment, Protocol } from '../../../../contracts/api';
 import { api, ApiError } from '../../api/client';
 import { Card, ChoiceChip } from '../../ui/Controls';
@@ -22,7 +23,7 @@ export type Section = keyof typeof sections;
 
 
 export function Records({ owner, protocol, clear, active, select, openVisits, openPlan, upcoming }: { openPlan: () => void; upcoming: () => void; openVisits: () => void; active: Section; select: (key: Section) => void; owner: RecordKey; protocol?: string; clear: () => void }) {
-  const { font } = useTheme();
+  const { colors, font } = useTheme();
 
   const [expanded, setExpanded] = useState<string>();
   const id = protocol;
@@ -76,9 +77,18 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
         {(n.kind === 'reminder' || n.kind === 'appointment') && <ChoiceChip label="Записи выбранного филиала" selected={false} onPress={upcoming} />}
       </Card>) : [];
   return <>
-    {!id && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-      <ChoiceChip label="История визитов" selected={false} onPress={openVisits} />
-      {(Object.keys(sections) as Section[]).map(k => <ChoiceChip key={k} label={sections[k]} selected={section === k} onPress={() => { clear(); setExpanded(undefined); select(k); }} />)}
+    {!id && <Text accessibilityRole="header" style={font.h2}>Медицинский архив</Text>}
+    {!id && <View>
+      {([{ title: 'История визитов', action: openVisits, icon: 'Записи', active: false },
+        ...(Object.keys(sections) as Section[]).map(k => ({ title: sections[k], icon: 'Медкарта' as const, active: section === k,
+          action: () => { clear(); setExpanded(undefined); select(k); } }))] as const).map(item =>
+        <Pressable key={item.title} accessibilityRole="button" accessibilityState={{ selected: item.active }} onPress={item.action}
+          style={({ pressed }) => ({ minHeight: 44, padding: space.sm, gap: space.sm, flexDirection: 'row', alignItems: 'center',
+            borderBottomWidth: 1, borderColor: colors.border, backgroundColor: item.active || pressed ? colors.tint : colors.bg })}>
+          <Icon name={item.icon} />
+          <Text style={{ ...font.body, flex: 1, fontWeight: item.active ? '700' : '400' }}>{item.title}</Text>
+          <Icon name="Далее" />
+        </Pressable>)}
     </View>}
     {!!id && <ChoiceChip label="Все протоколы" selected={false} onPress={() => { clear(); }} />}
     {section === 'notifications' && query.isSuccess && <Text style={font.small}>Сообщения всех филиалов. При переходе откроется выбранный филиал.</Text>}

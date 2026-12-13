@@ -1,3 +1,4 @@
+import { NexusThreads } from '../../ui/CareEditorial';
 import { Placeholder, Progress } from '../../ui/PatientMotion';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -134,9 +135,10 @@ export function Plan(props: Props) {
   const actionable = pending.length - scheduled - review;
   if (openPlan) return <Pressable accessibilityRole="button" onPress={openPlan}
     style={({pressed}) => [styles.preview, pressed && styles.pressed]}>
+    <NexusThreads />
     <View style={styles.row}>
       <Icon name="Маршрут" color={colors.journeyAccent} />
-      <Text style={{...font.small,color:colors.journeyAccent,fontWeight:'600',flex:1}}>{steps.length ? 'Мой маршрут · ' + completed + ' из ' + steps.length : 'Мой маршрут'}</Text>
+      <Text style={{...font.small,color:colors.journeyAccent,fontWeight:'600',flex:1}}>{steps.length ? 'Nexus · ' + completed + ' из ' + steps.length : 'Мой маршрут'}</Text>
       <Text style={{...font.small,color:colors.journeyAccent}}>Открыть →</Text>
     </View>
     {!!next?.condition?.trim() && <Text style={{...font.body,color:colors.onJourney}}>{next.condition}</Text>}
@@ -152,6 +154,7 @@ export function Plan(props: Props) {
   </Pressable>;
   return <>
     <View style={styles.summary}>
+      <NexusThreads />
       <View style={styles.row}>
         <Text accessibilityRole="header" style={{ ...font.h2, color: colors.onJourney,flexShrink:1 }}>{steps.length ? 'Выполнено ' + completed + ' из ' + steps.length : 'После приёма'}</Text>
         <View style={{backgroundColor:colors.surface,borderRadius:16}}><SourceBadge source={plan.data.meta.source} /></View>

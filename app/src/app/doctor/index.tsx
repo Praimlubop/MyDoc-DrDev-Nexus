@@ -1,3 +1,4 @@
+import { NexusThreads } from '../../ui/CareEditorial';
 /**
  * Кабинет врача: расписание по дням и филиалам (ТЗ 5.1, 5.2, 11.2).
  * Филиалы — только те, где у врача должность или график. Данные записей — живые из MyDoc.
@@ -66,6 +67,7 @@ function DoctorSchedule() {
       refreshControl={<RefreshControl refreshing={schedule.isRefetching} onRefresh={() => void schedule.refetch()} />}
       ListHeaderComponent={
         <View style={styles.header}>
+          <Text accessibilityRole="header" style={font.title}>Расписание</Text>
           {list.length > 1 ? (
             <View style={styles.segment} accessibilityRole="tablist">
               {list.map((b) => (
@@ -92,6 +94,7 @@ function DoctorSchedule() {
             accessibilityRole="button"
             accessibilityLabel="Nexus Intelligence: разбор протокола в шаги пациента"
           >
+            <NexusThreads />
             <View style={styles.flex1}>
               <Text style={styles.nexusKicker}>NEXUS INTELLIGENCE</Text>
               <Text style={styles.nexusTitle}>Рекомендации протокола — в шаги пациента</Text>

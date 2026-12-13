@@ -1,3 +1,4 @@
+import { NexusThreads } from '../../ui/CareEditorial';
 /**
  * Nexus Intelligence — вход в разбор протокола для врача и экспертов.
  * Обычный путь: приём → протокол → «Подписать» → шаги для пациента. Здесь он объяснён и, при демо-входе,
@@ -55,9 +56,10 @@ function Nexus() {
   const error = create.error instanceof ApiError ? create.error.message : create.error ? 'Не удалось создать случай. Проверьте связь и повторите.' : '';
 
   return (
-    <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={styles.page} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled">
       <Stack.Screen options={{ title: 'Nexus' }} />
       <View style={styles.hero}>
+        <NexusThreads />
         <Text style={styles.kicker}>NEXUS INTELLIGENCE</Text>
         <Text style={styles.heroTitle}>Рекомендации врача — в шаги пациента</Text>
         <Text style={styles.heroText}>

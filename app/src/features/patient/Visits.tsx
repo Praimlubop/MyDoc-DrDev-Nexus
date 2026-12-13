@@ -22,6 +22,7 @@ export function Visits({ owner, home, initialPast = false, address, openProtocol
   const { colors, font } = useTheme();
   const [cancelled, setCancelled] = useState<Appointment>();
   const [past, setPast] = useState(initialPast);
+  const [calendarDay, setCalendarDay] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState('');
   const scope = past ? 'past' : 'upcoming';
@@ -35,11 +36,18 @@ export function Visits({ owner, home, initialPast = false, address, openProtocol
   });
   const visits = (query.data?.data ?? []).filter(a => belongs(a, owner))
     .sort((a,b) => (past ? -1 : 1) * (a.day + a.timeFrom).localeCompare(b.day + b.timeFrom));
+  const dates = [...new Set(visits.map(visit => visit.day))].sort();
+  const filtered = !home && !past && calendarDay ? visits.filter(visit => visit.day === calendarDay) : visits;
   return <>
     {home ? <Text style={font.h2}>Ближайший приём</Text> : <View style={row}>
-      <ChoiceChip label="Предстоящие" selected={!past} onPress={() => { setPast(false); setNotice(''); setCancelled(undefined); }} />
-      <ChoiceChip label="История" selected={past} onPress={() => { setPast(true); setNotice(''); setCancelled(undefined); }} />
+      <ChoiceChip label="Предстоящие" selected={!past} onPress={() => { setPast(false); setCalendarDay(undefined); setNotice(''); setCancelled(undefined); }} />
+      <ChoiceChip label="История" selected={past} onPress={() => { setPast(true); setCalendarDay(undefined); setNotice(''); setCancelled(undefined); }} />
     </View>}
+    {!home && !past && !!dates.length && <>
+      <Text accessibilityRole="header" style={font.h2}>Календарь визитов</Text>
+      <Calendar kind="visits" current={calendarDay ?? null} dates={dates} times={[]} pickDay={setCalendarDay} pickTime={() => {}} />
+      {!!calendarDay && <ChoiceChip label="Показать все визиты" selected={false} onPress={() => setCalendarDay(undefined)} />}
+    </>}
     {past && protocols.isError && <ErrorState error={protocols.error} onRetry={() => protocols.refetch()} />}
     {!!notice && <View style={{ gap: space.sm }}>
       <Text accessibilityLiveRegion="polite" style={font.body}>{notice}</Text>
@@ -54,8 +62,8 @@ export function Visits({ owner, home, initialPast = false, address, openProtocol
       <ChoiceChip label="Закрыть расписание" selected={false} onPress={() => setCancelled(undefined)} />
     </Card>}
     {query.isPending ? <Loading /> : query.isError ? <ErrorState error={query.error} onRetry={() => query.refetch()} /> :
-      !visits.length ? cancelled ? null : home ? <Text style={font.small}>В этом филиале пока нет предстоящих визитов.</Text> : <><SourceBadge source={query.data.meta.source} /><Empty text={past ? 'В истории пока нет записей.' : 'Нет ближайших записей в этом филиале.'} /></> :
-      visits.slice(0, home ? 1 : undefined).map(a => <Card key={a.id}>
+      !filtered.length ? cancelled ? null : home ? <Text style={font.small}>В этом филиале пока нет предстоящих визитов.</Text> : <><SourceBadge source={query.data.meta.source} /><Empty text={past ? 'В истории пока нет записей.' : calendarDay ? 'В выбранный день записей нет.' : 'Нет ближайших записей в этом филиале.'} /></> :
+      filtered.slice(0, home ? 1 : undefined).map(a => <Card key={a.id}>
         <SourceBadge source={a.source} />
         <Text style={{ ...font.h2, color: colors.primary }}>{dayLabel(a.day)} {a.day.slice(0,4)} · {a.timeFrom}–{a.timeTo}</Text>
         <Text style={font.h2}>{a.services.map(s => s.name).join(', ')}</Text>

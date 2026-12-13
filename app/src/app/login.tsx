@@ -1,3 +1,4 @@
+import { EditorialTitle, NexusThreads } from '../ui/CareEditorial';
 /**
  * Вход пациента и врача: телефон + пароль или код в WhatsApp.
  * На демо-стенде — кнопки быстрого входа в тестовые аккаунты для жюри (синтетические данные стенда).
@@ -23,6 +24,7 @@ export default function LoginScreen() {
   const [mode, setMode] = useState<Mode>('password');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [code, setCode] = useState('');
   const [otp, setOtp] = useState<{ id: string; demoCode?: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -50,14 +52,18 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-        <Text style={font.title}>Вход в MyDoc</Text>
+        <View style={{ backgroundColor: colors.journey, borderRadius: 16, padding: space.lg, gap: space.xs }}>
+          <NexusThreads />
+          <Text style={{ ...font.small, color: colors.journeyAccent }}>MyDoc Care</Text>
+          <EditorialTitle inverse>Личный кабинет</EditorialTitle>
+        </View>
         <Text style={font.small}>Записаться на приём можно и без входа. Вход нужен для личных данных и кабинета врача.</Text>
 
         <View style={styles.segment} accessibilityRole="tablist">
           {(['patient', 'doctor'] as const).map((r) => (
             <Pressable
               key={r}
-              onPress={() => setRole(r)}
+              onPress={() => { setShowPassword(false); setRole(r); }}
               style={[styles.segmentItem, role === r && styles.segmentActive]}
               accessibilityRole="tab"
               accessibilityState={{ selected: role === r }}
@@ -95,7 +101,7 @@ export default function LoginScreen() {
                 ref={passwordRef}
                 value={password}
                 onChangeText={setPassword}
-                secureTextEntry
+                secureTextEntry={!showPassword}
                 autoComplete="current-password"
                 textContentType="password"
                 returnKeyType="go"
@@ -103,6 +109,10 @@ export default function LoginScreen() {
                 style={styles.input}
                 accessibilityLabel="Пароль"
               />
+              <Pressable accessibilityRole="button" onPress={() => setShowPassword(value => !value)}
+                style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}>
+                <Text style={{ ...font.small, color: colors.primary }}>{showPassword ? 'Скрыть пароль' : 'Показать пароль'}</Text>
+              </Pressable>
               <Text style={font.small}>
                 {role === 'patient' ? 'Пароль задаётся в профиле после входа по коду или после первой записи.' : 'Пароль, который вы задали в этом приложении. Первый вход — по коду в WhatsApp.'}
               </Text>
@@ -161,6 +171,7 @@ export default function LoginScreen() {
         <Pressable
           onPress={() => {
             if (busy) return;
+            setShowPassword(false);
             setPassword(''); setCode('');
             setMode(mode === 'password' ? 'code' : 'password');
             setOtp(null);
