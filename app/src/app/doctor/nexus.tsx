@@ -5,7 +5,7 @@
  */
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Protocol } from '../../../../contracts/api';
 import { demoLogin, useMe } from '../../api/auth';
 import { ApiError } from '../../api/client';
@@ -43,12 +43,14 @@ function Nexus() {
   const branchId = picked ?? branches.data?.data[0]?.branchId ?? null;
   const create = useDemoCase();
   const [protocol, setProtocol] = useState<Protocol | null>(null);
+  const [text, setText] = useState(DEMO_TEXT);
   const demo = !!me.data?.data.auth?.demo;
 
   if (me.isPending) return <Loading />;
   const start = () => {
     if (!branchId) return;
-    create.mutate(branchId, { onSuccess: (res) => setProtocol(res.data) });
+    const own = text.trim() && text.trim() !== DEMO_TEXT ? text.trim() : undefined;
+    create.mutate({ branchId, recommendations: own }, { onSuccess: (res) => setProtocol(res.data) });
   };
   const error = create.error instanceof ApiError ? create.error.message : create.error ? 'Не удалось создать случай. Проверьте связь и повторите.' : '';
 
@@ -96,6 +98,17 @@ function Nexus() {
                 ))}
               </View>
             ) : null}
+            <Text style={font.h2}>Рекомендации врача</Text>
+            <Text style={font.small}>Можно изменить текст или написать свой: Nexus разберёт его по-настоящему. Только вымышленные данные, без имён и номеров.</Text>
+            <TextInput
+              value={text}
+              onChangeText={setText}
+              multiline
+              maxLength={2000}
+              accessibilityLabel="Текст рекомендаций для демонстрационного приёма"
+              style={styles.input}
+            />
+            {text !== DEMO_TEXT ? <Button label="Вернуть пример" onPress={() => setText(DEMO_TEXT)} /> : null}
             {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
             <Button label="Начать демонстрационный приём" busy={create.isPending} disabled={!branchId} onPress={start} />
           </View>
@@ -125,7 +138,7 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
     setBusy(true);
     setFailed('');
     try {
-      await demoLogin('patient');
+      await demoLogin('patient', protocol.id);
       // Экраны врача в стеке сами уводят на главную при смене роли (RoleGate). Ждём этого перехода,
       // затем открываем кабинет пациента поверх главной: иначе наш переход теряется.
       router.replace('/');
@@ -164,6 +177,9 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
   );
 }
 
+/** Тот же пример, что в шлюзе (gateway/src/care/demo-case.ts → DEMO_RECOMMENDATIONS). */
+const DEMO_TEXT = 'Повторный приём терапевта через 2 недели с результатами анализов. Сдать общий анализ крови и общий анализ мочи в течение 5 дней. УЗИ органов брюшной полости натощак в течение 10 дней. Если боли в правом подреберье сохранятся, консультация хирурга. Консультация кардиолога при повышении давления выше 140/90. УЗИ почек с допплерографией сосудов почек. Соблюдать диету, продолжить ранее назначенную терапию.';
+
 const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   page: { padding: space.lg, gap: space.lg, paddingBottom: 60 },
   flow: { gap: space.lg },
@@ -180,4 +196,5 @@ const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   layerNum: { ...font.h2, color: colors.primary, width: 22 },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.md },
   error: { ...font.small, color: colors.danger },
+  input: { ...font.body, minHeight: 160, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.md, padding: space.md, textAlignVertical: 'top' },
 }));

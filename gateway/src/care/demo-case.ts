@@ -14,6 +14,8 @@ import type { Protocol, ProtocolSection } from '../../../contracts/api.ts';
 
 export const DEMO_PROTOCOL_PREFIX = 'local:demo-';
 export const DEMO_KEEP = 12;
+/** Формат id демо-случая: проверяем до того, как положить его в сессию. */
+export const DEMO_CASE_ID = /^local:demo-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const DEMO_TITLE = 'Приём врача терапевта · демонстрационный случай';
 
@@ -33,7 +35,16 @@ export const DEMO_RECOMMENDATIONS = [
   'Соблюдать диету, продолжить ранее назначенную терапию.',
 ].join(' ');
 
-export function demoSections(): ProtocolSection[] {
+/** Текст рекомендаций, который эксперт правит сам: без управляющих символов, не длиннее DEMO_TEXT_MAX. Пустой или короткий — null. */
+export const DEMO_TEXT_MAX = 2000;
+export function cleanDemoText(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '').trim();
+  if (s.length < 5) return null;
+  return [...s].slice(0, DEMO_TEXT_MAX).join('');
+}
+
+export function demoSections(recommendations: string = DEMO_RECOMMENDATIONS): ProtocolSection[] {
   const field = (key: string, label: string, value: string) => ({ key, label, type: 'textarea' as const, required: false, value });
   return [
     {
@@ -41,7 +52,7 @@ export function demoSections(): ProtocolSection[] {
       title: 'Жалобы и анамнез',
       fields: [field('complaints', 'Жалобы', 'Синтетический пример для демонстрации. Периодическая тяжесть в правом подреберье после еды, эпизоды повышения давления.')],
     },
-    { order: 2, title: 'Рекомендации', fields: [field('recommendations', '', DEMO_RECOMMENDATIONS)] },
+    { order: 2, title: 'Рекомендации', fields: [field('recommendations', '', recommendations)] },
   ];
 }
 
@@ -53,6 +64,8 @@ export function demoProtocol(input: {
   doctorId: number;
   doctorName: string;
   stamp: string;
+  /** Свой текст рекомендаций от эксперта; без него — пример DEMO_RECOMMENDATIONS. */
+  recommendations?: string;
 }): Protocol & { templateId: string; updatedAt: string; demo: true } {
   return {
     id: `${DEMO_PROTOCOL_PREFIX}${input.uuid}`,
@@ -66,7 +79,7 @@ export function demoProtocol(input: {
     title: DEMO_TITLE,
     createdAt: input.stamp,
     final: true,
-    sections: demoSections(),
+    sections: demoSections(input.recommendations),
     source: 'local',
     syncedToMis: false,
     demo: true,
@@ -85,9 +98,12 @@ export const isDemoProtocolId = (id: string) => id.startsWith(DEMO_PROTOCOL_PREF
 export function activeDemoProtocolId(
   protocols: Array<{ id: string; createdAt: string }>,
   steps: Array<{ protocolId: string; status: string; decidedAt?: string }>,
+  /** Случай, с которого эксперт перешёл в кабинет пациента (из сессии). Берём его, если он есть у этого пациента. */
+  preferred?: string,
 ): string | null {
   const demos = protocols.filter((p) => isDemoProtocolId(p.id));
   if (demos.length === 0) return null;
+  if (preferred && demos.some((p) => p.id === preferred)) return preferred;
   const ids = new Set(demos.map((p) => p.id));
   const decided = steps.filter((s) => ids.has(s.protocolId) && s.status === 'confirmed' && s.decidedAt).sort((a, b) => (a.decidedAt! < b.decidedAt! ? 1 : -1));
   if (decided[0]) return decided[0].protocolId;

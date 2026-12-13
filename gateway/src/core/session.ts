@@ -30,11 +30,14 @@ export interface SessionRecord {
   authMethod: 'password' | 'otp' | 'demo';
   /** Вход по демо-доступу тестового стенда (общий пароль или код в ответе). */
   demo: boolean;
+  /** Демо-вход пациента из экрана Nexus: какой демонстрационный случай показывать (у каждого эксперта свой). */
+  demoCase?: string;
 }
 
 export interface SessionMeta {
   authMethod: 'password' | 'otp' | 'demo';
   demo: boolean;
+  demoCase?: string;
 }
 
 export interface SessionDeps {
@@ -80,6 +83,7 @@ export class Sessions {
       createdAt: this.now(),
       authMethod: meta.authMethod,
       demo: meta.demo,
+      ...(meta.demoCase ? { demoCase: meta.demoCase } : {}),
     };
     return this.issueTokens(rec);
   }

@@ -1,6 +1,6 @@
 /** Запросы кабинета врача. Права проверяет шлюз; приложение передаёт только филиал и номера из своих же ответов. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppNotification, Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment } from '../../../contracts/api';
+import type { AppNotification, Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment, DemoCaseRequest } from '../../../contracts/api';
 import { api } from './client';
 
 export type VisitState = NonNullable<Appointment['visitState']>;
@@ -143,7 +143,7 @@ export function useSuggestSteps(protocolId: string) {
 /** Демонстрационный приём Nexus: синтетический подписанный протокол для демо-входа врача (каждый раз новый). */
 export function useDemoCase() {
   return useMutation({
-    mutationFn: (branchId: number) => api.post<Protocol>('/doctor/demo-case', { branchId }),
+    mutationFn: (body: DemoCaseRequest) => api.post<Protocol>('/doctor/demo-case', body),
   });
 }
 

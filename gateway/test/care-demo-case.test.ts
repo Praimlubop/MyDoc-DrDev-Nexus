@@ -42,10 +42,10 @@ let nowMs: number;
 const tick = () => { nowMs += 61_000; };
 
 function fakeFetch(): typeof fetch {
-  return async (input) => {
+  return async (input, init) => {
     const url = new URL(String(input));
     const path = url.pathname.replace('/api/', '');
-    requests.push(path);
+    requests.push(`${init?.method ?? 'GET'} ${path}`);
     const q = url.searchParams;
     let data: unknown = [];
     if (path === 'patients') {
@@ -87,7 +87,7 @@ function makeApp(env: Record<string, string> = {}) {
     const res = await app.request(`/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: (await res.json()) as any };
   };
-  const demo = async (role: 'patient' | 'doctor') => (await call('POST', '/auth/demo', undefined, { role })).json.data.accessToken as string;
+  const demo = async (role: 'patient' | 'doctor', demoCase?: string) => (await call('POST', '/auth/demo', undefined, demoCase ? { role, demoCase } : { role })).json.data.accessToken as string;
   return { call, demo };
 }
 
@@ -176,6 +176,54 @@ describe('демонстрационный приём Nexus', () => {
     await call('POST', '/doctor/care-steps/confirm', b, { steps: [{ id: stepsB.find((s) => s.match).id, status: 'confirmed' }] });
     const after = (await call('GET', '/patient/care-steps', pat)).json.data as any[];
     expect(after.map((s) => s.protocolId)).toEqual([caseB.id]);
+  });
+
+  it('два эксперта одновременно: у каждого своя сессия пациента и свой случай; в MyDoc ничего не пишется', async () => {
+    const { call, demo } = makeApp();
+    requests.length = 0;
+    const a = await demo('doctor');
+    const b = await demo('doctor');
+    const caseA = (await call('POST', '/doctor/demo-case', a, { branchId: 2 })).json.data;
+    const caseB = (await call('POST', '/doctor/demo-case', b, { branchId: 2 })).json.data;
+    expect(caseA.id).not.toBe(caseB.id);
+    const sA = (await call('POST', `/doctor/protocols/${encodeURIComponent(caseA.id)}/care-steps/suggest`, a)).json.data as any[];
+    const sB = (await call('POST', `/doctor/protocols/${encodeURIComponent(caseB.id)}/care-steps/suggest`, b)).json.data as any[];
+    nowMs += 1000;
+    await call('POST', '/doctor/care-steps/confirm', a, { steps: sA.filter((s) => s.match).map((s) => ({ id: s.id, status: 'confirmed' })) });
+    nowMs += 1000;
+    // Второй подтвердил позже: без привязки к сессии первый эксперт увидел бы чужой случай.
+    await call('POST', '/doctor/care-steps/confirm', b, { steps: [{ id: sB.find((s) => s.match).id, status: 'confirmed' }] });
+    const patA = await demo('patient', caseA.id);
+    const patB = await demo('patient', caseB.id);
+    const routeA = (await call('GET', '/patient/care-steps', patA)).json.data as any[];
+    const routeB = (await call('GET', '/patient/care-steps', patB)).json.data as any[];
+    expect(routeA.length).toBeGreaterThan(1);
+    expect(routeA.every((s) => s.protocolId === caseA.id)).toBe(true);
+    expect(routeB.map((s) => s.protocolId)).toEqual([caseB.id]);
+    expect(((await call('GET', '/patient/protocols', patA)).json.data as any[]).filter((x) => x.demo).map((x) => x.id)).toEqual([caseA.id]);
+    expect(((await call('GET', '/patient/protocols', patB)).json.data as any[]).filter((x) => x.demo).map((x) => x.id)).toEqual([caseB.id]);
+    // Выдуманный id и не-демо id не дают ничего нового: работает обычный выбор.
+    for (const bad of ['local:demo-00000000-0000-0000-0000-000000000000', 'mydoc:1', 'local:demo-x']) {
+      const p = await demo('patient', bad);
+      expect(((await call('GET', '/patient/care-steps', p)).json.data as any[]).map((s) => s.protocolId)).toEqual([caseB.id]);
+    }
+    // Шлюз только читал MyDoc: ни одного POST, PUT или DELETE.
+    expect(requests.filter((r) => !r.startsWith('GET ')).length).toBe(0);
+    expect(requests.length).toBeGreaterThan(0);
+  });
+
+  it('эксперт пишет свой текст: разбор настоящий, управляющие символы убраны, длина ограничена', async () => {
+    const { call, demo } = makeApp();
+    const a = await demo('doctor');
+    const own = (await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: '\u0007При сохранении слабости сдать ОАК. Консультация кардиолога через месяц.' })).json.data;
+    expect(JSON.stringify(own.sections)).not.toContain('\u0007');
+    const steps = (await call('POST', `/doctor/protocols/${encodeURIComponent(own.id)}/care-steps/suggest`, a)).json.data as any[];
+    expect(steps.map((x) => x.match?.serviceName)).toEqual(['ОАК', 'Консультация кардиолога']);
+    expect(steps[0].condition).toContain('При сохранении слабости');
+    const long = (await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: 'Сдать ОАК. '.repeat(400) })).json.data;
+    expect([...long.sections[1].fields[0].value].length).toBe(2000);
+    const empty = (await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: '  ' })).json.data;
+    expect(empty.sections[1].fields[0].value).toContain('Повторный приём терапевта');
   });
 
   it('только демо-вход врача на тестовом стенде и только в филиале с карточкой демо-пациента', async () => {

@@ -41,8 +41,8 @@ export async function verifyCode(body: OtpVerifyRequest) {
   await start((await api.post<Session>('/auth/otp/verify', body)).data);
 }
 
-export async function demoLogin(role: Role) {
-  await start((await api.post<Session>('/auth/demo', { role })).data);
+export async function demoLogin(role: Role, demoCase?: string) {
+  await start((await api.post<Session>('/auth/demo', demoCase ? { role, demoCase } : { role })).data);
 }
 
 /** Свой пароль (SetPasswordRequest). Без текущего — только в первые 15 минут после входа по коду. */

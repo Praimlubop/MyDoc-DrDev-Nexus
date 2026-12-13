@@ -211,6 +211,15 @@ export interface OtpRequest {
  */
 export interface DemoLoginRequest {
   role: Role;
+  /** Только для role=patient из экрана Nexus: id демонстрационного случая (local:demo-…), который показать в этой сессии. */
+  demoCase?: string;
+}
+
+/** POST /v1/doctor/demo-case (только демо-вход врача): синтетический подписанный протокол для проверки Nexus. */
+export interface DemoCaseRequest {
+  branchId: number;
+  /** Свой текст раздела «Рекомендации» (до 2000 символов, только синтетика). Без него — встроенный пример. */
+  recommendations?: string;
 }
 
 /** GET /v1/health → data. Приложение по нему решает, показывать ли кнопки демо-входа. */

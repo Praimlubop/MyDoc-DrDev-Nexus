@@ -29,6 +29,7 @@ import { sessionOf, unauthenticated, type AuthVars, type Sessions } from '../cor
 import type { Store } from '../core/store.ts';
 import type { TenantRegistry } from '../core/tenants.ts';
 import { normalizePhone } from '../mydoc/mappers.ts';
+import { DEMO_CASE_ID } from '../care/demo-case.ts';
 import { KeyedLock } from '../core/lock.ts';
 
 export interface AuthDeps {
@@ -142,14 +143,16 @@ export function authRoutes(deps: AuthDeps) {
 
   // Быстрый демо-вход для жюри: без телефона и пароля, только в назначенные тестовые аккаунты стенда.
   r.post('/auth/demo', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { role?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { role?: unknown; demoCase?: unknown };
     const role = parseRole(body.role);
+    // Чужой или выдуманный id ничего не даёт: случай берётся, только если он есть у демо-пациента.
+    const demoCase = role === 'patient' && typeof body.demoCase === 'string' && DEMO_CASE_ID.test(body.demoCase) ? body.demoCase : undefined;
     const phone = deps.demoAccounts?.[role];
     if (!phone || !isDemoPhone(phone)) throw new GatewayError('NOT_FOUND', 404, 'Демо-вход выключен.');
     const identity = await resolveIdentity(deps.registry, phone);
     const has = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
     if (!has) throw new GatewayError('NOT_FOUND', 404, 'Демо-аккаунт не найден на тестовом стенде.');
-    const session = await sessions.create(identity, [role], role, { authMethod: 'demo', demo: true });
+    const session = await sessions.create(identity, [role], role, { authMethod: 'demo', demo: true, demoCase });
     return c.json(envelope(session, { source: 'local' }));
   });
 

@@ -145,9 +145,9 @@ export interface LocalProtocol extends Protocol {
 
 export const localProtocolKey = (tenantId: string, appointmentId: number) => `${tenantId}:${appointmentId}`;
 
-export function localProtocolsOfPatient(store: Store, tenantId: string, patientId: number): LocalProtocol[] {
+export function localProtocolsOfPatient(store: Store, tenantId: string, patientId: number, demoCase?: string): LocalProtocol[] {
   const own = store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => p.tenantId === tenantId && p.patientId === patientId);
-  const active = activeDemoProtocolId(own, store.values<{ protocolId: string; status: string; decidedAt?: string }>('care_steps'));
+  const active = activeDemoProtocolId(own, store.values<{ protocolId: string; status: string; decidedAt?: string }>('care_steps'), demoCase);
   return own.filter((p) => !isDemoProtocolId(p.id) || p.id === active);
 }
 
@@ -206,7 +206,7 @@ export async function patientJournal(tenant: Tenant, patientId: number): Promise
  * Подписанные протоколы пациента в одной клинике: MyDoc (status=1) и подписанные локальные.
  * Права не проверяет — это делает вызывающий маршрут через core/access.ts.
  */
-export async function patientSignedProtocols(store: Store, tenant: Tenant, patientId: number, journal?: RawJournal[]): Promise<Protocol[]> {
+export async function patientSignedProtocols(store: Store, tenant: Tenant, patientId: number, journal?: RawJournal[], demoCase?: string): Promise<Protocol[]> {
   const [rows, jr, names] = await Promise.all([
     tenant.client.getAllCursor<RawSeeing>('patientseeing', { patient_id: patientId, status: 1, limit: 100 }, 5, TTL.booking),
     journal ? Promise.resolve(journal) : patientJournal(tenant, patientId),
@@ -218,7 +218,7 @@ export async function patientSignedProtocols(store: Store, tenant: Tenant, patie
     ...mapSeeing(x, { tenantId: tenant.config.id, doctorName: names.doctorName, appointmentId: links.get(x.id) ?? null }),
     appointmentLink: links.get(x.id) ? ('inferred' as const) : null,
   }));
-  for (const p of localProtocolsOfPatient(store, tenant.config.id, patientId)) if (p.final) out.push(publicProtocol(p));
+  for (const p of localProtocolsOfPatient(store, tenant.config.id, patientId, demoCase)) if (p.final) out.push(publicProtocol(p));
   return out;
 }
 
@@ -231,7 +231,7 @@ export function protocolRoutes(deps: ProtocolDeps) {
   // Кэшируем готовые шаблоны (без значений), а не сырые протоколы: полные протоколы в памяти шлюза не держим.
   const templateCache = new Map<string, { expires: number; list: ProtocolTemplate[] }>();
 
-  const signedProtocols = (tenant: Tenant, patientId: number) => patientSignedProtocols(store, tenant, patientId);
+  const signedProtocols = (tenant: Tenant, patientId: number, demoCase?: string) => patientSignedProtocols(store, tenant, patientId, undefined, demoCase);
 
   /** Все подписанные протоколы карточек пациента из сессии. */
   const ownProtocols = async (s: SessionRecord, branchId?: number): Promise<Protocol[]> => {
@@ -239,7 +239,7 @@ export function protocolRoutes(deps: ProtocolDeps) {
     for (const rec of ownPatientRecords(s)) {
       const tenant = registry.get(rec.tenantId);
       if (!tenant) continue;
-      for (const p of await signedProtocols(tenant, rec.patientId)) if (branchId === undefined || p.branchId === branchId) out.push(p);
+      for (const p of await signedProtocols(tenant, rec.patientId, s.demoCase)) if (branchId === undefined || p.branchId === branchId) out.push(p);
     }
     return out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   };

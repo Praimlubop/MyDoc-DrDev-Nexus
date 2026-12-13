@@ -17,7 +17,7 @@ import { assertCareRelation, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { badRequest, envelope, notFound } from '../core/http.ts';
 import { findPatients, type DoctorRecord } from '../core/identity.ts';
-import { DEMO_KEEP, activeDemoProtocolId, demoProtocol, isDemoProtocolId } from '../care/demo-case.ts';
+import { DEMO_KEEP, cleanDemoText, activeDemoProtocolId, demoProtocol, isDemoProtocolId } from '../care/demo-case.ts';
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
@@ -535,7 +535,7 @@ export function careRoutes(deps: CareDeps) {
         .values<StoredStep>(CARE_STEPS)
         .filter((x) => x.tenantId === rec.tenantId && x.patientId === rec.patientId && x.status === 'confirmed' && (branchId === undefined || x.branchId === branchId));
       // Демо-пациент общий для экспертов: показываем шаги только одного демонстрационного случая.
-      const demo = activeDemoProtocolId(store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => p.tenantId === rec.tenantId && p.patientId === rec.patientId), steps);
+      const demo = activeDemoProtocolId(store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => p.tenantId === rec.tenantId && p.patientId === rec.patientId), steps, s.demoCase);
       for (let i = steps.length - 1; i >= 0; i--) if (isDemoProtocolId(steps[i].protocolId) && steps[i].protocolId !== demo) steps.splice(i, 1);
       if (steps.length === 0) continue;
       const journal = await patientJournal(tenant, rec.patientId);
@@ -703,7 +703,7 @@ export function careRoutes(deps: CareDeps) {
   };
   r.post('/doctor/demo-case', sessions.require('doctor'), async (c) => {
     const s = sessionOf(c);
-    const body = (await c.req.json().catch(() => null)) as { branchId?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { branchId?: unknown; recommendations?: unknown } | null;
     const { doctor, tenant } = doctorInBranch(s, Number(body?.branchId));
     if (!s.demo || !deps.demoPatientPhone || !tenant.config.testStand) throw notFound('Демонстрационный приём доступен только при демо-входе на тестовом стенде.');
     const records = (await demoPatientRecords(deps.demoPatientPhone)).filter((p) => p.tenantId === tenant.config.id);
@@ -715,6 +715,7 @@ export function careRoutes(deps: CareDeps) {
     const protocol = demoProtocol({
       uuid: crypto.randomUUID(), tenantId: tenant.config.id, branchId, patientId: patient.patientId,
       doctorId: doctor.userId, doctorName: names.doctorName(doctor.userId), stamp,
+      recommendations: cleanDemoText(body?.recommendations) ?? undefined,
     });
     store.set(LOCAL_PROTOCOLS, demoKey(protocol), protocol);
     // Храним несколько последних случаев: остальные удаляем вместе с шагами, чтобы маршрут демо-пациента не разрастался.
