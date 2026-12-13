@@ -9,7 +9,8 @@
  * - шаг — только предложение. Пациент увидит его после подтверждения врачом;
  * - срок не придумываем: нет срока в тексте — поле пустое, врач выбирает сам.
  */
-import type { CareStepKind, ISODate, ProtocolSection, Service, ServiceMatch } from '../../../contracts/api.ts';
+import type { CareStepKind, ISODate, ProtocolSection, Service, ServiceMatch, SkippedFragment } from '../../../contracts/api.ts';
+import { assessAction } from './context.ts';
 
 export interface StepDraft {
   kind: CareStepKind;
@@ -25,6 +26,14 @@ export interface StepDraft {
   noMatchReason?: string;
   /** Кандидаты, если услуг несколько: врач выбирает. */
   alternatives?: Array<{ serviceId: number; serviceName: string }>;
+  /** Условный шаг: дословное условие врача («при сохранении болей»). Пациенту показывается вместе с условием. */
+  condition?: string;
+}
+
+export interface StepAnalysis {
+  steps: StepDraft[];
+  /** Упомянутые действия, которые не стали шагами, с причиной — врач видит, что движок не потерял их молча. */
+  skipped: SkippedFragment[];
 }
 
 export interface ExtractContext {
@@ -39,7 +48,7 @@ export interface ExtractContext {
 }
 
 /** Версия правил разбора. Меняется при каждой правке правил; по ней видно, какой движок развёрнут и на какой версии мерили слепые наборы. */
-export const ENGINE_VERSION = 'rules-2026.12.13-h4';
+export const ENGINE_VERSION = 'rules-2026.12.13-h6-context';
 
 /* ───────────── Текст ───────────── */
 
@@ -49,6 +58,18 @@ const word = (src: string) => new RegExp(`(?<!${L})(?:${src})(?!${L})`, 'iu');
 
 /** Сокращения врачей → полные формы. Применяются к тексту и к названиям услуг одинаково. */
 const ABBR: Array<[RegExp, string]> = [
+  // Полные названия исследований в любом падеже → принятое сокращение (найдено независимым тестом Codex: «электрокардиографию»).
+  [word('электрокардиограф\\p{L}*|электрокардиограм\\p{L}*'), 'экг'],
+  [word('(эзофаго|фибро)?гастродуоденоскоп\\p{L}*|эзофагогастроскоп\\p{L}*'), 'фгдс'],
+  [word('ультразвуков\\p{L}* (исследовани|диагностик)\\p{L}*'), 'узи'],
+  [word('магнитно[- ]?резонансн\\p{L}* (томограф|исследовани)\\p{L}*'), 'мрт'],
+  [word('компьютерн\\p{L}* томограф\\p{L}*'), 'кт'],
+  [word('электроэнцефалограф\\p{L}*'), 'ээг'],
+  [word('р-гр\\.?|рентгеногр\\.?|r-гр\\.?'), 'рентгенография'],
+  [word('ппн'), 'придаточных пазух носа'],
+  // Казахские вставки: «қайта қаралу» — повторный осмотр, «тапсыру» — сдать (анализ).
+  [word('қайта қарал\\p{L}*|қайта келу'), 'повторный осмотр'],
+  [word('тапсыру'), 'сдать'],
   [word('ч/з|ч\\.з\\.?'), 'через'],
   [word('оак'), 'общий анализ крови'],
   [word('оам'), 'общий анализ мочи'],
@@ -182,6 +203,7 @@ interface Concept {
 }
 
 const SPECIALTIES: Array<[string, string]> = [
+  ['онкогинеколог\\p{L}*', 'онкогинеколога'],
   // Составные специальности раньше простых: «сосудистый хирург» — не «хирург», «кардиохирург» — не «кардиолог».
   ['хирург\\p{L}* стоматолог\\p{L}*|стоматолог\\p{L}* хирург\\p{L}*', 'хирурга-стоматолога'],
   // «стоматолог-терапевт» — стоматолог, а не терапевт.
@@ -232,7 +254,7 @@ const CONCEPTS: Concept[] = [
   { id: 'screening', kind: 'diagnostic', title: 'Скрининговое УЗИ при беременности', text: /скрининг(?!.*биохим)(?<!биохимический скрининг)/u, service: /скрининг/u },
   { id: 'echo', kind: 'diagnostic', title: 'Эхокардиография', text: /эхокардиограф/u, service: /эхокардиограф|эхо ?кг/u },
   { id: 'holter', kind: 'diagnostic', title: 'Холтеровское мониторирование ЭКГ', text: /холтер/u, service: /холтер/u },
-  { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен)/u, service: /смад|мониторирование ад|давлени/u },
+  { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен|артериальн\p{L}* давлен)/u, service: /смад|мониторирование ад|давлени/u },
   { id: 'eeg', kind: 'diagnostic', title: 'ЭЭГ', text: /(?<!\p{L})ээг(?!\p{L})|электроэнцефалограф/u, service: /ээг|электроэнцефал/u },
   { id: 'oct', kind: 'diagnostic', title: 'ОКТ', text: /(?<!\p{L})окт(?!\p{L})|когерентн\p{L}* томограф/u, service: /(?<!\p{L})окт(?!\p{L})|когерентн/u },
   { id: 'perimetry', kind: 'diagnostic', title: 'Периметрия', text: /периметри/u, service: /периметри/u },
@@ -546,9 +568,14 @@ interface RawItem {
   sentence: string;
 }
 
+/** «ОАК сдан, повторить через месяц»: «повторить» без предмета — повтор предыдущего пункта того же предложения. */
+// «повторно ко мне через месяц», «повторно на приём» — это визит, а не повтор анализа: берём только глаголы повтора исследования.
+const BARE_REPEAT = /^(повторить|повторно сдать|пересдать|повторно сделать|повторно пройти)(?!\p{L})(?!.*(?<!\p{L})(ко мне|прием|визит|осмотр|явк\p{L}*|консультац\p{L}*)(?!\p{L}))/u;
+
 function itemsOf(text: string): RawItem[] {
   const out: RawItem[] = [];
   for (const sentence of sentences(text)) {
+    let prevConcept: string | null = null;
     // «;» разделяет самостоятельные пункты: способ обследования через неё не переносим
     // («УЗДС вен; компрессионный трикотаж» — трикотаж не УЗИ).
     // «ОАК ОАМ» без запятой — два пункта.
@@ -561,11 +588,15 @@ function itemsOf(text: string): RawItem[] {
       const head = norm.match(MODALITY);
       let shown = quote;
       if (head) modality = head[1];
-      else if (modality && !conceptOf(norm) && !FOLLOW_UP.test(norm) && !/кров|анализ|мазок|моч|кал/u.test(norm) && stripDue(norm).split(' ').length <= 4) {
+      // Способ обследования не переносим на пункт со своим специалистом: «…, нужна консультация эндокринолога», «ЛОР по показаниям».
+      else if (modality && !conceptOf(norm) && !specialtyIn(norm) && !FOLLOW_UP.test(norm) && !/кров|анализ|мазок|моч|кал/u.test(norm) && stripDue(norm).split(' ').length <= 4) {
         norm = `${modality} ${norm}`;
         // «почек» без начала пункта врачу непонятно — цитируем пункт целиком.
         shown = sentence;
       }
+      const c = conceptOf(norm);
+      if (!c && prevConcept && BARE_REPEAT.test(norm) && !specialtyIn(norm)) norm = `${prevConcept} ${norm}`;
+      else if (c) prevConcept = norm.match(c.text)?.[0] ?? prevConcept;
       out.push({ quote: shown.replace(/[\s.;,]+$/u, ''), norm, sentence });
     }
     }
@@ -869,19 +900,33 @@ function pickServiceInner(item: PickItem, services: Service[]): Picked {
 /* ───────────── Главная функция ───────────── */
 
 export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): StepDraft[] {
+  return analyzeSteps(sections, ctx).steps;
+}
+
+export function analyzeSteps(sections: ProtocolSection[], ctx: ExtractContext): StepAnalysis {
   const allText = sections.flatMap((s) => s.fields.map((f) => `${f.label} ${f.value}`)).join('\n');
   const gaDays = gestationDays(allText);
   const services = ctx.services;
   const out: StepDraft[] = [];
   const seen = new Set<string>();
   /** Анализы без услуги в прайсе одного предложения собираем в один шаг, а не в десяток. */
-  const pendingLabs = new Map<string, { quotes: string[]; sentence: string }>();
+  const pendingLabs = new Map<string, { quotes: string[]; sentence: string; condition?: string }>();
+  const skipped: SkippedFragment[] = [];
+  /** Условие текущего пункта (слой статуса, context.ts): переносится на все шаги пункта. */
+  let condition: string | undefined;
 
   const push = (d: StepDraft) => {
+    if (condition) d = { ...d, condition };
     const key = `${d.concept}:${d.match?.serviceId ?? d.title.toLowerCase()}:${d.dueTo ?? ''}`;
     if (seen.has(key)) return;
     seen.add(key);
     out.push(d);
+  };
+  /** Пропущенный пункт, похожий на действие, — в список «не стало шагом» с причиной. */
+  const skip = (quote: string, norm: string, status: SkippedFragment['status'], reason: string, trigger?: string) => {
+    if (!(conceptOf(norm) || specialtyIn(norm) || FOLLOW_UP.test(norm))) return;
+    if (skipped.some((x) => x.quote === quote)) return;
+    skipped.push({ quote, status, reason, ...(trigger ? { trigger } : {}) });
   };
 
   for (const sec of sections) {
@@ -898,27 +943,67 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
       const perSentence = new Map<string, number>();
       for (const it of items) perSentence.set(it.sentence, (perSentence.get(it.sentence) ?? 0) + 1);
       for (const it of items) {
-        const n = it.norm;
+        let n = it.norm;
         const sn = normalize(it.sentence);
         // Отрицание всего предложения гасит его, только если пункт в нём один: «Отказ от ОАК, ОАМ сдать» — ОАМ остаётся.
         const raw = it.quote.toLowerCase().replace(/ё/g, 'е');
         // Исходную строку проверяем только в своей части до «;»: цитата может охватывать соседний пункт с лекарством.
         const key = n.split(' ').find((w) => w.length >= 3) ?? n;
         const rawPart = raw.split(';').find((p) => normalize(p).includes(key)) ?? raw;
-        if (MEDICATION.test(n) || MEDICATION_EXTRA.test(n) || MEDICATION_EXTRA.test(rawPart) || VALUE.test(rawPart)) continue;
+        condition = undefined;
+        // «повторить через месяц на фоне приёма препаратов железа»: фон лечения — контекст, а не назначение препарата.
+        const BACKGROUND = /на фоне (приема|приёма|терапии|лечения|приема препаратов)[^,;.]*/gu;
+        const nMed = n.replace(BACKGROUND, ' '), rawMed = rawPart.replace(BACKGROUND, ' ');
+        if (MEDICATION.test(nMed) || MEDICATION_EXTRA.test(nMed) || MEDICATION_EXTRA.test(rawMed)) continue;
+        if (VALUE.test(rawPart)) {
+          skip(it.quote, n, 'finding', 'Не стало шагом: это результат с числовым значением, а не назначение.');
+          continue;
+        }
+        // Статус действия: отменено, выполнено, анамнез, отрицание, отказ, предмет условия — не шаг; условие — условный шаг.
+        const st = assessAction(it.sentence, it.quote);
+        if (st.status === 'conditional') {
+          condition = st.trigger;
+          // Предмет условия не определяет тип шага: «При выявлении ВПЧ — консультация онкогинеколога» — консультация, а не анализ.
+          const at = st.trigger ? it.quote.toLowerCase().indexOf(st.trigger.toLowerCase()) : -1;
+          if (at >= 0) {
+            const core = normalize(it.quote.slice(0, at) + ' ' + it.quote.slice(at + st.trigger!.length));
+            if (/\p{L}{2,}/u.test(core) && (conceptOf(core) || specialtyIn(core) || FOLLOW_UP.test(core))) n = core;
+          }
+        }
+        else if (st.status !== 'active') {
+          skip(it.quote, n, st.status, st.reason, st.trigger);
+          continue;
+        }
         // «МРТ (контрастирование не требуется)», «ФГДС — седация не нужна»: отрицание касается уточнения, если в нём есть своё слово.
         const tail = raw.match(/\(([^)]*)\)|\s[—–-]\s(.*)$/u);
         const tailText = tail ? normalize(tail[1] ?? tail[2] ?? '') : '';
         const qualifierOnly = !!tail && NEGATION.test(tailText) && /\p{L}{5,}/u.test(tailText.replace(new RegExp(NEGATION.source, 'gu'), ' ').replace(/(?<!\p{L})(не|нет|без)(?!\p{L})/gu, ' '));
         const negBody = qualifierOnly ? normalize(raw.replace(tail![0], ' ')) : n;
-        if (NEGATION.test(negBody) || (!qualifierOnly && perSentence.get(it.sentence) === 1 && NEGATION.test(sn))) continue;
+        if (NEGATION.test(negBody) || (!qualifierOnly && perSentence.get(it.sentence) === 1 && NEGATION.test(sn))) {
+          const opt = /по (требованию|необходимости)|рассмотреть вопрос|пока не/u.test(negBody + ' ' + sn);
+          skip(it.quote, n, opt ? 'optional' : 'negated', opt ? 'Не стало шагом: «по необходимости» или «рассмотреть» — решение о записи не принято.' : 'Не стало шагом: врач указал, что не нужно.');
+          continue;
+        }
         // «ЭКГ: синусовая тахикардия», «Кардиолог: противопоказаний нет», «ОАК 28.12: гемоглобин 128» — находка, а не назначение.
         const colon = it.quote.match(/^([^:]{1,30}):\s*(.+)$/u);
         if (colon) {
           const after = normalize(colon[2]);
-          if (!ACTION.test(after) && (/(?<![\p{L}\d])\d+([.,]\d+)?(?![\p{L}\d])/u.test(after) || (!conceptOf(after) && !specialtyIn(after)))) continue;
+          if (!ACTION.test(after) && (/(?<![\p{L}\d])\d+([.,]\d+)?(?![\p{L}\d])/u.test(after) || (!conceptOf(after) && !specialtyIn(after)))) {
+            skip(it.quote, normalize(colon[1]), 'finding', 'Не стало шагом: это находка или результат («…: …»), а не назначение.');
+            continue;
+          }
         }
-        if (REFUSAL.test(n) || ALREADY.test(n) || SAFETY_NET.test(n) || ELSEWHERE.test(n) || (perSentence.get(it.sentence) === 1 && (REFUSAL.test(sn) || SAFETY_NET.test(sn)))) continue;
+        // «ОАК сдан — повторить через месяц»: отметка о сделанном, но действие — повтор.
+        const repeatAfterDone = /(?<!\p{L})(повтор\p{L}*|пересдать)(?!\p{L})/u.test(n);
+        if (REFUSAL.test(n) || (ALREADY.test(n) && !repeatAfterDone) || SAFETY_NET.test(n) || ELSEWHERE.test(n) || (perSentence.get(it.sentence) === 1 && (REFUSAL.test(sn) || SAFETY_NET.test(sn)))) {
+          const [status, reason]: [SkippedFragment['status'], string] = REFUSAL.test(n) || REFUSAL.test(sn)
+            ? ['refused', 'Не стало шагом: отказ пациента.']
+            : ALREADY.test(n) ? ['completed', 'Не стало шагом: уже выполнено или это результат.']
+            : ELSEWHERE.test(n) ? ['elsewhere', 'Не стало шагом: делается в другом учреждении (стационар, поликлиника по прикреплению).']
+            : ['safety_net', 'Не стало шагом: «при ухудшении — скорая помощь» — инструкция пациенту, а не запись.'];
+          skip(it.quote, n, status, reason);
+          continue;
+        }
         const due = parseDue(it.quote, ctx.date, gaDays);
         // Срок из предложения переносим на все его пункты («ОАК, ОАМ через 2 недели»),
         // кроме окна по неделям беременности: оно относится к своему пункту («…, УЗИ скрининг в 19–21 нед.»).
@@ -933,7 +1018,8 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
         const short = stripDue(n).split(' ').length <= 4 && !conceptOf(n) && !/(рекомендац|назначени|согласова|осмотрен|консультирова|противопоказан|лечени|терапи|заключени|соблюд)\p{L}*/u.test(n);
         const specialty = CONSULT.test(n) || FOLLOW_UP.test(n) || CONTROL_AT.test(n) || short ? specialtyIn(n) : null;
         const followUp = FOLLOW_UP_STRONG.test(n);
-        const concept = conceptOf(followUp ? n.replace(RESULTS_TAIL, '').replace(AFTER_TAIL, '') : n);
+        // «По результатам ОАК — повторный приём»: анализ здесь повод визита, а не назначение.
+        const concept = conceptOf(followUp ? n.replace(RESULTS_TAIL, '').replace(AFTER_TAIL, '').replace(/^(по|с|после получения|после) результат\p{L}*(?: \p{L}+){0,6}? (?=(повторн|контрольн|явк))/u, '') : n);
 
         const own = specialtyIn(normalize(ctx.title)) ?? specialtyIn(normalize(ctx.specialty ?? ''));
         if (specialty && specialty === own) {
@@ -970,10 +1056,13 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
           continue;
         }
         if (concept) {
-          if (SELF_CARE.test(n) && !/(?<!\p{L})(узи|кт|мрт|экг)(?!\p{L})/u.test(n)) continue;
+          if (SELF_CARE.test(n) && !/(?<!\p{L})(узи|кт|мрт|экг)(?!\p{L})/u.test(n)) {
+            skip(it.quote, n, 'self_care', 'Не стало шагом: самоконтроль или режим, запись не нужна.');
+            continue;
+          }
           const picked = pickService({ norm: n, concept, weeks: sentenceDue.weeks }, services);
           if (!picked.match && concept.kind === 'lab' && !picked.alternatives?.length) {
-            const g = pendingLabs.get(it.sentence) ?? { quotes: [], sentence: it.sentence };
+            const g = pendingLabs.get(it.sentence) ?? { quotes: [], sentence: it.sentence, condition };
             g.quotes.push(it.quote);
             pendingLabs.set(it.sentence, g);
             continue;
@@ -1013,6 +1102,7 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
   }
 
   for (const g of pendingLabs.values()) {
+    condition = g.condition;
     const whole = parseDue(g.sentence, ctx.date, gaDays);
     const due = whole.weeks ? parseDue(g.quotes.join(', '), ctx.date, gaDays) : whole;
     push({
@@ -1025,7 +1115,8 @@ export function extractSteps(sections: ProtocolSection[], ctx: ExtractContext): 
       noMatchReason: 'Этих анализов нет в прайсе онлайн-записи — пациент сдаст их через администратора.',
     });
   }
-  return out;
+  // Пункт стал шагом в другом месте разбора (например, как часть группы) — из «не стало шагом» его убираем.
+  return { steps: out, skipped: skipped.filter((x) => !out.some((s) => s.quote === x.quote)) };
 }
 
 const dueFields = (d: Due) => ({ dueFrom: d.dueFrom, dueTo: d.dueTo, dueReason: d.reason });

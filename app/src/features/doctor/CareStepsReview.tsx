@@ -5,9 +5,9 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { CareStep, CareStepKind, ISODate, Protocol } from '../../../../contracts/api';
+import type { CareStep, CareStepKind, ISODate, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { ApiError } from '../../api/client';
-import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useSuggestSteps } from '../../api/doctor';
+import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
 import { addDays, dayMonth } from '../../ui/format';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { colors, font, radius, space } from '../../ui/theme';
@@ -141,6 +141,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
         <Header />
         <Text style={font.body}>В рекомендациях нет обследований, анализов или повторных приёмов, на которые пациенту нужно записаться.</Text>
         <Text style={font.small}>Лекарства, режим и советы по образу жизни шагами не становятся — они остаются в тексте протокола.</Text>
+        <Skipped protocolId={protocol.id} />
         <AddStep protocol={protocol} />
       </View>
     );
@@ -178,6 +179,8 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
           ))}
         </View>
       ) : null}
+
+      <Skipped protocolId={protocol.id} />
 
       <AddStep protocol={protocol} />
 
@@ -284,6 +287,51 @@ function AddStep({ protocol }: { protocol: Protocol }) {
   );
 }
 
+const SKIP_LABEL: Record<SkippedFragment['status'], string> = {
+  cancelled: 'Отменено',
+  completed: 'Уже сделано',
+  historical: 'Анамнез',
+  negated: 'Не показано',
+  refused: 'Отказ пациента',
+  mention: 'Часть условия',
+  optional: 'По желанию',
+  finding: 'Результат, не назначение',
+  elsewhere: 'В другом учреждении',
+  safety_net: 'При ухудшении',
+  self_care: 'Самоконтроль дома',
+};
+
+/**
+ * Что разбор прочитал, но не сделал шагом. Врач видит, что ничего не потерялось молча:
+ * у каждой строки — цитата и причина. Не согласен — добавляет шаг вручную ниже.
+ */
+function Skipped({ protocolId }: { protocolId: string }) {
+  const [open, setOpen] = useState(false);
+  const q = useSkippedFragments(protocolId, open);
+  const list = q.data?.data ?? [];
+  return (
+    <View style={styles.skipped}>
+      <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={6}>
+        <Text style={styles.link}>{open ? 'Скрыть, что не стало шагом' : 'Что не стало шагом и почему'}</Text>
+      </Pressable>
+      {open && q.isPending ? <ActivityIndicator color={colors.primary} /> : null}
+      {open && q.isError ? <Text style={styles.error}>Не удалось загрузить. Проверьте связь.</Text> : null}
+      {open && q.isSuccess && list.length === 0 ? <Text style={font.small}>Пропущенных назначений нет: отменённого, выполненного или анамнеза в рекомендациях не найдено.</Text> : null}
+      {open
+        ? list.map((f, i) => (
+            <View key={`${i}:${f.quote}`} style={styles.skipRow}>
+              <Text style={[styles.pill, styles.pillMuted, styles.skipPill]}>{SKIP_LABEL[f.status]}</Text>
+              <View style={styles.flex}>
+                <Text style={styles.quote}>«{f.quote}»</Text>
+                <Text style={font.small}>{f.reason}</Text>
+              </View>
+            </View>
+          ))
+        : null}
+    </View>
+  );
+}
+
 function Header() {
   return (
     <View style={styles.header}>
@@ -323,6 +371,9 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
       </Pressable>
 
       <Text style={styles.quote}>{step.quote === 'Добавлено врачом' ? 'Добавлено вами вручную' : `Из протокола: «${step.quote}»`}</Text>
+      {step.condition ? (
+        <Text style={styles.condition}>Условный шаг: «{step.condition}». Пациент увидит его с этим условием, а не как обязательное действие.</Text>
+      ) : null}
 
       {!off ? (
         <>
@@ -458,6 +509,10 @@ const styles = StyleSheet.create({
   title: { fontSize: 16, fontWeight: '600', color: colors.text },
   struck: { textDecorationLine: 'line-through', color: colors.textMuted },
   quote: { fontSize: 13, color: colors.textMuted, fontStyle: 'italic' },
+  condition: { fontSize: 13, color: colors.warning },
+  skipped: { gap: space.sm },
+  skipRow: { flexDirection: 'row', gap: space.sm, alignItems: 'flex-start' },
+  skipPill: { minWidth: 112, textAlign: 'center' },
   line: { flexDirection: 'row', gap: space.md },
   label: { width: 56, fontSize: 13, color: colors.textMuted, paddingTop: 2 },
   warn: { fontSize: 14, color: colors.warning },

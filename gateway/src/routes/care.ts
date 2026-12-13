@@ -20,7 +20,7 @@ import type { DoctorRecord } from '../core/identity.ts';
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
-import { extractSteps, type StepDraft } from '../care/engine.ts';
+import { analyzeSteps, extractSteps, type StepDraft } from '../care/engine.ts';
 import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
 import { LOCAL_PROTOCOLS, linkAppointment, parseProtocolId, patientJournal, type LocalProtocol } from './protocols.ts';
 
@@ -174,6 +174,7 @@ export function careRoutes(deps: CareDeps) {
     match: d.match,
     noMatchReason: d.match && !d.alternatives ? undefined : d.noMatchReason,
     alternatives: d.alternatives,
+    ...(d.condition ? { condition: d.condition } : {}),
     status: 'suggested',
     appointmentId: null,
     updatedAt: stamp,
@@ -248,6 +249,18 @@ export function careRoutes(deps: CareDeps) {
     const st = { ...toStored(draft, protocol, doctor, todayAlmaty(Date.parse(protocol.createdAt)), stamp), manual: true };
     store.set(CARE_STEPS, st.id, st);
     return c.json(envelope(publicStep(st), { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
+  });
+
+  /**
+   * Что движок прочитал, но не сделал шагом, и почему: отменено, выполнено, анамнез, отказ, «не нужно», предмет условия.
+   * Врач видит, что ничего не потеряно молча, и при несогласии добавляет шаг вручную. Только врачу протокола.
+   */
+  r.get('/doctor/protocols/:id/care-steps/skipped', sessions.require('doctor'), async (c) => {
+    const s = sessionOf(c);
+    const { protocol, tenant } = await protocolForDoctor(s, c.req.param('id'));
+    const [services, specialty] = await Promise.all([branchServices(tenant, protocol.branchId), specialtyOf(tenant, protocol.doctorId, protocol.branchId)]);
+    const { skipped } = analyzeSteps(protocol.sections, { date: todayAlmaty(Date.parse(protocol.createdAt)), title: protocol.title, specialty, services });
+    return c.json(envelope(skipped, { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
   });
 
   /** Шаги протокола (для повторного открытия экрана врача). */

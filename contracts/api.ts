@@ -475,6 +475,20 @@ export interface CareStep {
   status: CareStepStatus;
   appointmentId?: number | null;
   updatedAt: string;
+  /** Условный шаг: дословное условие врача («при сохранении болей»). Пациенту показывать вместе с условием, не как обязательное действие. */
+  condition?: string;
+}
+
+/**
+ * Действие, упомянутое в рекомендациях, которое не стало шагом (только в ответах врачу).
+ * Врач видит, что движок ничего не потерял молча, и может добавить шаг вручную, если не согласен.
+ */
+export interface SkippedFragment {
+  quote: string;
+  status: 'cancelled' | 'completed' | 'historical' | 'negated' | 'refused' | 'mention' | 'optional' | 'finding' | 'elsewhere' | 'safety_net' | 'self_care';
+  /** Дословный фрагмент, по которому принято решение («отменить», «сданы 03.01»). */
+  trigger?: string;
+  reason: string;
 }
 
 /**
@@ -640,6 +654,7 @@ export const ROUTES = {
   suggestSteps: 'POST /v1/doctor/protocols/:id/care-steps/suggest', // → CareStep[]; id — local:uuid (свой подписанный) или mydoc:N; повтор заменяет только неразобранные
   addStep: 'POST /v1/doctor/protocols/:id/care-steps', // {title, kind, serviceId?: number|null, dueTo?: ISODate|null} → CareStep (suggested, quote «Добавлено врачом»)
   protocolSteps: 'GET /v1/doctor/protocols/:id/care-steps', // CareStep[] — все шаги протокола с решениями врача
+  skippedFragments: 'GET /v1/doctor/protocols/:id/care-steps/skipped', // SkippedFragment[] — что не стало шагом и почему (отменено, выполнено, анамнез, отказ, условие)
   confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null}]} → CareStep[]
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
   clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
