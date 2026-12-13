@@ -3,8 +3,9 @@ import { Plan } from '../../features/care/Plan';
 import { Records, type Section } from '../../features/patient/Records';
 import { Redirect, router, Stack, useIsFocused, useLocalSearchParams } from 'expo-router';
 
-import { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { DemoBadge } from '../../ui/SourceBadge';
 import { Reveal } from '../../ui/PatientMotion';
 import { useMe } from '../../api/auth';
@@ -17,6 +18,8 @@ import { space, useTheme } from '../../ui/theme';
 
 export default function Patient() {
   const { colors, font } = useTheme();
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / fontScale < 360;
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
   const focused = useIsFocused();
@@ -28,6 +31,16 @@ export default function Patient() {
   const [selected, setSelected] = useState('');
   const me = useMe();
   const clinics = useClinics();
+  const cache = useQueryClient();
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const wasFocused = useRef(focused);
+  // Вернулись на экран (из профиля, каталога): обновляем план, но не размонтируем экран и не перезапрашиваем записи —
+  // пока список записей обновляется, кнопки переноса скрыты, и начатый перенос потерялся бы. Перенос шлюз проверит сам.
+  useEffect(() => {
+    if (focused && !wasFocused.current) void cache.invalidateQueries({ queryKey: ['plan'] });
+    wasFocused.current = focused;
+  }, [focused, cache]);
+  useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [tab]);
   if (!ready) return <Loading />;
   if (!session) return <Redirect href="/login" />;
   if (session.activeRole !== 'patient') return <Redirect href="/profile" />;
@@ -55,31 +68,38 @@ export default function Patient() {
     setProtocol(undefined);
     setTab(t);
   };
+  const branches = records.map(r => <ChoiceChip key={key(r)} label={label(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />);
   const nameLabel = me.data.data.patient?.fullName.trim();
   const title = tab === 'Маршрут' ? 'Мой маршрут' : home ? 'MyDoc Care' : tab;
   return <View style={{ flex: 1 }}>
-    <Stack.Screen options={{ title, headerRight: home ? () =>
+    <Stack.Screen options={{ title, headerRight: home && !compact ? () =>
       <Pressable accessibilityRole="button" onPress={() => archive('notifications')}
         style={{ minHeight:44, justifyContent:'center', paddingHorizontal:space.sm }}>
         <Text style={{ ...font.small, color:colors.primary, fontWeight:'600' }}>Уведомления</Text>
       </Pressable> : undefined }} />
-    <ScrollView key={tab + key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+    <ScrollView ref={scroll} key={key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      {home && compact && <ChoiceChip label="Уведомления" selected={false} onPress={() => archive('notifications')} />}
       {home && <Text accessibilityRole="header" style={font.title}>Здравствуйте{nameLabel ? ', ' + nameLabel : ''}!</Text>}
       <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
         {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
         {me.data.data.auth?.demo && <DemoBadge />}
       </View>
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-          {records.map(r => <ChoiceChip key={key(r)} label={label(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />)}
+        compact ? <View style={{ gap: space.sm }}>{branches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
+          {branches}
         </ScrollView>}
-      {focused && <Reveal>
+      <Reveal>
         {(home || tab === 'Маршрут') && <Plan owner={owner} openVisits={() => visits()}
           openPlan={home ? () => select('Маршрут') : undefined} openProtocol={id => archive('protocols',id)} />}
-        {(home || tab === 'Записи') && <>
-          <Button label={home ? 'Новая запись из каталога' : 'Записаться на приём'} onPress={book} />
-          <Visits address={clinic?.address} openProtocol={id => archive('protocols',id)} key={String(history)} initialPast={!home && history} owner={owner} home={home} />
+        {home && <>
+          <Button label="Новая запись из каталога" onPress={book} />
+          <Visits address={clinic?.address} openProtocol={id => archive('protocols',id)} owner={owner} home />
         </>}
+        {/* Вкладка «Записи» не размонтируется при переходе на другие вкладки: начатый перенос записи сохраняется. */}
+        <View style={tab === 'Записи' ? { gap: space.md } : { display: 'none' }}>
+          <Button label="Записаться на приём" onPress={book} />
+          <Visits address={clinic?.address} openProtocol={id => archive('protocols',id)} key={String(history)} initialPast={history} owner={owner} home={false} />
+        </View>
         {home && <Pressable accessibilityRole="button" onPress={() => archive('documents')}
           style={({pressed}) => ({ backgroundColor:pressed ? colors.tint : colors.surface, borderRadius:18,
             padding:space.lg, gap:space.md, flexDirection:'row', alignItems:'center' })}>
@@ -87,7 +107,7 @@ export default function Patient() {
         </Pressable>}
         {tab === 'Медкарта' && <Records openPlan={() => select('Маршрут')} upcoming={() => visits()} openVisits={() => visits(true)} active={section} select={k => archive(k)}
           owner={owner} protocol={protocol} clear={() => setProtocol(undefined)} />}
-      </Reveal>}
+      </Reveal>
     </ScrollView>
     <BottomBar><TabBar active={tab} select={select} /></BottomBar>
   </View>;

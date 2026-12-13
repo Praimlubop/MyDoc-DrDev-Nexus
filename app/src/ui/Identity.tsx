@@ -56,7 +56,7 @@ export function TabBar({ active, select }: { active: string; select: (tab: strin
   const styles = useStyles();
   const reduced = useReducedMotion();
   const {width,fontScale} = useWindowDimensions();
-  const iconOnly = width / fontScale < 316;
+  const iconOnly = width / fontScale < 344;
   return <View style={{ flexDirection: 'row' }}>
     {tabs.map(t => {
       const selected = t === active;

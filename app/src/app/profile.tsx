@@ -1,3 +1,4 @@
+import { PasswordPanel } from '../ui/PasswordPanel';
 import { AppearanceLink } from '../ui/AppearanceLink';
 /**
  * Профиль: кто вошёл, в какой роли, откуда данные. Переключение роли и выход.
@@ -11,7 +12,6 @@ import { logout, switchRole, useMe } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
-import { PasswordCard } from '../features/auth/PasswordCard';
 import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
 import { ErrorState, Loading } from '../ui/States';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
@@ -51,7 +51,7 @@ export default function ProfileScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.page}>
+    <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
       <AppearanceLink />
       <View style={styles.head}>
         <View style={styles.avatar}>
@@ -107,7 +107,8 @@ export default function ProfileScreen() {
         <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>К визитам и маршруту</Text>
       </Pressable>}
 
-      {data.auth && !data.auth.demo ? <PasswordCard auth={data.auth} /> : null}
+      {data.auth && !data.auth.demo && data.auth.method !== 'demo' && !busy &&
+        <PasswordPanel key={data.activeRole} otp={data.auth.method === 'otp'} hasPassword={data.auth.hasPassword} />}
 
       <Card title="Источник">
         <View style={styles.sourceRow}>

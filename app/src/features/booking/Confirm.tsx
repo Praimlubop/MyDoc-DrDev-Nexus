@@ -38,12 +38,14 @@ export function Confirm({ slot, summary, close, demo }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Appointment>();
-  const [passwordIssued, setPasswordIssued] = useState(false);
   const [found, setFound] = useState(false);
   const [taken, setTaken] = useState(false);
   const [unknown, setUnknown] = useState(false);
   const lock = useRef(false);
   const [idempotencyKey] = useState(() => uuid.v4());
+  const [issued, setIssued] = useState(false);
+  const [temporary, setTemporary] = useState('');
+  const [revealed, setRevealed] = useState(false);
   const guest = !session;
   const demoPhone = health.data?.data.demo?.guestPhone;
   const digits = normalizePhone(phone);
@@ -97,7 +99,8 @@ export function Confirm({ slot, summary, close, demo }: Props) {
           sex, resident, ...(resident ? { iin: document } : { passport: document }) };
         const response = await waitForResponse(api.post<GuestBookingResponse>('/booking/guest', body));
         visit = response.data.appointment;
-        setPasswordIssued(!!response.data.passwordIssued);
+        setIssued(!!response.data.passwordIssued);
+        if (training && response.data.demoPassword) setTemporary(response.data.demoPassword);
         await useSession.getState().setSession(response.data.session);
       } else if (session) {
         visit = (await waitForResponse(api.post<Appointment>('/patient/appointments', request))).data;
@@ -140,10 +143,12 @@ export function Confirm({ slot, summary, close, demo }: Props) {
           <Text style={font.small}>{training ? 'Учебный сценарий. Используйте только вымышленные данные.' :
             result ? result.source === 'live' ? 'Запись зарегистрирована в клинике.' : 'Запись сохранена в приложении.' : 'После подтверждения запись поступит в клинику.'}</Text>
         </Card>
-        {result && passwordIssued && <Card>
-          <Text style={font.h2}>Задайте пароль для входа</Text>
-          <Text style={font.body}>В ближайшие 15 минут это можно сделать в профиле без текущего пароля. Позже войти можно по коду в WhatsApp.</Text>
-          <ChoiceChip label="Задать пароль в профиле" selected={false} onPress={() => { close(); router.replace('/profile'); }} />
+        {result && issued && <Card>
+          <Text style={font.h2}>{training ? 'Временный пароль' : 'Задайте пароль для входа'}</Text>
+          <Text style={font.body}>{training ? 'Демо-данные. Повторно можно войти по коду.' : 'В ближайшие 15 минут это можно сделать в профиле без текущего пароля. Позже войти можно по коду в WhatsApp.'}</Text>
+          {!!temporary && <ChoiceChip label={revealed ? 'Скрыть демо-пароль' : 'Показать демо-пароль'} selected={revealed} onPress={() => setRevealed(!revealed)} />}
+          {!!temporary && revealed && <Text style={font.body}>{temporary}</Text>}
+          {!training && <ChoiceChip label="Задать пароль в профиле" selected={false} onPress={() => { close(); router.replace('/profile'); }} />}
         </Card>}
         {result ? <Button label="Мои записи" onPress={done} /> : <>
           {session?.activeRole === 'doctor' ? <Text style={font.body}>Переключитесь на роль пациента в профиле.</Text> : <>
