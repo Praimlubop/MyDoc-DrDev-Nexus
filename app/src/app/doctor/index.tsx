@@ -87,6 +87,19 @@ function DoctorSchedule() {
             <Text style={font.small}>{current.name}</Text>
           )}
           <Pressable
+            style={({ pressed }) => [styles.nexus, pressed && { opacity: 0.85 }]}
+            onPress={() => router.push({ pathname: '/doctor/nexus', params: { branchId: String(current.branchId) } })}
+            accessibilityRole="button"
+            accessibilityLabel="Nexus Intelligence: разбор протокола в шаги пациента"
+          >
+            <View style={styles.flex1}>
+              <Text style={styles.nexusKicker}>NEXUS INTELLIGENCE</Text>
+              <Text style={styles.nexusTitle}>Рекомендации протокола — в шаги пациента</Text>
+              <Text style={styles.nexusText}>Цитата, срок, условие и услуга из прайса. Решает врач</Text>
+            </View>
+            <Text style={styles.nexusChevron}>›</Text>
+          </Pressable>
+          <Pressable
             style={[styles.care, (gapCount > 0 || gaps.isError) && styles.careAlert]}
             onPress={() => router.push({ pathname: '/doctor/care', params: { branchId: String(current.branchId) } })}
             accessibilityRole="button"
@@ -212,6 +225,11 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   flex1: { flex: 1 },
   care: { flexDirection: 'row', alignItems: 'center', gap: space.md, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.md, borderWidth: 1, borderColor: colors.border },
   careAlert: { borderColor: colors.warning },
+  nexus: { flexDirection: 'row', alignItems: 'center', gap: space.md, backgroundColor: colors.journey, borderRadius: radius.lg, padding: space.lg },
+  nexusKicker: { fontSize: 12, fontWeight: '700', letterSpacing: 1, color: colors.journeyAccent },
+  nexusTitle: { fontSize: 17, fontWeight: '700', color: colors.onJourney, marginTop: 2 },
+  nexusText: { fontSize: 14, color: colors.onJourney, opacity: 0.85, marginTop: 2 },
+  nexusChevron: { fontSize: 26, color: colors.onJourney },
   careTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
   careBadge: { minWidth: 24, textAlign: 'center', color: colors.primaryText, backgroundColor: colors.warning, borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 2, fontWeight: '700', overflow: 'hidden' },
   chevron: { fontSize: 22, color: colors.textMuted },

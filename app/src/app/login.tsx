@@ -192,6 +192,7 @@ export default function LoginScreen() {
             {demo.doctorLogin ? (
               <SecondaryButton title="Войти как врач" busy={busy === 'demo-doctor'} disabled={!!busy} onPress={() => run('demo-doctor', async () => (await demoLogin('doctor'), done()))} />
             ) : null}
+            {demo.doctorLogin ? <Text style={font.small}>Главное — Nexus Intelligence: у врача карточка «Nexus» вверху расписания → «Начать демонстрационный приём».</Text> : null}
           </View>
         ) : null}
       </ScrollView>

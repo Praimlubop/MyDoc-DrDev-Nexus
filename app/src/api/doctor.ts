@@ -140,6 +140,13 @@ export function useSuggestSteps(protocolId: string) {
   });
 }
 
+/** Демонстрационный приём Nexus: синтетический подписанный протокол для демо-входа врача (каждый раз новый). */
+export function useDemoCase() {
+  return useMutation({
+    mutationFn: (branchId: number) => api.post<Protocol>('/doctor/demo-case', { branchId }),
+  });
+}
+
 /** Шаг, который врач добавляет сам. */
 export function useAddStep(protocolId: string) {
   const qc = useQueryClient();
