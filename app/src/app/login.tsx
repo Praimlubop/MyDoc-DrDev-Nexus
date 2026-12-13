@@ -160,6 +160,8 @@ export default function LoginScreen() {
 
         <Pressable
           onPress={() => {
+            if (busy) return;
+            setPassword(''); setCode('');
             setMode(mode === 'password' ? 'code' : 'password');
             setOtp(null);
             setError(null);
@@ -167,9 +169,10 @@ export default function LoginScreen() {
           accessibilityRole="button"
           style={styles.link}
         >
-          <Text style={styles.linkText}>{mode === 'password' ? 'Войти по коду в WhatsApp' : 'Войти по паролю'}</Text>
+          <Text style={styles.linkText}>{mode === 'password' ? 'Забыли пароль? Войти по коду в WhatsApp' : 'Войти по паролю'}</Text>
         </Pressable>
 
+        {mode === 'code' && <Text style={font.small}>После входа откройте «Профиль» → «Безопасность». У тестовых аккаунтов пароль не меняется.</Text>}
         {error ? (
           <Text style={styles.error} accessibilityRole="alert">
             {error}

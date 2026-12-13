@@ -1,3 +1,5 @@
+import { ownDocument } from './financeRules';
+import { Bonuses, FileAction, Finance } from './Finance';
 import { Reminders } from './Reminders';
 import { ProtocolView } from '../../ui/ProtocolView';
 import { dayMonth, dateTimeAlmaty } from '../../ui/format';
@@ -48,31 +50,36 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
       {protocols.length > 1 && <ChoiceChip label={expanded === p.id ? 'Свернуть' : 'Читать протокол'}
         selected={expanded === p.id} onPress={() => setExpanded(expanded === p.id ? undefined : p.id)} />}
     </Card>) :
-    result?.section === 'documents' ? result.data.filter(d => d.branchId === owner.branchId)
+    result?.section === 'documents' ? result.data.filter(d => ownDocument(d, owner))
       .sort((a,b) => b.date.localeCompare(a.date)).map((d,i,list) =>
       <View key={d.id} style={{gap:space.sm}}>
         {list[i-1]?.date !== d.date && <Text accessibilityRole="header" style={font.h2}>{dayMonth(d.date)} {d.date.slice(0,4)}</Text>}
-        <Card><SourceBadge source={d.source} /><Text style={font.h2}>{d.title}</Text>
-          <Text style={font.small}>{d.kind === 'study_media' ? 'Исследование' : d.kind === 'receipt' ? 'Чек' : 'Документ'} · Просмотр файла пока недоступен</Text>
+        <Card>
+          <SourceBadge source={d.source} hideLive={false} />
+          <Text style={font.h2}>{d.title}</Text>
+          <FileAction url={d.url} receipt={d.kind === 'receipt'} updatedAt={query.dataUpdatedAt} refresh={() => query.refetch()} />
         </Card>
       </View>) :
-    result?.section === 'payments' ? result.data.filter(p => p.branchId === owner.branchId).map(p =>
-      <Card key={p.id}><SourceBadge source={p.source} /><Text style={font.h2}>
-        {({ income: 'Оплата', refund: 'Возврат', expense: 'Расход' })[p.kind]} · {p.amount.toLocaleString('ru-RU')} ₸</Text>
-        <Text style={font.small}>{p.date} · {p.hasReceipt ? 'Чек зарегистрирован' : 'Без чека'}</Text></Card>) :
+    result?.section === 'payments' ? [<Finance key="finance" owner={owner} data={result.data} />] :
     result?.section === 'bonuses' ? result.data.filter(b => b.tenantId === owner.tenantId && b.branchId === owner.branchId).map(b =>
-      <Card key={b.branchId}><SourceBadge source={b.source} /><Text style={font.h2}>Баланс · {b.balance}</Text>
-        {b.history.map((h,i) => <Text key={i} style={font.body}>{h.date} · {h.reason} · {h.amount}</Text>)}</Card>) :
-    result?.section === 'notifications' ? result.data.map(n =>
-      <Card key={n.id}><Text style={font.h2}>{n.title}</Text><Text style={font.body}>{n.body}</Text>
-        <Text style={font.small}>{n.createdAt.slice(0,10)}</Text></Card>) : [];
+      <Bonuses key={b.branchId} account={b} />) :
+    result?.section === 'notifications' ? [...result.data].sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(n =>
+      <Card key={n.id}>
+        <Text style={font.small}>{dateTimeAlmaty(n.createdAt)}</Text>
+        <Text style={font.h2}>{n.title}</Text>
+        <Text style={font.body}>{n.body}</Text>
+        {n.kind === 'care_step' && <ChoiceChip label="Маршрут выбранного филиала" selected={false} onPress={openPlan} />}
+        {n.kind === 'result_ready' && <ChoiceChip label="Протоколы выбранного филиала" selected={false} onPress={() => { clear(); select('protocols'); }} />}
+        {(n.kind === 'reminder' || n.kind === 'appointment') && <ChoiceChip label="Записи выбранного филиала" selected={false} onPress={upcoming} />}
+      </Card>) : [];
   return <>
     {!id && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
       <ChoiceChip label="История визитов" selected={false} onPress={openVisits} />
       {(Object.keys(sections) as Section[]).map(k => <ChoiceChip key={k} label={sections[k]} selected={section === k} onPress={() => { clear(); setExpanded(undefined); select(k); }} />)}
     </View>}
     {!!id && <ChoiceChip label="Все протоколы" selected={false} onPress={() => { clear(); }} />}
-    {section === 'notifications' && query.isSuccess && <Text style={font.small}>По всем филиалам аккаунта</Text>}
+    {section === 'notifications' && query.isSuccess && <Text style={font.small}>Сообщения всех филиалов. При переходе откроется выбранный филиал.</Text>}
+    {section !== 'protocols' && query.isSuccess && <ChoiceChip selected={false} label={query.isFetching ? 'Обновляем…' : 'Обновить'} onPress={() => { if (!query.isFetching) void query.refetch(); }} />}
     {query.isPending ? <Loading /> : query.isError ?
       query.error instanceof ApiError && query.error.status === 404 ? section === 'notifications' ?
         <Reminders owner={owner} openPlan={openPlan} upcoming={upcoming} /> : <Empty text="Раздел пока недоступен. Уточните информацию в клинике." /> :

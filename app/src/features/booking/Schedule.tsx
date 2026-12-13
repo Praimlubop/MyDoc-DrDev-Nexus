@@ -79,8 +79,10 @@ export function Schedule({ service, doctor, sources, step }: { step?: CareStep; 
     <>
       {!sources.includes(query.data.meta.source) && <SourceBadge source={query.data.meta.source} />}
       {!!starts.length && current && !date && <Text style={styles.accent}>Первое окно · {dayLabel(current)}, {[...starts].sort()[0]}</Text>}
-      <Calendar current={current} dates={dates} times={starts} time={time}
-        pickDay={day => { setDate(day); setTime(undefined); }} pickTime={setTime} />
+      {step && !dates.length && <Text style={styles.accent}>В указанный срок у этого врача нет доступных дат. Выберите другого врача или уточните срок в клинике.</Text>}
+      {step && dates.length > 0 && (!current || !within(current)) && <Text style={styles.accent}>Выберите дату в пределах рекомендации врача.</Text>}
+      {(!step || dates.length > 0) && <Calendar current={current && within(current) ? current : null} dates={dates} times={starts} time={time}
+        pickDay={day => { setDate(day); setTime(undefined); }} pickTime={setTime} />}
       {selection && (
         <Confirm demo={query.data.meta.source !== 'live'} slot={{ carePlanStepId: step?.id, branchId: service.branchId, doctorId: doctor.id, serviceIds: [service.id], day: current, timeFrom: time }} close={() => setTime(undefined)} summary={[service.name, doctor.fullName, dayLabel(current) + ', ' + time + ' · ' + priceLabel(service, doctor)].join('\n')} />
       )}

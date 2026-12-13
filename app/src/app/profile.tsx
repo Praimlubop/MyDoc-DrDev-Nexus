@@ -1,3 +1,4 @@
+import { PasswordPanel } from '../ui/PasswordPanel';
 import { AppearanceLink } from '../ui/AppearanceLink';
 /**
  * Профиль: кто вошёл, в какой роли, откуда данные. Переключение роли и выход.
@@ -50,7 +51,7 @@ export default function ProfileScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.page}>
+    <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
       <AppearanceLink />
       <View style={styles.head}>
         <View style={styles.avatar}>
@@ -105,6 +106,9 @@ export default function ProfileScreen() {
         style={({ pressed }) => ({ backgroundColor: colors.primary, padding: 16, borderRadius: radius.lg, opacity: pressed ? 0.75 : 1 })}>
         <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>К визитам и маршруту</Text>
       </Pressable>}
+
+      {data.auth && !data.auth.demo && data.auth.method !== 'demo' && !busy &&
+        <PasswordPanel key={data.activeRole} otp={data.auth.method === 'otp'} hasPassword={data.auth.hasPassword} />}
 
       <Card title="Источник">
         <View style={styles.sourceRow}>

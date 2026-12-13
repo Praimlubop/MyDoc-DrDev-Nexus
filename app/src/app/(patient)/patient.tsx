@@ -4,7 +4,7 @@ import { Records, type Section } from '../../features/patient/Records';
 import { Redirect, router, Stack, useIsFocused, useLocalSearchParams } from 'expo-router';
 
 import { useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { DemoBadge } from '../../ui/SourceBadge';
 import { Reveal } from '../../ui/PatientMotion';
 import { useMe } from '../../api/auth';
@@ -17,6 +17,8 @@ import { space, useTheme } from '../../ui/theme';
 
 export default function Patient() {
   const { colors, font } = useTheme();
+  const { width, fontScale } = useWindowDimensions();
+  const compact = width / fontScale < 360;
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
   const focused = useIsFocused();
@@ -50,23 +52,25 @@ export default function Patient() {
     setProtocol(undefined);
     setTab(t);
   };
+  const branches = records.map(r => <ChoiceChip key={key(r)} label={name(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />);
   const nameLabel = me.data.data.patient?.fullName.trim();
   const title = tab === 'Маршрут' ? 'Мой маршрут' : home ? 'MyDoc Care' : tab;
   return <View style={{ flex: 1 }}>
-    <Stack.Screen options={{ title, headerRight: home ? () =>
+    <Stack.Screen options={{ title, headerRight: home && !compact ? () =>
       <Pressable accessibilityRole="button" onPress={() => archive('notifications')}
         style={{ minHeight:44, justifyContent:'center', paddingHorizontal:space.sm }}>
         <Text style={{ ...font.small, color:colors.primary, fontWeight:'600' }}>Уведомления</Text>
       </Pressable> : undefined }} />
     <ScrollView key={tab + key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      {home && compact && <ChoiceChip label="Уведомления" selected={false} onPress={() => archive('notifications')} />}
       {home && <Text accessibilityRole="header" style={font.title}>Здравствуйте{nameLabel ? ', ' + nameLabel : ''}!</Text>}
       <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
         {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
         {me.data.data.auth?.demo && <DemoBadge />}
       </View>
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-          {records.map(r => <ChoiceChip key={key(r)} label={name(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />)}
+        compact ? <View style={{ gap: space.sm }}>{branches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
+          {branches}
         </ScrollView>}
       {focused && <Reveal>
         {(home || tab === 'Маршрут') && <Plan owner={owner} openVisits={() => visits()}

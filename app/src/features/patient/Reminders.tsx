@@ -24,7 +24,7 @@ export function Reminders({ owner, upcoming, openPlan }: {
   });
   const count = visits.data?.data.filter(v => belongs(v,owner) && canMove(v,visits.dataUpdatedAt)).length ?? 0;
   const pending = patientSteps(plan.data?.data ?? [],owner).filter(s =>
-    (s.status === 'confirmed' && s.appointmentId == null) || s.status === 'overdue');
+    !s.condition?.trim() && ((s.status === 'confirmed' && s.appointmentId == null) || s.status === 'overdue'));
   return <Card>
     <SourceBadge source="local" />
     <Text style={font.h2}>Напоминания филиала</Text>
