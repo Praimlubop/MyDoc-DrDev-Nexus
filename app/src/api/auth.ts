@@ -45,6 +45,11 @@ export async function demoLogin(role: Role) {
   await start((await api.post<Session>('/auth/demo', { role })).data);
 }
 
+/** Свой пароль (SetPasswordRequest). Без текущего — только в первые 15 минут после входа по коду. */
+export async function setPassword(newPassword: string, currentPassword?: string) {
+  await api.post<{ ok: true }>('/auth/password', currentPassword ? { newPassword, currentPassword } : { newPassword });
+}
+
 export async function switchRole(role: Role) {
   await start((await api.post<Session>('/auth/role', { role })).data);
 }

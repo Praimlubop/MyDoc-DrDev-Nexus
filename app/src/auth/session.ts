@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand';
 import type { Role, Session } from '../../../contracts/api';
-import { refreshSession, setAuthHooks } from '../api/client';
+import { ApiError, refreshSession, setAuthHooks } from '../api/client';
 import { loadRefreshToken, saveRefreshToken } from './storage';
 
 interface SessionState {
@@ -32,15 +32,21 @@ export const useSession = create<SessionState>((set, get) => ({
     if (get().ready) return;
     const refreshToken = await loadRefreshToken();
     if (refreshToken) {
-      const s = await refreshSession(refreshToken).catch(() => null);
+      // Нет сети или шлюз недоступен — токен не стираем: войдём при следующем запуске. Стираем только отказ шлюза.
+      const s = await refreshSession(refreshToken).catch((e: unknown) => (transient(e) ? undefined : null));
       if (s) await get().setSession(s);
-      else await saveRefreshToken(null);
+      else if (s === null) await saveRefreshToken(null);
     }
     set({ ready: true });
   },
 }));
 
 export const activeRole = (): Role | null => useSession.getState().session?.activeRole ?? null;
+
+/** Сбой связи или шлюза (не отказ в доступе): сессию в таком случае не сбрасываем. */
+function transient(e: unknown) {
+  return e instanceof ApiError && (e.code === 'OFFLINE' || e.status === 0 || e.status >= 500);
+}
 
 // Клиент шлюза берёт токен из сессии и сам обновляет его при 401.
 let refreshing: Promise<boolean> | null = null;
@@ -50,9 +56,9 @@ setAuthHooks({
     refreshing ??= (async () => {
       const current = useSession.getState().session;
       if (!current) return false;
-      const s = await refreshSession(current.refreshToken).catch(() => null);
+      const s = await refreshSession(current.refreshToken).catch((e: unknown) => (transient(e) ? undefined : null));
       if (s) await useSession.getState().setSession(s);
-      else await useSession.getState().clear();
+      else if (s === null) await useSession.getState().clear();
       return !!s;
     })().finally(() => {
       refreshing = null;

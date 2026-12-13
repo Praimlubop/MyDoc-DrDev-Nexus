@@ -104,7 +104,7 @@ export default function LoginScreen() {
                 accessibilityLabel="Пароль"
               />
               <Text style={font.small}>
-                {role === 'patient' ? 'Пароль приходит в WhatsApp после первой записи и печатается в листе осмотра.' : 'Пароль от кабинета врача MyDoc.'}
+                {role === 'patient' ? 'Пароль задаётся в профиле после входа по коду или после первой записи.' : 'Пароль, который вы задали в этом приложении. Первый вход — по коду в WhatsApp.'}
               </Text>
             </View>
             <PrimaryButton
@@ -167,7 +167,7 @@ export default function LoginScreen() {
           accessibilityRole="button"
           style={styles.link}
         >
-          <Text style={styles.linkText}>{mode === 'password' ? 'Войти по коду в WhatsApp' : 'Войти по паролю'}</Text>
+          <Text style={styles.linkText}>{mode === 'password' ? 'Забыли пароль? Войти по коду в WhatsApp' : 'Войти по паролю'}</Text>
         </Pressable>
 
         {error ? (

@@ -11,6 +11,7 @@ import { logout, switchRole, useMe } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
+import { PasswordCard } from '../features/auth/PasswordCard';
 import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
 import { ErrorState, Loading } from '../ui/States';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
@@ -105,6 +106,8 @@ export default function ProfileScreen() {
         style={({ pressed }) => ({ backgroundColor: colors.primary, padding: 16, borderRadius: radius.lg, opacity: pressed ? 0.75 : 1 })}>
         <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>К визитам и маршруту</Text>
       </Pressable>}
+
+      {data.auth && !data.auth.demo ? <PasswordCard auth={data.auth} /> : null}
 
       <Card title="Источник">
         <View style={styles.sourceRow}>
