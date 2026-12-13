@@ -25,7 +25,7 @@ import type {
   AlternativesResponse,
   SlotSuggestion,
 } from '../../../contracts/api.ts';
-import { ownPatientRecords } from '../core/access.ts';
+import { findOwnAppointment, ownPatientRecords } from '../core/access.ts';
 import { getCredential, setCredential, temporaryPassword } from '../core/credentials.ts';
 import { KeyedLock } from '../core/lock.ts';
 import { MyDocError } from '../mydoc/client.ts';
@@ -69,7 +69,11 @@ interface RawCreated {
 
 interface IdemRecord { state: 'pending' | 'done'; body?: unknown; at: number }
 /** Результат гостевой записи в журнале идемпотентности: без сессии и пароля. */
-interface StoredGuestResult extends Omit<GuestBookingResponse, 'session' | 'demoPassword'> { patient: PatientRecord }
+interface StoredGuestResult extends Omit<GuestBookingResponse, 'session' | 'demoPassword'> {
+  patient: PatientRecord;
+  /** Сессия, выданная последним ответом: при повторе она гасится, чтобы повторы не множили сессии. */
+  sid?: string;
+}
 
 const ALMATY_OFFSET_MS = 5 * 3600_000;
 const IDEM_TTL_MS = 24 * 3600_000;
@@ -266,15 +270,7 @@ export function bookingRoutes(deps: BookingDeps) {
   };
 
   /** Своя запись пациента: ищем только среди записей карточек из сессии. */
-  const findOwn = async (s: SessionRecord, id: number) => {
-    for (const rec of ownPatientRecords(s)) {
-      const tenant = registry.get(rec.tenantId);
-      if (!tenant) continue;
-      const row = (await journalOf(tenant, rec.patientId)).find((x) => x.id === id);
-      if (row) return { tenant, row };
-    }
-    throw notFound('Запись не найдена.');
-  };
+  const findOwn = (s: SessionRecord, id: number) => findOwnAppointment(registry, s, id, journalOf);
 
   const assertChangeable = (row: RawJournal) => {
     if (row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись уже отменена.');
@@ -317,10 +313,15 @@ export function bookingRoutes(deps: BookingDeps) {
       const replay = store.get<IdemRecord>('idem', `guest:${phone}:${key}`);
       if (replay?.state === 'done' && replay.at > now() - IDEM_TTL_MS) {
         // Токены сессии в журнал не пишем: при повторе выдаём новую сессию тому же подтверждённому телефону.
-        const { patient, ...rest } = replay.body as StoredGuestResult;
+        const stored = replay.body as StoredGuestResult;
+        // Сессию даём только при действующем подтверждении этого телефона (билет проверен выше, живёт 20 минут);
+        // ключ повтора без кода из WhatsApp ничего не даёт.
+        const { patient, sid: prevSid, ...rest } = stored;
         const identity = await resolveIdentity(registry, phone);
         if (!identity.patients.some((p) => p.tenantId === patient.tenantId && p.patientId === patient.patientId)) identity.patients.push(patient);
+        if (prevSid) sessions.revoke(prevSid);
         const session = await sessions.create(identity, ['patient'], 'patient', { authMethod: 'otp', demo: deps.demoMode && deps.demoPhones.has(phone) });
+        store.set<IdemRecord>('idem', `guest:${phone}:${key}`, { ...replay, body: { ...stored, sid: (await sessions.fromAccessToken(session.accessToken)).sid } });
         return c.json(envelope({ ...rest, session } satisfies GuestBookingResponse, { source: 'live' }));
       }
       if (store.get('usedTickets', ticketId)) throw unauthenticated('Подтвердите номер телефона ещё раз.');
@@ -417,7 +418,13 @@ export function bookingRoutes(deps: BookingDeps) {
           ...(demoPassword ? { demoPassword } : {}),
         };
         // В журнал идемпотентности не кладём ни пароль, ни токены сессии: повтор получит новую сессию и ответ без пароля.
-        const stored: StoredGuestResult = { appointment: res.appointment, isNewPatient: res.isNewPatient, passwordIssued, patient: { tenantId: tenant.config.id, branchId: card.branch_id, patientId: card.id } };
+        const stored: StoredGuestResult = {
+          appointment: res.appointment,
+          isNewPatient: res.isNewPatient,
+          passwordIssued,
+          patient: { tenantId: tenant.config.id, branchId: card.branch_id, patientId: card.id },
+          sid: (await sessions.fromAccessToken(session.accessToken)).sid,
+        };
         run.finish(stored);
         return c.json(envelope(res, { source: 'live', tenantId: tenant.config.id, branchId: slot.branchId }));
       } catch (e) {

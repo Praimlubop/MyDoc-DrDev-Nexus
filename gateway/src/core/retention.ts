@@ -18,6 +18,7 @@ export function pruneExpired(store: Store, now: number): number {
   n += store.prune<{ at: number }>('idem', (v) => v.at < now - 24 * HOUR);
   n += store.prune<{ exp: number }>('usedTickets', (v) => v.exp < now);
   n += store.prune<{ times?: number[] }>('demoWrites', (v) => !v.times?.some((t) => t > now - HOUR));
+  n += store.prune<{ exp: number }>('docLinks', (v) => v.exp < now);
   return n;
 }
 

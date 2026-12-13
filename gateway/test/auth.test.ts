@@ -140,11 +140,21 @@ describe('вход по паролю', () => {
   });
 
   it('после 5 ошибок номер блокируется на 5 минут', async () => {
-    const { call } = makeApp();
-    for (let i = 0; i < 5; i++) await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'bad' });
-    const locked = await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' });
+    const { call, store } = makeApp();
+    store.set('credentials', `patient:${OTHER_PHONE}`, { phone: OTHER_PHONE, role: 'patient', hash: await hashPassword('own-pass-1'), updatedAt: 0 });
+    for (let i = 0; i < 5; i++) await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'bad' });
+    const locked = await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'own-pass-1' });
     expect(locked.status).toBe(429);
     clock += 5 * 60_000 + 1;
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'own-pass-1' })).status).toBe(200);
+  });
+
+  it('чужие неудачные попытки не блокируют экспертам вход в тестовый аккаунт с демо-паролем', async () => {
+    const { call } = makeApp();
+    for (let i = 0; i < 12; i++) await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'bad' });
+    // Перебор по-прежнему блокируется…
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'bad-again' })).status).toBe(429);
+    // …а верный демо-пароль проходит (кнопка демо-входа блокировку не проверяет вовсе).
     expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(200);
   });
 });
@@ -246,7 +256,14 @@ describe('вход по коду', () => {
 
   it('не больше 3 кодов на номер за 10 минут', async () => {
     const { call } = makeApp();
-    for (let i = 0; i < 3; i++) expect((await call('POST', '/auth/otp', { phone: PATIENT_PHONE })).status).toBe(200);
+    for (let i = 0; i < 3; i++) expect((await call('POST', '/auth/otp', { phone: OTHER_PHONE })).status).toBe(200);
+    expect((await call('POST', '/auth/otp', { phone: OTHER_PHONE })).status).toBe(429);
+  });
+
+  it('тестовый номер: несколько экспертов подряд получают код, лимит только от засорения', async () => {
+    const { call } = makeApp();
+    for (let i = 0; i < 10; i++) expect((await call('POST', '/auth/otp', { phone: PATIENT_PHONE })).status).toBe(200);
+    for (let i = 10; i < 60; i++) await call('POST', '/auth/otp', { phone: PATIENT_PHONE });
     expect((await call('POST', '/auth/otp', { phone: PATIENT_PHONE })).status).toBe(429);
   });
 

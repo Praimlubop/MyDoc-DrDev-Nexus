@@ -12,9 +12,9 @@
  */
 import { Hono } from 'hono';
 import type { AppNotification, BonusAccount, CheckoutRequest, CheckoutResponse, ISODate, Payment, PatientDocument } from '../../../contracts/api.ts';
-import { assertFinanceAccess, ownRows } from '../core/access.ts';
+import { assertFinanceAccess, findOwnAppointment, ownRows } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
-import { signToken, verifyToken } from '../core/crypto.ts';
+import { randomToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
 import type { PatientRecord } from '../core/identity.ts';
 import { KeyedLock } from '../core/lock.ts';
@@ -58,7 +58,7 @@ const almatyToUnix = (s: string | null | undefined): number | null => {
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
 export function financeRoutes(deps: FinanceDeps) {
-  const { registry, sessions, store, secret } = deps;
+  const { registry, sessions, store } = deps;
   const now = deps.now ?? Date.now;
   const r = new Hono<AuthVars>();
   const checkoutLock = new KeyedLock();
@@ -163,9 +163,8 @@ export function financeRoutes(deps: FinanceDeps) {
     const b = (await c.req.json().catch(() => ({}))) as Partial<CheckoutRequest>;
     const appointmentId = Number(b.appointmentId);
     if (!Number.isInteger(appointmentId) || appointmentId <= 0) throw badRequest('Неверный номер записи.');
-    for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
-      const row = (await journalOf(s, tenant, rec.patientId)).find((x) => x.id === appointmentId);
-      if (!row) continue;
+    {
+      const { tenant, rec, row } = await findOwnAppointment(registry, s, appointmentId, (t, pid) => journalOf(s, t, pid), assertFinanceAccess(s));
       if (row.rec_status === 0) throw new GatewayError('CONFLICT', 409, 'Запись отменена — оплачивать нечего.');
       const key = `${tenant.config.id}:${appointmentId}`;
       return checkoutLock.run(key, async () => {
@@ -192,11 +191,13 @@ export function financeRoutes(deps: FinanceDeps) {
         return c.json(envelope(res, { source: 'mock' }));
       });
     }
-    throw notFound('Запись не найдена.');
   });
 
   /* ── Документы ── */
 
+  /** Ссылка на образец — случайный токен; что за документ и чей, знает только шлюз (в URL нет внутренних номеров). */
+  type DocLink = { kind: 'consent' | 'offer'; tenantId: string; patientId: number; branchId: number; sid: string; exp: number };
+  const DOC_LINKS = 'docLinks';
   const docTitle = { consent: 'Согласие на обработку персональных данных', offer: 'Договор на оказание платных медицинских услуг' } as const;
 
   r.get('/patient/documents', sessions.require('patient'), async (c) => {
@@ -222,7 +223,8 @@ export function financeRoutes(deps: FinanceDeps) {
       const docBranch = branchId ?? rec.branchId;
       if (branchId !== undefined && !(await new Catalog(tenant).branches()).some((x) => x.id === branchId)) continue;
       for (const kind of ['consent', 'offer'] as const) {
-        const t = await signToken(secret, { t: 'doc', kind, tenantId: tenant.config.id, patientId: rec.patientId, branchId: docBranch, sid: s.sid, exp: now() + DOC_LINK_TTL_MS });
+        const t = randomToken(24);
+        store.set<DocLink>(DOC_LINKS, t, { kind, tenantId: tenant.config.id, patientId: rec.patientId, branchId: docBranch, sid: s.sid, exp: now() + DOC_LINK_TTL_MS });
         out.push({
           id: `${kind}:${tenant.config.id}:${docBranch}`,
           branchId: docBranch,
@@ -238,11 +240,12 @@ export function financeRoutes(deps: FinanceDeps) {
     return c.json(envelope(out, { source: 'live' }));
   });
 
-  /** Образец документа по подписанной ссылке (открывается в браузере телефона, без заголовка авторизации). */
+  /** Образец документа по одноразово выданной ссылке (открывается в браузере телефона, без заголовка авторизации). */
   r.get('/files/document', async (c) => {
-    const p = await verifyToken<{ t: string; kind: 'consent' | 'offer'; tenantId: string; patientId: number; branchId: number; sid: string; exp: number }>(secret, c.req.query('t') ?? '');
+    const key = c.req.query('t') ?? '';
+    const p = /^[A-Za-z0-9_-]{20,64}$/.test(key) ? store.get<DocLink>(DOC_LINKS, key) : undefined;
     // Ссылка живёт не дольше сессии, в которой выдана: после выхода или смены пароля она не открывается.
-    if (!p || p.t !== 'doc' || p.exp < now() || !Object.hasOwn(docTitle, p.kind) || !sessions.isAlive(p.sid)) throw notFound('Ссылка устарела. Откройте документ в приложении ещё раз.');
+    if (!p || p.exp < now() || !Object.hasOwn(docTitle, p.kind) || !sessions.isAlive(p.sid)) throw notFound('Ссылка устарела. Откройте документ в приложении ещё раз.');
     const tenant = registry.get(p.tenantId);
     if (!tenant) throw notFound('Документ не найден.');
     const [branches, patient] = await Promise.all([

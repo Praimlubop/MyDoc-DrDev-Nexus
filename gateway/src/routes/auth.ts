@@ -50,6 +50,11 @@ const LOCK = { maxFails: 5, lockMs: 5 * 60_000 };
 /** Сколько после входа по коду можно задать пароль без текущего. */
 const FRESH_OTP_MS = 15 * 60_000;
 const OTP = { ttlMs: 5 * 60_000, maxAttempts: 5, maxPerWindow: 3, windowMs: 10 * 60_000 };
+/**
+ * Тестовые номера стенда: код никуда не отправляется (возвращается в ответе), а номер общий для всех экспертов.
+ * Окно в 3 кода заблокировало бы вход остальным, поэтому лимит выше — он защищает только хранилище от засорения.
+ */
+const DEMO_OTP_PER_WINDOW = 60;
 export const BOOKING_TICKET_TTL_MS = 20 * 60_000;
 
 interface Attempts { fails: number; lockedUntil: number; at?: number }
@@ -109,7 +114,10 @@ export function authRoutes(deps: AuthDeps) {
     if (!password) throw badRequest('Введите пароль.');
     const key = `login:${role}:${phone}`;
     return attemptLock.run(key, async () => {
-      checkLock(key);
+      // Общий тестовый аккаунт: демо-пароль опубликован для экспертов, перебирать нечего, а свой пароль на таком
+      // номере задать нельзя. Поэтому чужие неудачные попытки не должны блокировать вход с верным демо-паролем.
+      const demoBypass = isDemoPhone(phone) && !!deps.demoPassword && safeEqual(password, deps.demoPassword);
+      if (!demoBypass) checkLock(key);
 
       const identity = await resolveIdentity(deps.registry, phone);
       const exists = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
@@ -153,7 +161,7 @@ export function authRoutes(deps: AuthDeps) {
 
     const win = store.get<OtpWindow>('otpWindow', phone) ?? { sent: [] };
     win.sent = win.sent.filter((t) => t > now() - OTP.windowMs);
-    if (win.sent.length >= OTP.maxPerWindow) throw tooMany();
+    if (win.sent.length >= (isDemoPhone(phone) ? DEMO_OTP_PER_WINDOW : OTP.maxPerWindow)) throw tooMany();
     win.sent.push(now());
     store.set('otpWindow', phone, win);
 

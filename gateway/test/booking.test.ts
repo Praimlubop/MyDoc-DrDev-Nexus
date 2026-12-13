@@ -317,8 +317,20 @@ describe('запись гостя: личность проверяется до 
     expect(b.json.data.demoPassword).toBeUndefined();
     expect((await call('GET', '/patient/appointments?scope=upcoming', undefined, b.json.data.session.accessToken)).json.data.map((x: any) => x.id)).toContain(a.json.data.appointment.id);
     expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+    // Повторы не множат сессии: сессия из прошлого ответа гаснет, работает только последняя.
+    expect((await call('GET', '/patient/appointments?scope=upcoming', undefined, a.json.data.session.accessToken)).status).toBe(401);
     const c = await call('POST', '/booking/guest', guestBody(ticket, { idempotencyKey: 'key-00000002', timeFrom: '14:00' }));
     expect(c.status).toBe(401);
+    // Человек подтвердил телефон заново (новый билет) — повтор с тем же ключом отдаёт ту же запись, прошлая сессия гаснет.
+    const other = await ticketFor(GUEST, clock + 19 * 60_000);
+    const d = await call('POST', '/booking/guest', guestBody(other));
+    expect(d.json.data.appointment.id).toBe(a.json.data.appointment.id);
+    expect((await call('GET', '/patient/appointments?scope=upcoming', undefined, b.json.data.session.accessToken)).status).toBe(401);
+    expect(writes.filter((w) => w.method === 'POST')).toHaveLength(1);
+    // Без действующего подтверждения телефона ключ повтора сессию не даёт.
+    clock += 21 * 60_000;
+    expect((await call('POST', '/booking/guest', guestBody(ticket))).status).toBe(401);
+    expect((await call('POST', '/booking/guest', { ...guestBody(ticket), bookingTicket: undefined })).status).toBe(401);
   });
 
   it('просроченный или поддельный билет не принимается', async () => {
@@ -604,8 +616,13 @@ describe('платежи, документы, бонусы, оплата и ув
     const html = await ok.text();
     expect(html).toContain('Согласие на обработку персональных данных');
     expect(html).toContain('Образец документа');
+    // В ссылке нет внутренних номеров пациента, клиники и сессии — только случайный токен.
+    const tok = new URL(consent.url).searchParams.get('t')!;
+    expect(tok).toMatch(/^[A-Za-z0-9_-]{20,64}$/);
+    expect(Buffer.from(tok, 'base64url').toString('latin1')).not.toMatch(/patient|tenant|sid/);
     // Подделанная и просроченная ссылки не открываются.
-    expect((await app.request(path.replace(/t=([^.]+)/, 't=eyJ0IjoiZG9jIn0'))).status).toBe(404);
+    expect((await app.request(path.replace(/t=[^&]+/, 't=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'))).status).toBe(404);
+    expect((await app.request(path.replace(/t=[^&]+/, 't=eyJ0IjoiZG9jIn0'))).status).toBe(404);
     clock += 16 * 60_000;
     expect((await app.request(path)).status).toBe(404);
   });
