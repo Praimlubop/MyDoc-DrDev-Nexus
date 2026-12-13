@@ -247,6 +247,8 @@ describe('запись гостя: личность проверяется до 
     expect(post.body).toMatchObject({ cl_need_update: 0, cl_phone: GUEST, cl_iin: IIN_NEW, source: 55, service_ids: '10' });
     const me = await call('GET', '/me', undefined, r.json.data.session.accessToken);
     expect(me.json.data.patient.fullName).toBe('Гостева Анна');
+    // Временный пароль человек не знает (в пилоте он в WhatsApp): для профиля это «пароль ещё не задан».
+    expect(me.json.data.auth.hasPassword).toBe(false);
     const list = await call('GET', '/patient/appointments?scope=upcoming', undefined, r.json.data.session.accessToken);
     expect(list.json.data.map((a: any) => a.id)).toEqual([r.json.data.appointment.id]);
   });
@@ -372,6 +374,24 @@ describe('записи пациента', () => {
     const r = await call('POST', '/patient/appointments', { branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom: '15:00', idempotencyKey: 'key-00000003' }, token);
     expect(r.status).toBe(200);
     expect(writes[0].body.cl_id).toBe(1001);
+  });
+
+  it('запись по шагу плана — на карточку этого шага, а не на первую; чужой, неподтверждённый шаг и другая услуга отклоняются', async () => {
+    patients.push({ ...patients[0], id: 1002, iin: null });
+    const { call, token, store } = await owner();
+    const step = (id: string, patientId: number, status = 'confirmed') => store.set('care_steps', id, { id, tenantId: 'md', patientId, status, match: { serviceId: 10 } });
+    step('st-own', 1002);
+    step('st-draft', 1002, 'suggested');
+    step('st-foreign', 4242);
+    const body = (carePlanStepId: string, key: string, serviceIds = [10]) => ({ branchId: 2, doctorId: 437, serviceIds, day: DAY, timeFrom: '15:00', idempotencyKey: key, carePlanStepId });
+    expect((await call('POST', '/patient/appointments', body('st-foreign', 'key-00000201'), token)).status).toBe(404);
+    expect((await call('POST', '/patient/appointments', body('st-draft', 'key-00000202'), token)).status).toBe(404);
+    expect((await call('POST', '/patient/appointments', body('st-missing', 'key-00000203'), token)).status).toBe(404);
+    expect((await call('POST', '/patient/appointments', body('st-own', 'key-00000204', [11]), token)).status).toBe(400);
+    expect(writes).toEqual([]);
+    const ok = await call('POST', '/patient/appointments', body('st-own', 'key-00000205'), token);
+    expect(ok.status).toBe(200);
+    expect(writes[0].body.cl_id).toBe(1002);
   });
 
   it('повтор с новым ключом на тот же слот (ответ потерялся или другой шлюз) не создаёт вторую запись', async () => {
@@ -601,6 +621,23 @@ describe('платежи, документы, бонусы, оплата и ув
     expect(r.json.data[1]).toMatchObject({ appointmentId: 502, receiptUrl: 'https://consumer.oofd.kz?i=1', source: 'live', tenantId: 'md' });
     expect((await call('GET', '/patient/payments?branchId=19', undefined, token)).json.data).toEqual([]);
     expect((await call('GET', '/patient/payments')).status).toBe(401);
+  });
+
+  it('документы и платежи: несколько карточек на телефоне — у каждой своя карточка, образец на карточку, id без повторов', async () => {
+    patients.push({ ...patients[0], id: 1002, iin: null, fio: 'Второй Пациент' });
+    const { call, token, app } = await owner();
+    const docs = (await call('GET', '/patient/documents?branchId=2', undefined, token)).json.data;
+    const consents = docs.filter((d: any) => d.kind === 'consent');
+    expect(consents.map((d: any) => d.patientId).sort()).toEqual([1001, 1002]);
+    expect(docs.filter((d: any) => d.kind === 'offer')).toHaveLength(2);
+    expect(new Set(docs.map((d: any) => d.id)).size).toBe(docs.length);
+    expect(docs.every((d: any) => d.tenantId === 'md' && typeof d.patientId === 'number')).toBe(true);
+    // Образец открывается с ФИО своей карточки.
+    const second = consents.find((d: any) => d.patientId === 1002);
+    const u = new URL(second.url);
+    expect(await (await app.request(u.pathname + u.search)).text()).toContain('Второй Пациент');
+    const pays = (await call('GET', '/patient/payments?branchId=2', undefined, token)).json.data;
+    expect(pays.every((p: any) => typeof p.patientId === 'number')).toBe(true);
   });
 
   it('документы: свой чек (live) и образцы клиники по подписанной ссылке (local)', async () => {

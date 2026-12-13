@@ -267,7 +267,7 @@ export function authRoutes(deps: AuthDeps) {
       activeRole: s.activeRole,
       patient: s.roles.includes('patient') ? await patientProfile(deps.registry, s.phone) : undefined,
       doctor: s.roles.includes('doctor') ? await doctorProfile(deps.registry, s.doctors) : undefined,
-      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, hasPassword: !!getCredential(store, s.activeRole, s.phone) },
+      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, hasPassword: (() => { const cred = getCredential(store, s.activeRole, s.phone); return !!cred && !cred.temporary; })() },
     };
     return c.json(envelope(me, { source: 'live' }));
   });

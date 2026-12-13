@@ -38,6 +38,17 @@ export function ownPatientRecord(s: SessionRecord, tenantId: string, patientId: 
   return rec;
 }
 
+/**
+ * Карточка для записи по шагу плана: шаг подтверждён врачом и относится к своей карточке.
+ * Иначе 404, как несуществующий шаг: чужой шаг и черновик врача не отличаются от отсутствующего.
+ */
+export function ownCareStepRecord(s: SessionRecord, step: { tenantId: string; patientId: number; status: string } | undefined): PatientRecord {
+  if (s.activeRole !== 'patient') throw wrongRole('patient');
+  const rec = step && step.status === 'confirmed' ? ownPatientRecords(s).find((p) => p.tenantId === step.tenantId && p.patientId === step.patientId) : undefined;
+  if (!rec) throw notFound('Шаг плана не найден.');
+  return rec;
+}
+
 /** Запись принадлежит одной из карточек пациента сессии. */
 export function assertOwnAppointment(s: SessionRecord, tenantId: string, row: Pick<RawJournal, 'patient_id'>): PatientRecord {
   return ownPatientRecord(s, tenantId, row.patient_id);

@@ -25,7 +25,7 @@ import type {
   AlternativesResponse,
   SlotSuggestion,
 } from '../../../contracts/api.ts';
-import { findOwnAppointment, ownPatientRecords } from '../core/access.ts';
+import { findOwnAppointment, ownCareStepRecord, ownPatientRecords } from '../core/access.ts';
 import { getCredential, setCredential, temporaryPassword } from '../core/credentials.ts';
 import { KeyedLock } from '../core/lock.ts';
 import { MyDocError } from '../mydoc/client.ts';
@@ -464,8 +464,18 @@ export function bookingRoutes(deps: BookingDeps) {
     const b = (await c.req.json().catch(() => ({}))) as Partial<CreateAppointmentRequest>;
     const key = parseIdemKey(b.idempotencyKey);
     const slot = await slotBase(b as Required<CreateAppointmentRequest>);
-    // Карточка — только из сессии, в том же подписчике, что и филиал.
-    const rec = ownPatientRecords(s, { tenantId: slot.tenant.config.id })[0];
+    // Карточка — только из сессии, в том же подписчике, что и филиал. Запись по шагу плана — на карточку этого шага
+    // (на одном телефоне бывает несколько карточек: члены семьи, дубли в МИС), а не на первую попавшуюся.
+    let rec: PatientRecord | undefined;
+    if (b.carePlanStepId !== undefined && b.carePlanStepId !== null) {
+      const stepId = typeof b.carePlanStepId === 'string' && b.carePlanStepId.length <= 200 ? b.carePlanStepId : '';
+      const step = stepId ? store.get<{ tenantId: string; patientId: number; status: string; match: { serviceId: number } | null }>('care_steps', stepId) : undefined;
+      rec = ownCareStepRecord(s, step);
+      if (rec.tenantId !== slot.tenant.config.id) throw badRequest('Шаг плана относится к другой клинике.');
+      if (step?.match && !slot.serviceIds.includes(step.match.serviceId)) throw badRequest('Услуга не совпадает с шагом плана.');
+    } else {
+      rec = ownPatientRecords(s, { tenantId: slot.tenant.config.id })[0];
+    }
     if (!rec) throw notFound('В этой клинике у вас пока нет карточки. Запишитесь как новый пациент.');
     const slotKey = `slot:${slot.tenant.config.id}:${rec.patientId}:${slot.body.branch_id}:${slot.body.master_id}:${slot.body.day}:${slot.body.time_from}`;
     return writeLock.run(slotKey, async () => {

@@ -571,6 +571,8 @@ export interface Payment {
   id: number;
   /** Клиника (подписчик): номера филиалов разных клиник могут совпасть. */
   tenantId?: string;
+  /** Карточка пациента: на одном телефоне бывает несколько карточек (семья, дубли в МИС). */
+  patientId?: number;
   branchId: number;
   appointmentId: number | null;
   amount: number;
@@ -608,6 +610,9 @@ export interface BonusAccount {
 
 export interface PatientDocument {
   id: string;
+  tenantId?: string;
+  /** Карточка пациента, к которой относится документ. */
+  patientId?: number;
   branchId: number;
   title: string;
   kind: 'contract' | 'consent' | 'offer' | 'certificate' | 'protocol_pdf' | 'receipt' | 'study_media';
@@ -695,6 +700,7 @@ export const ROUTES = {
   forgetMemory: 'POST /v1/doctor/memory/forget', // {branchId, key} → {forgotten: boolean}
   serviceSearch: 'GET /v1/doctor/services/search?branchId=&q=&stepId=', // ServiceSearchResult; stepId — проверить совместимость с рекомендацией шага
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
+  doctorNotifications: 'GET /v1/doctor/notifications?branchId=', // AppNotification[] (local): запись по шагу, просрочка без записи, неподписанный черновик
   clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
 
   // Служебное

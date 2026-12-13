@@ -108,6 +108,7 @@ export function financeRoutes(deps: FinanceDeps) {
         out.push({
           id: p.id,
           tenantId: tenant.config.id,
+          patientId: rec.patientId,
           branchId: p.branch_id,
           appointmentId: p.record_id || null,
           amount: Math.abs(Number(p.money) || 0),
@@ -121,7 +122,7 @@ export function financeRoutes(deps: FinanceDeps) {
       // Оплаты-имитации из приложения тоже видны в истории — с меткой «Имитация».
       for (const m of store.values<MockPayment>(MOCK_PAYMENTS)) {
         if (m.tenantId !== tenant.config.id || m.patientId !== rec.patientId || (branchId !== undefined && m.branchId !== branchId)) continue;
-        out.push({ id: -m.appointmentId, tenantId: m.tenantId, branchId: m.branchId, appointmentId: m.appointmentId, amount: m.amount, date: isoDay(Math.floor(Date.parse(m.paidAt!) / 1000)), kind: 'income', hasReceipt: false, receiptUrl: null, source: 'mock' });
+        out.push({ id: -m.appointmentId, tenantId: m.tenantId, patientId: m.patientId, branchId: m.branchId, appointmentId: m.appointmentId, amount: m.amount, date: isoDay(Math.floor(Date.parse(m.paidAt!) / 1000)), kind: 'income', hasReceipt: false, receiptUrl: null, source: 'mock' });
       }
     }
     out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
@@ -203,13 +204,19 @@ export function financeRoutes(deps: FinanceDeps) {
   r.get('/patient/documents', sessions.require('patient'), async (c) => {
     const s = sessionOf(c);
     const branchId = parseBranch(c.req.query('branchId'));
-    const origin = new URL(c.req.url).origin;
+    // За резервным туннелем шлюз слушает http://localhost; адрес для телефона — публичный, со схемой из X-Forwarded-Proto.
+    const reqUrl = new URL(c.req.url);
+    const origin = `${c.req.header('x-forwarded-proto') === 'https' ? 'https:' : reqUrl.protocol}//${reqUrl.host}`;
     const out: PatientDocument[] = [];
+    // Образец документа — один на карточку в филиале: ФИО в образце берётся из этой карточки (на одном телефоне — семья).
+    const samples = new Set<string>();
     for (const { tenant, rec } of tenantsOf(assertFinanceAccess(s))) {
       for (const ch of await checksOf(s, tenant, rec.patientId)) {
         if (branchId !== undefined && ch.branch_id !== branchId) continue;
         out.push({
           id: `receipt:${tenant.config.id}:${ch.id}`,
+          tenantId: tenant.config.id,
+          patientId: rec.patientId,
           branchId: ch.branch_id,
           title: ch.type === 3 ? `Чек возврата${ch.number ? ` № ${ch.number}` : ''}` : `Кассовый чек${ch.number ? ` № ${ch.number}` : ''}`,
           kind: 'receipt',
@@ -222,11 +229,16 @@ export function financeRoutes(deps: FinanceDeps) {
       // Образцы документов клиники — в филиале карточки (или в запрошенном филиале той же клиники).
       const docBranch = branchId ?? rec.branchId;
       if (branchId !== undefined && !(await new Catalog(tenant).branches()).some((x) => x.id === branchId)) continue;
+      const sampleKey = `${tenant.config.id}:${docBranch}:${rec.patientId}`;
+      if (samples.has(sampleKey)) continue;
+      samples.add(sampleKey);
       for (const kind of ['consent', 'offer'] as const) {
         const t = randomToken(24);
         store.set<DocLink>(DOC_LINKS, t, { kind, tenantId: tenant.config.id, patientId: rec.patientId, branchId: docBranch, sid: s.sid, exp: now() + DOC_LINK_TTL_MS });
         out.push({
-          id: `${kind}:${tenant.config.id}:${docBranch}`,
+          id: `${kind}:${sampleKey}`,
+          tenantId: tenant.config.id,
+          patientId: rec.patientId,
           branchId: docBranch,
           title: docTitle[kind],
           kind,
