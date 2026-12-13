@@ -48,7 +48,7 @@ export interface ExtractContext {
 }
 
 /** Версия правил разбора. Меняется при каждой правке правил; по ней видно, какой движок развёрнут и на какой версии мерили слепые наборы. */
-export const ENGINE_VERSION = 'rules-2026.12.13-h7.3-compat';
+export const ENGINE_VERSION = 'rules-2026.12.13-h7.4-cond';
 
 /* ───────────── Текст ───────────── */
 

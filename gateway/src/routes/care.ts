@@ -16,7 +16,8 @@ import type { AppNotification, CareGapRow, CareStep, ClinicMetric, DoctorMemoryE
 import { assertCareRelation, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { badRequest, envelope, notFound } from '../core/http.ts';
-import type { DoctorRecord } from '../core/identity.ts';
+import { findPatients, type DoctorRecord } from '../core/identity.ts';
+import { DEMO_KEEP, activeDemoProtocolId, demoProtocol, isDemoProtocolId } from '../care/demo-case.ts';
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
@@ -24,7 +25,7 @@ import { analyzeSteps, extractSteps, normalize, queryConcept, serviceGuard, spec
 import { forgetChoice, listMemory, lookupMemory, memoryKey, recordChoice, type MemoryActor } from '../care/memory.ts';
 import { SEMANTIC_POLICY, SemanticSearch } from '../care/semantic.ts';
 import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
-import { LOCAL_PROTOCOLS, linkAppointment, parseProtocolId, patientJournal, type LocalProtocol } from './protocols.ts';
+import { LOCAL_PROTOCOLS, linkAppointment, parseProtocolId, patientJournal, publicProtocol, type LocalProtocol } from './protocols.ts';
 
 export const CARE_STEPS = 'care_steps';
 
@@ -57,6 +58,8 @@ export interface CareDeps {
   /** Поиск услуги по смыслу (BGE-M3). Без него — правила, память и поиск по словам. */
   semantic?: SemanticSearch | null;
   now?: () => number;
+  /** Телефон демо-аккаунта пациента (только DEMO_MODE): к нему привязывается демонстрационный приём Nexus. */
+  demoPatientPhone?: string;
 }
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -531,6 +534,9 @@ export function careRoutes(deps: CareDeps) {
       const steps = store
         .values<StoredStep>(CARE_STEPS)
         .filter((x) => x.tenantId === rec.tenantId && x.patientId === rec.patientId && x.status === 'confirmed' && (branchId === undefined || x.branchId === branchId));
+      // Демо-пациент общий для экспертов: показываем шаги только одного демонстрационного случая.
+      const demo = activeDemoProtocolId(store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => p.tenantId === rec.tenantId && p.patientId === rec.patientId), steps);
+      for (let i = steps.length - 1; i >= 0; i--) if (isDemoProtocolId(steps[i].protocolId) && steps[i].protocolId !== demo) steps.splice(i, 1);
       if (steps.length === 0) continue;
       const journal = await patientJournal(tenant, rec.patientId);
       for (const st of steps) out.push({ ...publicStep(st), ...liveStatus(st, journal, now()) });
@@ -681,6 +687,43 @@ export function careRoutes(deps: CareDeps) {
       { key: 'admin_hours', label: 'Время администратора', value: Math.round((matchedConfirmed.length * ADMIN_MIN_PER_STEP) / 6) / 10, unit: 'ч', basis: 'estimate', formula: `Шаги с подобранной услугой × ${ADMIN_MIN_PER_STEP} мин (найти рекомендацию в протоколе, подобрать услугу и срок). Норматив — гипотеза для пилота.` },
     ];
     return c.json(envelope(metrics, { source: 'local', tenantId: tenant.config.id, branchId }));
+  });
+
+  /**
+   * Демонстрационный приём Nexus (только демо-вход врача на тестовом стенде).
+   * Создаёт подписанный протокол с синтетическим текстом для демо-аккаунта пациента. В MyDoc ничего не пишет.
+   * Разбор, правка и подтверждение — обычными маршрутами: эксперт проходит тот же путь, что и врач.
+   */
+  const demoKey = (p: Protocol) => `${p.tenantId}:${p.id}`;
+  // Карточки демо-пациента: один поиск в MyDoc на 10 минут, чтобы частые нажатия не занимали общую очередь запросов к МИС.
+  let demoPatients: { at: number; list: Awaited<ReturnType<typeof findPatients>> } | null = null;
+  const demoPatientRecords = async (phone: string) => {
+    if (!demoPatients || now() - demoPatients.at > 600_000) demoPatients = { at: now(), list: await findPatients(registry, phone) };
+    return demoPatients.list;
+  };
+  r.post('/doctor/demo-case', sessions.require('doctor'), async (c) => {
+    const s = sessionOf(c);
+    const body = (await c.req.json().catch(() => null)) as { branchId?: unknown } | null;
+    const { doctor, tenant } = doctorInBranch(s, Number(body?.branchId));
+    if (!s.demo || !deps.demoPatientPhone || !tenant.config.testStand) throw notFound('Демонстрационный приём доступен только при демо-входе на тестовом стенде.');
+    const records = (await demoPatientRecords(deps.demoPatientPhone)).filter((p) => p.tenantId === tenant.config.id);
+    const branchId = Number(body?.branchId);
+    const patient = records.find((p) => p.branchId === branchId);
+    if (!patient) throw notFound('У демо-пациента нет карточки в этом филиале. Выберите другой филиал.');
+    const stamp = new Date(now()).toISOString();
+    const names = await new Catalog(tenant).resolvers();
+    const protocol = demoProtocol({
+      uuid: crypto.randomUUID(), tenantId: tenant.config.id, branchId, patientId: patient.patientId,
+      doctorId: doctor.userId, doctorName: names.doctorName(doctor.userId), stamp,
+    });
+    store.set(LOCAL_PROTOCOLS, demoKey(protocol), protocol);
+    // Храним несколько последних случаев: остальные удаляем вместе с шагами, чтобы маршрут демо-пациента не разрастался.
+    const demos = store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => isDemoProtocolId(p.id)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    for (const old of demos.slice(DEMO_KEEP)) {
+      store.prune<StoredStep>(CARE_STEPS, (st) => st.protocolId === old.id);
+      store.delete(LOCAL_PROTOCOLS, demoKey(old));
+    }
+    return c.json(envelope(publicProtocol(protocol), { source: 'local', tenantId: tenant.config.id, branchId }));
   });
 
   return r;

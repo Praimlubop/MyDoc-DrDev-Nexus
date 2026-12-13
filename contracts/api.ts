@@ -410,6 +410,8 @@ export interface Protocol {
   source: DataSource;
   /** Для local: отправлен ли в МИС. Всегда false, пока нет метода. */
   syncedToMis: boolean;
+  /** Демонстрационный случай Nexus с синтетическим текстом (только демо-вход на тестовом стенде). */
+  demo?: boolean;
 }
 
 export interface ProtocolTemplate {
@@ -700,6 +702,7 @@ export const ROUTES = {
   confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null, condition?: string|null}]} → CareStep[]; condition: null — врач явно снял условие
   doctorMemory: 'GET /v1/doctor/memory?branchId=', // DoctorMemoryEntry[] — личная память выбора услуг (в демо — только эта сессия)
   forgetMemory: 'POST /v1/doctor/memory/forget', // {branchId, key} → {forgotten: boolean}
+  demoCase: 'POST /v1/doctor/demo-case', // { branchId } → Protocol (demo: true) — демонстрационный приём Nexus, только демо-вход врача
   serviceSearch: 'GET /v1/doctor/services/search?branchId=&q=&stepId=', // ServiceSearchResult; stepId — проверить совместимость с рекомендацией шага
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
   doctorNotifications: 'GET /v1/doctor/notifications?branchId=', // AppNotification[] (local): запись по шагу, просрочка без записи, неподписанный черновик

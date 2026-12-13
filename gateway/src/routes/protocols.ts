@@ -23,6 +23,7 @@ import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
 import { ALMATY_OFFSET_SEC, mapSeeing, type RawJournal, type RawSeeing } from '../mydoc/mappers.ts';
+import { activeDemoProtocolId, isDemoProtocolId } from '../care/demo-case.ts';
 
 export interface ProtocolDeps {
   registry: TenantRegistry;
@@ -145,7 +146,9 @@ export interface LocalProtocol extends Protocol {
 export const localProtocolKey = (tenantId: string, appointmentId: number) => `${tenantId}:${appointmentId}`;
 
 export function localProtocolsOfPatient(store: Store, tenantId: string, patientId: number): LocalProtocol[] {
-  return store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => p.tenantId === tenantId && p.patientId === patientId);
+  const own = store.values<LocalProtocol>(LOCAL_PROTOCOLS).filter((p) => p.tenantId === tenantId && p.patientId === patientId);
+  const active = activeDemoProtocolId(own, store.values<{ protocolId: string; status: string; decidedAt?: string }>('care_steps'));
+  return own.filter((p) => !isDemoProtocolId(p.id) || p.id === active);
 }
 
 const MAX_FIELD = 4000;
