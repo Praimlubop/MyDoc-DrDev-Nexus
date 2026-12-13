@@ -38,7 +38,7 @@
 Приложение на Expo SDK 58.
 
 - **iPhone:** установите Expo Go из App Store и откройте `exps://mydoc-care-app.praimlubop.workers.dev/stable` (QR и пошаговая инструкция — [distribution/expo-go/EXPERTS.md](distribution/expo-go/EXPERTS.md)). Компьютер разработчика и аккаунт Expo не нужны: сборку раздаёт статический Worker на Cloudflare.
-- **Android:** установочный файл APK по ссылке из материалов сдачи.
+- **Android:** установочный файл APK — в [релизе android-9a99821](https://github.com/Praimlubop/MyDoc-DrDev-Nexus/releases/tag/android-9a99821) этого репозитория ([прямая ссылка на APK](https://github.com/Praimlubop/MyDoc-DrDev-Nexus/releases/download/android-9a99821/MyDoc-Care-Android-9a99821-arm64.apk), arm64, 15 МБ). Разрешите установку из неизвестных источников.
 
 На экране входа есть блок «Проверка для жюри» с кнопками «Войти как пациент» и «Войти как врач»: они открывают тестовые аккаунты стенда MyDoc без пароля. Демо-вход работает только на тестовом стенде и только для этих аккаунтов.
 
