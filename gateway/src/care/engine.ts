@@ -48,7 +48,7 @@ export interface ExtractContext {
 }
 
 /** Версия правил разбора. Меняется при каждой правке правил; по ней видно, какой движок развёрнут и на какой версии мерили слепые наборы. */
-export const ENGINE_VERSION = 'rules-2026.12.13-h6-context';
+export const ENGINE_VERSION = 'rules-2026.12.13-h7-match';
 
 /* ───────────── Текст ───────────── */
 
@@ -64,6 +64,12 @@ const ABBR: Array<[RegExp, string]> = [
   [word('ультразвуков\\p{L}* (исследовани|диагностик)\\p{L}*'), 'узи'],
   [word('магнитно[- ]?резонансн\\p{L}* (томограф|исследовани)\\p{L}*'), 'мрт'],
   [word('компьютерн\\p{L}* томограф\\p{L}*'), 'кт'],
+  // «ФГС», «ЭГДС» — та же гастроскопия.
+  // «Сахар крови» — глюкоза; «околоносовые пазухи» — придаточные.
+  [word('сахар\\p{L}* (в )?крови|кровь на сахар|сахар натощак'), 'глюкоза крови'],
+  [word('околоносов\\p{L}* пазух\\p{L}*'), 'придаточных пазух носа'],
+  [word('бца'), 'брахиоцефальных артерий'],
+  [word('фгс|эгдс|гастроскопи\\p{L}*'), 'фгдс'],
   [word('электроэнцефалограф\\p{L}*'), 'ээг'],
   [word('р-гр\\.?|рентгеногр\\.?|r-гр\\.?'), 'рентгенография'],
   [word('ппн'), 'придаточных пазух носа'],
@@ -82,7 +88,7 @@ const ABBR: Array<[RegExp, string]> = [
   [word('бхс'), 'биохимический скрининг'],
   [word('кон-?ция|конс\\.?|консульт\\.?'), 'консультация'],
   [word('узи'), 'узи'],
-  [word('уздг|уздс|дуплекс\\p{L}*'), 'узи сосудов'],
+  [word('уздг|уздс|дуплекс\\p{L}*'), 'уздг узи сосудов'],
   [word('экг'), 'экг'],
   [word('эхо-?кг'), 'эхокардиография'],
   [word('впч'), 'впч'],
@@ -127,8 +133,12 @@ const ABBR: Array<[RegExp, string]> = [
  * отличающееся от словарного на одну букву (на две — от 10 букв), заменяем словарным. Короткие слова не трогаем:
  * там одна буква меняет смысл.
  */
-const VOCAB = ['консультация', 'консультацию', 'консультации', 'натощак', 'хеликобактер', 'гастроэнтеролога', 'гастроэнтеролог', 'эндокринолога', 'эндокринолог', 'кардиолога', 'невролога', 'офтальмолога', 'оториноларинголога', 'дерматолога', 'ревматолога', 'пульмонолога', 'аллерголога', 'травматолога', 'гинеколога', 'терапевта', 'педиатра', 'нейрохирурга', 'инфекциониста', 'гематолога', 'нефролога', 'маммолога', 'флеболога', 'фтизиатра', 'рентгенография', 'флюорография', 'эхокардиография', 'маммография', 'колоноскопия', 'гастроскопия', 'спирометрия', 'денситометрия', 'биохимический', 'коагулограмма', 'липидограмма', 'электролиты', 'кальцитонин', 'ферритин', 'гемоглобин', 'повторный', 'повторно', 'контрольный'];
+const VOCAB = ['кольпоскопия', 'кольпоскопию', 'кольпоскопии', 'колоноскопию', 'колоноскопии', 'консультация', 'консультацию', 'консультации', 'натощак', 'хеликобактер', 'гастроэнтеролога', 'гастроэнтеролог', 'эндокринолога', 'эндокринолог', 'кардиолога', 'невролога', 'офтальмолога', 'оториноларинголога', 'дерматолога', 'ревматолога', 'пульмонолога', 'аллерголога', 'травматолога', 'гинеколога', 'терапевта', 'педиатра', 'нейрохирурга', 'инфекциониста', 'гематолога', 'нефролога', 'маммолога', 'флеболога', 'фтизиатра', 'рентгенография', 'флюорография', 'эхокардиография', 'маммография', 'колоноскопия', 'гастроскопия', 'спирометрия', 'денситометрия', 'биохимический', 'коагулограмма', 'липидограмма', 'электролиты', 'кальцитонин', 'ферритин', 'гемоглобин', 'повторный', 'повторно', 'контрольный'];
 const typoCache = new Map<string, string>();
+/** Словарь для опечаток: ручной список + длинные слова из названий концептов («эхокардиография», «спирография», «щитовидной»). */
+let vocabCache: string[] | null = null;
+const vocabAll = (): string[] =>
+  (vocabCache ??= [...new Set([...VOCAB, ...CONCEPTS.flatMap((c) => c.title.toLowerCase().replace(/ё/g, 'е').split(/[^\p{L}]+/u)).filter((w) => w.length >= 8)])]);
 function lev(a: string, b: string, max: number): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -149,10 +159,11 @@ function fixTypo(w: string): string {
   const hit = typoCache.get(w);
   if (hit !== undefined) return hit;
   let out = w;
-  if (!VOCAB.includes(w)) {
+  const vocab = vocabAll();
+  if (!vocab.includes(w)) {
     const max = w.length >= 10 ? 2 : 1;
     // Совпадение начала обязательно: «кардиолога» не превратится в «гинеколога».
-    const scored = VOCAB.filter((v) => v.slice(0, 3) === w.slice(0, 3)).map((v) => [v, lev(w, v, max)] as const).filter(([, d]) => d <= max);
+    const scored = vocab.filter((v) => v.slice(0, 3) === w.slice(0, 3)).map((v) => [v, lev(w, v, max)] as const).filter(([, d]) => d <= max);
     const best = Math.min(...scored.map(([, d]) => d));
     const cand = scored.filter(([, d]) => d === best).map(([v]) => v);
     // Несколько равных — только формы одного слова («гастроэнтеролог», «гастроэнтеролога»): берём ближайшую по длине.
@@ -244,6 +255,7 @@ const SPECIALTIES: Array<[string, string]> = [
 
 const CONCEPTS: Concept[] = [
   // Обследования
+  { id: 'us_trus', kind: 'diagnostic', title: 'ТРУЗИ предстательной железы', text: /(?<!\p{L})трузи(?!\p{L})|трансректальн\p{L}*/u, service: /(?<!\p{L})трузи(?!\p{L})|трансректал/u },
   { id: 'us_pelvis', kind: 'diagnostic', title: 'УЗИ органов малого таза', text: /узи.*малого таза|малого таза.*узи|трансвагин/u, service: /узи.*малого таза/u },
   { id: 'us_abdomen', kind: 'diagnostic', title: 'УЗИ органов брюшной полости', text: /узи.*брюшн|брюшн.*узи/u, service: /узи.*брюшн/u },
   { id: 'us_adrenal', kind: 'diagnostic', title: 'УЗИ надпочечников', text: /надпочечн/u, service: /надпочечн/u },
@@ -254,8 +266,8 @@ const CONCEPTS: Concept[] = [
   { id: 'screening', kind: 'diagnostic', title: 'Скрининговое УЗИ при беременности', text: /скрининг(?!.*биохим)(?<!биохимический скрининг)/u, service: /скрининг/u },
   { id: 'echo', kind: 'diagnostic', title: 'Эхокардиография', text: /эхокардиограф/u, service: /эхокардиограф|эхо ?кг/u },
   { id: 'holter', kind: 'diagnostic', title: 'Холтеровское мониторирование ЭКГ', text: /холтер/u, service: /холтер/u },
-  { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен|артериальн\p{L}* давлен)/u, service: /смад|мониторирование ад|давлени/u },
-  { id: 'eeg', kind: 'diagnostic', title: 'ЭЭГ', text: /(?<!\p{L})ээг(?!\p{L})|электроэнцефалограф/u, service: /ээг|электроэнцефал/u },
+  { id: 'abpm', kind: 'diagnostic', title: 'Суточное мониторирование АД (СМАД)', text: /(?<!\p{L})смад(?!\p{L})|суточн\p{L}* мониторир\p{L}* (ад|давлен|артериальн\p{L}* давлен)/u, service: /смад|мониторир\p{L}* (ад|артериальн)|артериальн\p{L}* давлен/u },
+  { id: 'eeg', kind: 'diagnostic', title: 'ЭЭГ', text: /(?<!\p{L})ээг(?!\p{L})|электроэнцефалогра[фм]/u, service: /ээг|электроэнцефал/u },
   { id: 'oct', kind: 'diagnostic', title: 'ОКТ', text: /(?<!\p{L})окт(?!\p{L})|когерентн\p{L}* томограф/u, service: /(?<!\p{L})окт(?!\p{L})|когерентн/u },
   { id: 'perimetry', kind: 'diagnostic', title: 'Периметрия', text: /периметри/u, service: /периметри/u },
   { id: 'audio', kind: 'diagnostic', title: 'Аудиометрия', text: /аудиометр|аудиограм/u, service: /аудиометр/u },
@@ -273,7 +285,8 @@ const CONCEPTS: Concept[] = [
   { id: 'ct', kind: 'diagnostic', title: 'КТ', text: /(?<!\p{L})кт(?!\p{L})|компьютерн\p{L}* томограф/u, service: /(?<!\p{L})кт(?!\p{L})|компьютерн/u },
   { id: 'mri', kind: 'diagnostic', title: 'МРТ', text: /(?<!\p{L})мрт(?!\p{L})|магнитно/u, service: /мрт|магнитно/u },
   { id: 'fluoro', kind: 'diagnostic', title: 'Флюорография', text: /флюорограф/u, service: /фл[юу]\p{L}{0,2}рограф/u },
-  { id: 'xray', kind: 'diagnostic', title: 'Рентгенография', text: /рентген|прицельн\p{L}* снимок/u, service: /рентген/u },
+  // Услуга — сама рентгенография или рентгеноскопия; «рентгеновская денситометрия», «рентгеновская маммография» — другие исследования.
+  { id: 'xray', kind: 'diagnostic', title: 'Рентгенография', text: /рентген|прицельн\p{L}* снимок/u, service: /рентгенограф|рентгеноскоп|(?<!\p{L})рентген(?!\p{L})|(?<!\p{L})р гр(?!\p{L})|снимок|снимк/u },
   { id: 'mammo', kind: 'diagnostic', title: 'Маммография', text: /маммограф/u, service: /маммограф/u },
   { id: 'colpo', kind: 'diagnostic', title: 'Кольпоскопия', text: /кольпоскоп/u, service: /кольпоскоп/u },
   { id: 'stress', kind: 'diagnostic', title: 'Нагрузочный тест', text: /тредмил|велоэргометр|(?<!\p{L})вэм(?!\p{L})|стресс эхо|нагрузочн\p{L}* (тест|проб)/u, service: /тредмил|велоэргометр|нагрузочн/u },
@@ -291,6 +304,8 @@ const CONCEPTS: Concept[] = [
   { id: 'lab_lh', kind: 'lab', title: 'Анализ на ЛГ', text: /(?<!\p{L})лг(?!\p{L})|лютеинизир/u, service: /(?<!\p{L})лг(?!\p{L})|лютеинизир/u },
   { id: 'lab_hpv', kind: 'lab', title: 'Мазок на ВПЧ', text: /(?<!\p{L})впч(?!\p{L})|папиллом/u, service: /(?<!\p{L})впч(?!\p{L})|папиллом/u },
   { id: 'lab_cyto', kind: 'lab', title: 'Мазок на цитологию', text: /цитолог/u, service: /цитолог/u },
+  { id: 'lab_atpo', kind: 'lab', title: 'Антитела к ТПО', text: /антител\p{L}* к (тпо|тиреопероксидаз\p{L}*)|(?<!\p{L})(ат ?тпо|тпо)(?!\p{L})|тиреопероксидаз/u, service: /(?<!\p{L})тпо(?!\p{L})|тиреопероксид/u },
+  { id: 'lab_iron', kind: 'lab', title: 'Железо сывороточное', text: /сывороточн\p{L}* желез|желез[оа] сыворот|(?<!\p{L})железо(?!\p{L})|(?<!\p{L})ожсс(?!\p{L})|трансферрин/u, service: /желез[оа]|ожсс|трансферрин/u },
   { id: 'lab_tsh', kind: 'lab', title: 'ТТГ', text: /(?<!\p{L})ттг(?!\p{L})|тиреотроп/u, service: /(?<!\p{L})ттг(?!\p{L})|тиреотроп/u },
   { id: 'lab_t4', kind: 'lab', title: 'Т4 свободный', text: /(?<!\p{L})т4(?!\p{L})|свободн\p{L}* тироксин/u, service: /(?<!\p{L})т4(?!\p{L})|тироксин/u },
   { id: 'lab_thyroid', kind: 'lab', title: 'Гормоны щитовидной железы', text: /гормон\p{L}* щитовидн/u, service: /гормон\p{L}* щитовидн/u },
@@ -307,12 +322,13 @@ const CONCEPTS: Concept[] = [
   { id: 'lab_hormones', kind: 'lab', title: 'Гормоны', text: /(?<!\p{L})фсг(?!\p{L})|пролактин|эстрадиол|прогестерон|тестостерон|кортизол|альдостерон|(?<!\p{L})ренин|инсулин|(?<!\p{L})амг(?!\p{L})|антимюллер|дгэа|papp ?a|кальцитонин\p{L}*|паратгормон\p{L}*|(?<!\p{L})птг(?!\p{L})/u, service: /фсг|пролактин|эстрадиол|прогестерон|тестостерон|кортизол|альдостерон|ренин|инсулин|амг|кальцитонин|паратгормон/u },
   { id: 'lab_coag', kind: 'lab', title: 'Свёртываемость крови', text: /(?<!\p{L})(мно|ачтв|пти|протромбин\p{L}*|коагулограм\p{L}*|фибриноген\p{L}*|д ?димер\p{L}*)(?!\p{L})/u, service: /мно|ачтв|протромбин|коагулограм|фибриноген|димер/u },
   { id: 'lab_inflam', kind: 'lab', title: 'Маркеры воспаления', text: /(?<!\p{L})срб(?!\p{L})|с реактивн|ревмо\p{L}*|ревматоидн\p{L}* фактор|(?<!\p{L})асло?(?!\p{L})|прокальцитон|д димер/u, service: /срб|реактивн|ревмо|асл|прокальцитон|димер/u },
+  // Хеликобактер раньше анализа кала: «кал на антиген H. pylori» — это тест на хеликобактер.
+  { id: 'lab_hpylori', kind: 'lab', title: 'Тест на хеликобактер', text: /хеликобакт|h ?pylori|пилори|уреазн\p{L}* тест|дыхательн\p{L}* тест/u, service: /хеликобакт|pylori|пилори|уреазн|дыхательн/u },
   { id: 'lab_stool', kind: 'lab', title: 'Анализ кала', text: /(?<!\p{L})кал[аь]?(?!\p{L})|копрограм|яйц\p{L}* глист|(?<!\p{L})я г(?!\p{L})|соскоб|энтеробиоз|скрыт\p{L}* кров/u, service: /кал|копрограм|глист|соскоб|энтеробиоз/u },
   { id: 'lab_allergy', kind: 'lab', title: 'Аллергодиагностика (IgE)', text: /(?<!\p{L})ige(?!\p{L})|иммуноглобулин\p{L}* e(?!\p{L})|аллергопанел|аллергопроб/u, service: /ige|аллерг/u },
   { id: 'lab_tumor', kind: 'lab', title: 'Онкомаркеры', text: /онкомаркер|(?<!\p{L})(са|ca) ?(125|15 3|19 9)|(?<!\p{L})рэа(?!\p{L})|(?<!\p{L})he ?4(?!\d)|(?<!\p{L})пса(?!\p{L})/u, service: /онкомаркер|125|рэа|пса/u },
   { id: 'lab_sputum', kind: 'lab', title: 'Анализ мокроты', text: /мокрот/u, service: /мокрот/u },
   { id: 'lab_infect', kind: 'lab', title: 'Анализы на инфекции', text: /(?<!\p{L})(вич|rw|hbsag|hcv|hbv)(?!\p{L})|гепатит\p{L}* [bcвс]|сифилис|маркер\p{L}* гепатит/u, service: /вич|rw|hbsag|hcv|гепатит|сифилис/u },
-  { id: 'lab_hpylori', kind: 'lab', title: 'Тест на хеликобактер', text: /хеликобакт|h ?pylori|пилори|уреазн\p{L}* тест|дыхательн\p{L}* тест/u, service: /хеликобакт|pylori|пилори|уреазн|дыхательн/u },
   { id: 'lab_ifa', kind: 'lab', title: 'Анализ на паразитов (ИФА)', text: /(?<!\p{L})ифа(?!\p{L})|описторх|лямбл|токс[оа]кар|аскарид/u, service: /ифа|описторх|лямбл|паразит/u },
   { id: 'lab_flora', kind: 'lab', title: 'Мазок на флору', text: /мазок на флору|мазка на флору|(?<!\p{L})флор\p{L}*|(?<!\p{L})пцр(?!\p{L})|иппп/u, service: /флор|пцр|иппп/u },
   { id: 'lab_smear', kind: 'lab', title: 'Мазок', text: /мазок|мазка/u, service: /мазок|мазка/u },
@@ -543,6 +559,8 @@ export function sentences(text: string): string[] {
     // Диктовка: «точка», «запятая» словами.
     .replace(/\s+точка(?=\s|$)/giu, '.')
     .replace(/\s+запятая(?=\s|$)/giu, ',')
+    // Род микроорганизма: «H. pylori», «E. coli» — не конец предложения. «38,5 °C. Актив…» — конец (дальше заглавная).
+    .replace(/(?<!\p{L})([A-Z])\.\s+(?=[a-z]{3,})/gu, '$1.')
     // Перенос слова через строку: «Колоно-\nскопия».
     .replace(/(\p{L})-\s*\r?\n\s*(\p{Ll})/gu, '$1$2');
   for (const line of dictated.split(/\r?\n+/)) {
@@ -619,6 +637,15 @@ function splitAnd(item: string): string[] {
 
 function conceptOf(norm: string): Concept | null {
   return CONCEPTS.find((c) => c.text.test(norm)) ?? null;
+}
+
+/**
+ * Вид шага распознан точно (есть шаблон услуги, приём специалиста, повторный приём). Если такой услуги в прайсе нет,
+ * подставлять «похожую по смыслу» нельзя: рентгенография лёгких — не денситометрия, даже если обе «рентгеновские».
+ */
+export function specificConcept(id: string): boolean {
+  if (id.startsWith('consult:') || id === 'follow_up' || id === 'screening') return true;
+  return !!CONCEPTS.find((c) => c.id === id)?.service;
 }
 
 /** Все специальности пункта, составные раньше простых: «сосудистого хирурга» — одна, а не две. */
@@ -731,10 +758,15 @@ function slots(text: string, name: string): { onlyText: string[]; onlyName: stri
  */
 function conflicts(text: string, service: Service, strict: boolean): boolean {
   // «Пояснично-крестцовый отдел» — это позвоночник, даже если слово не написано.
-  const implied = /(шейн|поясн|крестц|грудн)\p{L}*\s+отдел/u.test(normalize(text)) ? `${text} позвоночника` : text;
+  const t0 = /(шейн|поясн|крестц|грудн)\p{L}*\s+отдел/u.test(normalize(text)) ? `${text} позвоночника` : text;
+  // ТРУЗИ — всегда предстательная железа.
+  const implied = /(?<!\p{L})трузи(?!\p{L})/u.test(normalize(t0)) ? `${t0} предстательной железы простаты` : t0;
   const { onlyText, onlyName } = slots(implied, service.name);
   const nameSlot = onlyName.some((w) => SLOT.test(w));
-  return (nameSlot && (strict || onlyText.some((w) => SLOT.test(w)))) || mustDiffer(text, service.name);
+  if (nameSlot && onlyText.some((w) => SLOT.test(w))) return true;
+  // Строгая проверка — без пояснений в скобках: «Эхокардиография (ЭхоКГ, УЗИ сердца)» не требует слова «сердце» в тексте.
+  if (strict && slots(implied, service.name.replace(/\([^)]*\)/gu, ' ')).onlyName.some((w) => SLOT.test(w))) return true;
+  return mustDiffer(text, service.name);
 }
 
 /**
@@ -762,9 +794,11 @@ function mustDiffer(text: string, name: string): boolean {
       .map((m) => mustTag(m[1]))
       .filter(Boolean) as string[],
   );
-  const inName = new Set(words(n));
+  // «КТ … без контраста» в названии — отрицание: такая услуга не подходит к «КТ с контрастом».
+  const negName = new Set([...n.matchAll(/(?<!\p{L})(?:без|не)\s+(\p{L}+)/gu)].map((m) => mustTag(m[1])).filter(Boolean) as string[]);
+  const inName = new Set(words(n).filter((w) => !negName.has(w)));
   const inText = words(t).filter((w) => !negated.has(w));
-  return inText.some((w) => !inName.has(w)) || [...negated].some((w) => inName.has(w));
+  return inText.some((w) => !inName.has(w)) || [...negated].some((w) => inName.has(w)) || [...negName].some((w) => inText.includes(w));
 }
 
 /** Показатель из текста есть в названии услуги, или услуга — общая биохимическая панель. «Калий» ≠ «Глюкоза крови». */
@@ -781,14 +815,85 @@ function analyteIn(text: string, name: string, concept: Concept): boolean {
 type Picked = { match: ServiceMatch | null; reason?: string; alternatives?: StepDraft['alternatives'] };
 type PickItem = { norm: string; specialty?: string | null; concept?: Concept | null; weeks?: [number, number] };
 
+/**
+ * Конкретные показатели анализов. Если врач назвал показатель, а в прайсе есть отдельная услуга на него, выбираем её,
+ * а не общую панель. Панель («Биохимия базовая») подходит только для показателей, которые в неё входят.
+ * Услуга, в названии которой другой показатель, не подходит («СА-125» ≠ «ПСА», «ферритин» ≠ «липидный профиль»).
+ */
+const ANALYTES: Array<{ id: string; text: RegExp; service: RegExp; panel: boolean }> = [
+  { id: 'ferritin', text: /ферритин/u, service: /ферритин/u, panel: false },
+  { id: 'iron', text: /сывороточн\p{L}* желез|желез[оа] сыворот|(?<!\p{L})железо(?!\p{L})/u, service: /(?<!\p{L})желез[оа](?!\p{L})/u, panel: false },
+  { id: 'vitd', text: /витамин\p{L}* ?(d|д)(?!\p{L})|(?<!\p{L})вит\p{L}* (d|д)(?!\p{L})|25 ?(oh|он)/u, service: /витамин\p{L}* ?(d|д)(?!\p{L})|25 ?(oh|он)/u, panel: false },
+  { id: 'atpo', text: /(?<!\p{L})тпо(?!\p{L})|тиреопероксидаз/u, service: /(?<!\p{L})тпо(?!\p{L})|тиреопероксид/u, panel: false },
+  { id: 'ca125', text: /(?<!\p{L})(са|ca) ?125/u, service: /125/u, panel: false },
+  { id: 'psa', text: /(?<!\p{L})пса(?!\p{L})|простатспециф/u, service: /(?<!\p{L})пса(?!\p{L})|простатспециф/u, panel: false },
+  { id: 'cea', text: /(?<!\p{L})рэа(?!\p{L})/u, service: /(?<!\p{L})рэа(?!\p{L})/u, panel: false },
+  { id: 'ddimer', text: /д ?димер/u, service: /д ?димер/u, panel: false },
+  { id: 'inr', text: /(?<!\p{L})мно(?!\p{L})/u, service: /(?<!\p{L})мно(?!\p{L})|протромбин/u, panel: false },
+  { id: 'coag', text: /коагулограм/u, service: /коагулограм|гемостаз/u, panel: false },
+  { id: 'lipids', text: /липид|(?<!\p{L})хлвп|(?<!\p{L})хлнп|холестерин\p{L}* и фракц/u, service: /липид/u, panel: false },
+  { id: 'crp', text: /(?<!\p{L})срб(?!\p{L})|с ?реактивн/u, service: /(?<!\p{L})срб(?!\p{L})|реактивн/u, panel: false },
+  { id: 'hba1c', text: /гликирован|hba1c/u, service: /гликирован|hba1c/u, panel: false },
+  { id: 'amylase', text: /амилаз|диастаз/u, service: /амилаз|диастаз/u, panel: false },
+  { id: 'glucose', text: /глюкоз(?!амин|отолер)|сахар\p{L}* крови/u, service: /глюкоз(?!амин|отолер)/u, panel: true },
+  { id: 'creatinine', text: /креатинин/u, service: /креатинин/u, panel: true },
+  { id: 'urea', text: /мочевин/u, service: /мочевин/u, panel: true },
+  { id: 'alt', text: /(?<!\p{L})алт(?!\p{L})/u, service: /(?<!\p{L})алт(?!\p{L})/u, panel: true },
+  { id: 'ast', text: /(?<!\p{L})аст(?!\p{L})/u, service: /(?<!\p{L})аст(?!\p{L})/u, panel: true },
+  { id: 'bilirubin', text: /билирубин/u, service: /билирубин/u, panel: true },
+  { id: 'protein', text: /общ\p{L}* бел[ок]/u, service: /общ\p{L}* бел[ок]/u, panel: true },
+  { id: 'cholesterol', text: /холестерин(?!\p{L}* и фракц)/u, service: /холестерин/u, panel: true },
+];
+const PANEL_NAME = /биохими|панел/u;
+const analytesIn = (norm: string) => ANALYTES.filter((a) => a.text.test(norm));
+
+/** Причина, по которой лабораторная услуга не подходит к названным показателям, или null. */
+function analyteGuard(norm: string, serviceName: string): string | null {
+  const said = analytesIn(norm);
+  if (!said.length) return null;
+  const n = normalize(serviceName);
+  if (PANEL_NAME.test(n)) {
+    const outside = said.filter((a) => !a.panel);
+    return outside.length ? `общая панель, а нужен отдельный анализ (${outside.map((a) => a.id).join(', ')}).` : null;
+  }
+  const named = ANALYTES.filter((a) => a.service.test(n));
+  return named.length && !named.some((a) => said.includes(a)) ? 'другой показатель.' : null;
+}
+
+/**
+ * Проверки совместимости услуги с текстом рекомендации — одни для движка, памяти выбора врача и семантического поиска.
+ * strict — уточнение в названии услуги, которого нет в тексте, тоже считаем несовпадением.
+ */
+export function serviceGuard(text: string, service: Service, strict: boolean): string | null {
+  const t = normalize(text);
+  if (mustDiffer(t, service.name)) return 'уточнение не совпадает (детский или взрослый, онлайн или очно, контраст, седация, антиген или антитела).';
+  if (conflicts(t, service, strict)) return 'другая анатомия, материал или возбудитель.';
+  return analyteGuard(t, service.name);
+}
+
 /** Последний рубеж для любого пути подбора: услугу с другим обязательным уточнением не выбираем, а показываем врачу. */
 function pickService(item: PickItem, services: Service[]): Picked {
+  // Врач назвал один конкретный показатель, и в прайсе есть отдельная услуга на него — выбираем её раньше панели.
+  if (item.concept?.kind === 'lab') {
+    const said = analytesIn(item.norm);
+    if (said.length === 1) {
+      const own = services.filter((s) => s.online !== false && !REMOTE.test(normalize(s.name)) && !PANEL_NAME.test(normalize(s.name)) && said[0].service.test(normalize(s.name)) && !mustDiffer(item.norm, s.name));
+      const asM = (s: Service, confidence: number): ServiceMatch => ({ serviceId: s.id, serviceName: s.name, branchId: s.branchId, confidence, method: 'rules' });
+      if (own.length === 1) return { match: asM(own[0], 0.9) };
+      if (own.length > 1) {
+        const chosen = byEvidence(item.norm, own);
+        if (chosen) return { match: asM(chosen, 0.85) };
+        return { match: null, alternatives: own.slice(0, 5).map((s) => ({ serviceId: s.id, serviceName: s.name })), reason: `Подходит несколько услуг — выберите: ${own.slice(0, 3).map((s) => `«${s.name}»`).join(', ')}.` };
+      }
+    }
+  }
   const picked = pickServiceInner(item, services);
   if (!picked.match) return picked;
   const svc = services.find((x) => x.id === picked.match!.serviceId);
   if (!svc) return picked;
-  if (item.concept?.id === 'lab_biochem' && !analyteIn(item.norm, svc.name, item.concept)) {
-    return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: «${svc.name}» — другой показатель.` };
+  const wrongAnalyte = item.concept?.kind === 'lab' ? analyteGuard(item.norm, svc.name) : null;
+  if ((item.concept?.id === 'lab_biochem' && !analyteIn(item.norm, svc.name, item.concept)) || wrongAnalyte) {
+    return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: «${svc.name}» — ${wrongAnalyte ?? 'другой показатель.'}` };
   }
   if (!mustDiffer(item.norm, svc.name)) return picked;
   return { match: null, alternatives: [{ serviceId: svc.id, serviceName: svc.name }], reason: `Проверьте услугу: в прайсе «${svc.name}» — уточнение не совпадает с рекомендацией.` };
@@ -814,7 +919,13 @@ function pickServiceInner(item: PickItem, services: Service[]): Picked {
   });
   if (pool.length === 0) return { match: null, reason: 'В филиале нет услуг для онлайн-записи.' };
   // Неоднозначно — услугу не выбираем сами: врач выбирает из вариантов, иначе пациент запишется через администратора.
-  const ambiguous = (list: Service[]) => ({
+  const ambiguous = (list: Service[]): Picked => {
+    // Без уточнения в тексте («ФГДС» при «с седацией» и «без седации») выбирает врач; его выбор запоминает память врача.
+    // Один кандидат — не «несколько услуг», а проверка уточнения.
+    if (list.length === 1) return check(list[0]);
+    return ambiguousList(list);
+  };
+  const ambiguousList = (list: Service[]) => ({
     match: null,
     alternatives: list.slice(0, 5).map((s) => ({ serviceId: s.id, serviceName: s.name })),
     reason: `Подходит несколько услуг — выберите: ${list.slice(0, 3).map((s) => `«${s.name}»`).join(', ')}.`,
@@ -845,7 +956,8 @@ function pickServiceInner(item: PickItem, services: Service[]): Picked {
     // «Консультация» и «приём» равноценны; при нескольких — ближе по словам к тексту.
     if (spec.length === 1) return conflicts(item.norm, spec[0], true) ? check(spec[0]) : { match: asMatch(spec[0], 0.9, 'rules') };
     const chosen = byEvidence(item.norm, spec);
-    return chosen && !conflicts(item.norm, chosen, true) ? { match: asMatch(chosen, 0.85, 'rules') } : ambiguous(spec);
+    if (chosen && !conflicts(item.norm, chosen, true)) return { match: asMatch(chosen, 0.85, 'rules') };
+    return ambiguous(spec);
   }
 
   // 3. Концепт словаря.
