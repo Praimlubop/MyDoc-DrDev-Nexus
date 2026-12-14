@@ -1,0 +1,47 @@
+import { describe, expect, it } from 'vitest';
+import { liveStatus, lostVisit } from '../src/routes/care.ts';
+
+/** Сутки в секундах; дни журнала MyDoc — полночь по Алматы (UTC+5). */
+const DAY = 86400;
+const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 1000 - 5 * 3600;
+
+const step = {
+  id: 's1', tenantId: 'md', branchId: 2, patientId: 7, protocolId: 'p1', kind: 'lab', quote: 'ОАК', title: 'ОАК',
+  dueFrom: '2026-12-14', dueTo: '2026-12-20', status: 'confirmed', updatedAt: '2026-12-13T10:00:00Z',
+  match: { serviceId: 100, serviceName: 'ОАК', branchId: 2, confidence: 1, method: 'rules' },
+  doctorId: 1, protocolDate: '2026-12-13', protocolAt: '2026-12-13T10:00:00Z', sourceAppointmentId: 1,
+} as any;
+
+const row = (id: number, iso: string, extra: Record<string, number> = {}) => ({
+  id, patient_id: 7, branch_id: 2, day: day(iso), timefrom: 10 * 3600, timeto: 10 * 3600 + 900, status: 1, rec_status: 1,
+  dateadd: 0, comment: null, master_id: 5, last_update_time: '', details: [{ detail_id: 1, service_id: 100, cost: 0, serv_cost: 0, duration: 15, detail_status: 1 }],
+  ...extra,
+});
+
+const now = Date.parse('2026-12-16T12:00:00Z');
+
+describe('Nexus Radar — шаг снова открыт после отмены', () => {
+  it('отменённая запись не закрывает шаг, и радар знает, что запись была', () => {
+    const journal = [row(10, '2026-12-17', { rec_status: 0 })];
+    expect(liveStatus(step, journal as any, now).status).toBe('confirmed');
+    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-17', kind: 'cancelled' });
+  });
+
+  it('неявка после времени приёма — тоже открытый шаг', () => {
+    const journal = [row(11, '2026-12-15', { status: 3 })];
+    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-15', kind: 'no_show' });
+  });
+
+  it('пациент перезаписался — шаг закрыт записью, отмена больше не важна', () => {
+    const journal = [row(10, '2026-12-17', { rec_status: 0 }), row(12, '2026-12-18')];
+    expect(liveStatus(step, journal as any, now).status).toBe('booked');
+  });
+
+  it('чужая услуга, исходный приём и записи до протокола не считаются', () => {
+    const other = { ...row(13, '2026-12-17', { rec_status: 0 }), details: [{ detail_id: 1, service_id: 999, cost: 0, serv_cost: 0, duration: 15, detail_status: 1 }] };
+    const source = row(1, '2026-12-17', { rec_status: 0 });
+    const before = row(14, '2026-12-12', { rec_status: 0 });
+    expect(lostVisit(step, [other, source, before] as any, now)).toBeNull();
+    expect(DAY).toBe(86400);
+  });
+});

@@ -575,6 +575,13 @@ export interface CareGapRow {
   patientName: string;
   daysOverdue: number;
   lastContactAt: string | null;
+  /**
+   * Почему шаг в списке: срок прошёл; срок подходит; запись по шагу отменили или пациент не пришёл — шаг снова открыт.
+   * Срочность не присваиваем: только факт из журнала MyDoc.
+   */
+  reason?: 'overdue' | 'soon' | 'cancelled' | 'no_show';
+  /** День отменённой или пропущенной записи. */
+  lostVisitDay?: ISODate;
 }
 
 /** Метрики для клиники. Каждое число помечено: факт из данных или гипотеза. */

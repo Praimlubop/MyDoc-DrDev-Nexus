@@ -104,6 +104,28 @@ export function liveStatus(step: StoredStep, journal: RawJournal[], nowMs: numbe
 }
 
 /** То же, что liveStatus, плюс строка журнала — для метрик (когда создана запись). Наружу строку не отдаём. */
+/**
+ * Nexus Radar: запись по шагу была, но её отменили или пациент не пришёл, а новой нет — шаг снова открыт.
+ * Те же условия совпадения, что в liveRow: пациент, филиал, услуга шага, запись после подписи протокола.
+ */
+export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number): { day: ISODate; kind: 'cancelled' | 'no_show' } | null {
+  const serviceId = step.match?.serviceId;
+  if (!serviceId || step.status !== 'confirmed') return null;
+  const from = step.protocolAt ? Date.parse(step.protocolAt) : Date.parse(`${step.protocolDate}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000;
+  const lost = journal
+    .filter(
+      (r) =>
+        r.patient_id === step.patientId &&
+        r.branch_id === step.branchId &&
+        r.id !== step.sourceAppointmentId &&
+        (r.day + r.timefrom) * 1000 >= from &&
+        (r.details ?? []).some((d) => d.service_id === serviceId) &&
+        (r.rec_status === 0 || (r.status === 3 && (r.day + Math.max(r.timeto, r.timefrom)) * 1000 <= nowMs)),
+    )
+    .sort((a, b) => b.day + b.timefrom - (a.day + a.timefrom))[0];
+  return lost ? { day: dayTsToISO(lost.day), kind: lost.rec_status === 0 ? 'cancelled' : 'no_show' } : null;
+}
+
 function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { status: CareStep['status']; appointmentId: number | null; row?: RawJournal } {
   if (step.status !== 'confirmed') return { status: step.status, appointmentId: step.appointmentId ?? null };
   const today = todayAlmaty(nowMs);
@@ -586,12 +608,14 @@ export function careRoutes(deps: CareDeps) {
       .filter((x) => x.tenantId === tenant.config.id && x.branchId === branchId && x.doctorId === doctor.userId && x.status === 'confirmed');
     const byPatient = new Map<number, StoredStep[]>();
     for (const st of steps) byPatient.set(st.patientId, [...(byPatient.get(st.patientId) ?? []), st]);
-    const out: Array<{ step: StoredStep; live: ReturnType<typeof liveStatus>; row?: RawJournal }> = [];
+    const out: Array<{ step: StoredStep; live: ReturnType<typeof liveStatus>; row?: RawJournal; lost: ReturnType<typeof lostVisit> }> = [];
     for (const [pid, list] of byPatient) {
       const journal = await patientJournal(tenant, pid);
       for (const st of list) {
         const { row, ...live } = liveRow(st, journal, now());
-        out.push({ step: st, live, row });
+        // Отмена важна, только пока шаг снова открыт: если пациент уже перезаписался или пришёл — не показываем.
+        const lost = live.status === 'confirmed' || live.status === 'overdue' ? lostVisit(st, journal, now()) : null;
+        out.push({ step: st, live, row, lost });
       }
     }
     return { today, out };
@@ -657,12 +681,14 @@ export function careRoutes(deps: CareDeps) {
     const { today, out } = await doctorSteps(tenant, doctor, branchId);
     const soon = new Date(Date.parse(today) + 7 * 86400_000).toISOString().slice(0, 10);
     const rows: CareGapRow[] = [];
-    for (const { step, live } of out) {
+    for (const { step, live, lost } of out) {
       if (step.condition) continue; // условный шаг — не потерянный визит, пока условие не наступило
-      if (live.status !== 'overdue' && !(live.status === 'confirmed' && step.dueTo && step.dueTo <= soon)) continue;
+      const isSoon = live.status === 'confirmed' && !!step.dueTo && step.dueTo <= soon;
+      if (live.status !== 'overdue' && !isSoon && !lost) continue;
+      const reason: CareGapRow['reason'] = lost ? lost.kind : live.status === 'overdue' ? 'overdue' : 'soon';
       const p = ((await tenant.client.get<RawPatient[]>('patients', { id: step.patientId, limit: 5 }, TTL.reference)).Data ?? []).find((x) => x.id === step.patientId);
       const daysOverdue = step.dueTo ? Math.round((Date.parse(today) - Date.parse(step.dueTo)) / 86400_000) : 0;
-      rows.push({ step: { ...publicStep(step), ...live }, patientName: p?.fio.trim() || 'Пациент', daysOverdue, lastContactAt: null });
+      rows.push({ step: { ...publicStep(step), ...live }, patientName: p?.fio.trim() || 'Пациент', daysOverdue, lastContactAt: null, reason, ...(lost ? { lostVisitDay: lost.day } : {}) });
     }
     rows.sort((a, b) => b.daysOverdue - a.daysOverdue);
     return c.json(envelope(rows, { source: 'local', tenantId: tenant.config.id, branchId }));

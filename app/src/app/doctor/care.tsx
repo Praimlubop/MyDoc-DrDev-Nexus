@@ -42,7 +42,7 @@ function CareScreen({ branchId }: { branchId: number }) {
         <Text style={[font.h2, styles.flex]}>Требуют внимания</Text>
         <SourceBadge source="local" />
       </View>
-      <Text style={font.small}>Срок прошёл или истекает за 7 дней, записи в MyDoc нет.</Text>
+      <Text style={font.small}>Срок прошёл или истекает за 7 дней, или запись по шагу отменена — новой записи в MyDoc нет.</Text>
       {gaps.isPending ? (
         <Loading />
       ) : gaps.isError ? (
@@ -52,7 +52,7 @@ function CareScreen({ branchId }: { branchId: number }) {
           <Text style={font.body}>Пропущенных шагов нет.</Text>
         </View>
       ) : (
-        byPatient(gaps.data.data).map((p) => <PatientGaps key={p.key} name={p.name} rows={p.rows} />)
+        <GapList rows={gaps.data.data} />
       )}
 
       <Text style={[font.h2, styles.top]}>Как выполняются рекомендации</Text>
@@ -95,6 +95,47 @@ function CareScreen({ branchId }: { branchId: number }) {
   );
 }
 
+type Filter = 'all' | 'overdue' | 'soon' | 'lost';
+const reasonOf = (r: CareGapRow): Exclude<Filter, 'all'> =>
+  r.reason === 'cancelled' || r.reason === 'no_show' ? 'lost' : r.reason ?? (r.step.status === 'overdue' ? 'overdue' : 'soon');
+const FILTERS: Array<{ id: Filter; label: string }> = [
+  { id: 'all', label: 'Все' },
+  { id: 'lost', label: 'Отмена или неявка' },
+  { id: 'overdue', label: 'Срок прошёл' },
+  { id: 'soon', label: 'Срок подходит' },
+];
+
+/** Фильтры показываем, только если причин больше одной; пустые фильтры скрываем. */
+function GapList({ rows }: { rows: CareGapRow[] }) {
+  const styles = useStyles();
+  const [filter, setFilter] = useState<Filter>('all');
+  const counts = { all: rows.length, overdue: 0, soon: 0, lost: 0 } as Record<Filter, number>;
+  for (const r of rows) counts[reasonOf(r)]++;
+  const visible = FILTERS.filter((x) => x.id === 'all' || counts[x.id] > 0);
+  const shown = filter === 'all' ? rows : rows.filter((r) => reasonOf(r) === filter);
+  return (
+    <>
+      {visible.length > 2 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters} accessibilityRole="tablist">
+          {visible.map((x) => {
+            const on = x.id === filter;
+            return (
+              <Pressable key={x.id} onPress={() => setFilter(x.id)} style={[styles.filter, on && styles.filterOn]} accessibilityRole="tab" accessibilityState={{ selected: on }}>
+                <Text style={[styles.filterText, on && styles.filterTextOn]}>
+                  {x.label} · {counts[x.id]}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+      {byPatient(shown).map((p) => (
+        <PatientGaps key={p.key} name={p.name} rows={p.rows} />
+      ))}
+    </>
+  );
+}
+
 /**
  * Один пациент — одна карточка. Полностью одинаковые шаги (повторные демо-случаи, дубли протокола) сворачиваем в строку «×N»:
  * врачу важно, что пациент не записан, а не сколько раз это назначено.
@@ -105,7 +146,7 @@ function byPatient(rows: CareGapRow[]) {
     const key = `${row.step.tenantId}:${row.step.patientId}`;
     const p = out.get(key) ?? { key, name: row.patientName, rows: [] };
     // Сворачиваем только полностью одинаковые шаги: другой срок, условие, статус, услуга или цитата — отдельная строка.
-    const sig = (r: CareGapRow) => JSON.stringify([r.step.title, r.step.match?.serviceId ?? null, r.step.dueFrom, r.step.dueTo, r.step.status, r.step.condition ?? null, r.step.quote]);
+    const sig = (r: CareGapRow) => JSON.stringify([r.step.title, r.step.match?.serviceId ?? null, r.step.dueFrom, r.step.dueTo, r.step.status, r.step.condition ?? null, r.step.quote, r.reason ?? null, r.lostVisitDay ?? null]);
     const same = p.rows.find((x) => sig(x.row) === sig(row));
     if (same) {
       same.count += 1;
@@ -137,7 +178,15 @@ function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapR
                 {row.step.match ? ` · ${row.step.match.serviceName}` : ' · через администратора'}
               </Text>
             </View>
-            <Text style={[styles.pill, overdue ? styles.pillAlert : styles.pillSoon]}>{overdue ? `+${row.daysOverdue} дн.` : 'скоро'}</Text>
+            <Text style={[styles.pill, overdue || reasonOf(row) === 'lost' ? styles.pillAlert : styles.pillSoon]}>
+              {row.reason === 'cancelled' && row.lostVisitDay
+                ? `отмена ${dayMonth(row.lostVisitDay)}`
+                : row.reason === 'no_show' && row.lostVisitDay
+                  ? `не пришёл ${dayMonth(row.lostVisitDay)}`
+                  : overdue
+                    ? `+${row.daysOverdue} дн.`
+                    : 'скоро'}
+            </Text>
           </View>
         );
       })}
@@ -203,6 +252,11 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   name: { fontSize: 16, fontWeight: '600', color: colors.text },
   gapLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingTop: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, marginTop: space.xs },
   times: { color: colors.textMuted, fontWeight: '600' },
+  filters: { gap: space.sm, paddingVertical: 2 },
+  filter: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: colors.surface },
+  filterOn: { backgroundColor: colors.primary },
+  filterText: { fontSize: 13, fontWeight: '600', color: colors.text },
+  filterTextOn: { color: colors.primaryText },
   pill: { fontSize: 12, fontWeight: '600', paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.pill, overflow: 'hidden' },
   pillAlert: { color: colors.primaryText, backgroundColor: colors.warning },
   pillSoon: { color: colors.warning, backgroundColor: colors.warningSurface },
