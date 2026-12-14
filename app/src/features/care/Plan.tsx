@@ -1,10 +1,9 @@
 import { NexusThreads } from '../../ui/CareEditorial';
 import { Placeholder, Progress } from '../../ui/PatientMotion';
-import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CareStep, Doctor } from '../../../../contracts/api';
-import { api, ApiError } from '../../api/client';
+import { ApiError } from '../../api/client';
 import { useServices } from '../../api/public';
 import { Button, Card, ChoiceChip } from '../../ui/Controls';
 import { Icon } from '../../ui/Identity';
@@ -13,28 +12,26 @@ import { Empty, ErrorState, Loading } from '../../ui/States';
 import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 import { todayAlmaty } from '../../ui/format';
 import { Doctors, priceLabel, Schedule } from '../booking/Schedule';
-import { waitForResponse } from '../booking/recovery';
 import { matchedService, patientSteps, validRange, type RecordKey } from '../patient/rules';
+import { bookedStep, optionalStep } from '../patient/lifeRules';
+import { usePatientPlan } from '../patient/patientQueries';
+import { usePatientPreferences } from '../patient/PatientPreferences';
+import { patientDate } from '../patient/patientLanguage';
 
 type Props = {
   owner: RecordKey;
   openProtocol: (id: string) => void;
   openVisits: () => void;
-  openPlan?: () => void;
 };
 
-const date = new Intl.DateTimeFormat('ru-RU', { day:'numeric', month:'long', year:'numeric', timeZone:'UTC' });
-function deadline(s: CareStep) {
-  if (!validRange(s)) return 'Срок нужно уточнить в клинике';
-  const from = s.dueFrom && date.format(new Date(s.dueFrom + 'T00:00:00Z'));
-  const to = s.dueTo && date.format(new Date(s.dueTo + 'T00:00:00Z'));
-  if (from && to && s.dueFrom && s.dueTo) {
-    if (from === to) return from;
-    if (s.dueFrom.slice(0,7) === s.dueTo.slice(0,7)) return Number(s.dueFrom.slice(8)) + '–' + to;
-    return from + ' — ' + to;
-  }
-  if (from) return 'С ' + from;
-  return to ? 'До ' + to : 'Срок не указан';
+function useDeadline(s: CareStep) {
+  const { t, locale } = usePatientPreferences();
+  if (!validRange(s)) return t('invalidDue');
+  const from = s.dueFrom && patientDate(s.dueFrom, locale);
+  const to = s.dueTo && patientDate(s.dueTo, locale);
+  if (from && to) return from === to ? from : from + ' — ' + to;
+  if (from) return t('startsOn') + ' ' + from;
+  return to ? t('dueBy') + ' ' + to : t('noDue');
 }
 
 function needsReview(step: CareStep, owner: RecordKey) {
@@ -43,6 +40,7 @@ function needsReview(step: CareStep, owner: RecordKey) {
 
 function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
   const { font } = useTheme();
+  const { t } = usePatientPreferences();
   const styles = useStyles();
   const [choosing, setChoosing] = useState(false);
   const [doctor, setDoctor] = useState<Doctor>();
@@ -50,35 +48,37 @@ function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
   if (catalog.isPending) return <Loading />;
   if (catalog.isError) return <ErrorState error={catalog.error} onRetry={() => catalog.refetch()} />;
   const service = matchedService(step, owner, catalog.data.data.services);
-  if (!service) return <Text style={font.small}>Не удалось однозначно выбрать услугу. Уточните её в клинике.</Text>;
+  if (!service) return <Text style={font.small}>{t('noService')}</Text>;
   return <>
-    <Text style={styles.label}>Услуга филиала</Text>
+    <Text style={styles.label}>{t('clinicService')}</Text>
     <Text style={font.body}>{service.name} · {priceLabel(service, doctor)}</Text>
-    {!choosing ? <Button label={step.condition?.trim() ? 'Условие выполнено · выбрать время' : 'Записаться'} onPress={() => setChoosing(true)} /> :
+    {!choosing ? <Button label={t(step.condition?.trim() ? 'conditionBook' : 'book')} onPress={() => setChoosing(true)} /> :
       doctor ? <>
         <Text style={font.h2}>{doctor.fullName}</Text>
-        <ChoiceChip label="Сменить врача" selected={false} onPress={() => setDoctor(undefined)} />
+        <ChoiceChip label={t('changeDoctor')} selected={false} onPress={() => setDoctor(undefined)} />
         <Schedule key={doctor.id} service={service} doctor={doctor} sources={[]} step={step} />
       </> : <>
-        <Text style={font.h2}>Выберите врача</Text>
+        <Text style={font.h2}>{t('selectDoctor')}</Text>
         <Doctors service={service} choose={setDoctor} sources={[]} />
-        <ChoiceChip label="Свернуть" selected={false} onPress={() => setChoosing(false)} />
+        <ChoiceChip label={t('close')} selected={false} onPress={() => setChoosing(false)} />
       </>}
   </>;
 }
 
 function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: CareStep }) {
   const { colors, font } = useTheme();
+  const { t } = usePatientPreferences();
+  const deadline = useDeadline(step);
   const styles = useStyles();
   const done = step.status === 'done';
-  const booked = step.status === 'booked' || (step.status === 'confirmed' && step.appointmentId != null);
+  const booked = bookedStep(step);
   const conditional = !!step.condition?.trim();
   const overdue = !conditional && step.status === 'overdue';
   const clarify = !done && !booked && !overdue && needsReview(step, owner);
   // Шлюз не делает условный шаг просроченным (он может не понадобиться), поэтому истёкший срок проверяем здесь:
   // иначе «Записаться» откроет пустой календарь.
   const expired = conditional && !done && !booked && !!step.dueTo && validRange(step) && step.dueTo < todayAlmaty();
-  const label = done ? 'Выполнено' : overdue ? 'Срок прошёл' : booked ? 'Есть запись' : conditional ? 'По условию врача' : clarify ? 'Уточнить в клинике' : 'Подтверждено врачом';
+  const label = t(done ? 'done' : overdue ? 'duePassed' : booked ? 'booked' : conditional ? 'conditional' : clarify ? 'review' : 'approved');
   return <Card>
     <View style={styles.row}>
       <View style={[styles.tag, (overdue || clarify) && styles.late]}>
@@ -87,92 +87,70 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
     </View>
     {conditional && <Text selectable style={font.body}>{step.condition}</Text>}
     <Text style={font.h2}>{step.title}</Text>
-    {conditional && !done && !booked && <Text style={font.small}>Только при указанном условии. Если сомневаетесь, уточните у врача.</Text>}
+    {conditional && !done && !booked && <Text style={font.small}>{t('conditionalOnly')}. {t('askCondition')}</Text>}
     <View style={styles.row}>
       <Icon name="Записи" color={overdue ? colors.warning : colors.primary} />
-      <Text style={[font.body, styles.range]}>{deadline(step)}</Text>
+      <Text style={[font.body, styles.range]}>{deadline}</Text>
     </View>
     <View style={styles.quote}>
-      <Text style={styles.label}>Из протокола врача</Text>
-      <Text selectable style={font.body}>{step.quote || 'Откройте исходный протокол'}</Text>
+      <Text style={styles.label}>{t('fromProtocol')}</Text>
+      <Text selectable style={font.body}>{step.quote || t('openProtocol')}</Text>
       {!!step.protocolId && <Pressable accessibilityRole="button" onPress={() => openProtocol(step.protocolId)}
         style={({pressed}) => [styles.link, pressed && styles.pressed]}>
-        <Text style={styles.linkText}>Открыть протокол →</Text>
+        <Text style={styles.linkText}>{t('openProtocol')} →</Text>
       </Pressable>}
     </View>
     {(booked || done || overdue) && step.match?.branchId === owner.branchId && <Text style={font.small}>{step.match.serviceName}</Text>}
-    {conditional && (step.status === 'overdue' || expired) ? <Text style={font.body}>Если условие актуально, уточните срок у врача.</Text> :
-      overdue ? <Text style={font.body}>Уточните у врача, как продолжить. Срок в плане сохранён.</Text> :
-      booked ? <ChoiceChip label="Мои записи" selected={false} onPress={openVisits} /> :
-      clarify ? <Text style={font.body}>{step.noMatchReason || 'Уточните услугу и срок в клинике.'}</Text> :
+    {!!step.match?.warning && <Text style={{ ...font.body, color: colors.warning }}>{step.match.warning}</Text>}
+    {conditional && (step.status === 'overdue' || expired) ? <Text style={font.body}>{t('conditionExpired')}</Text> :
+      overdue ? <Text style={font.body}>{t('expired')}</Text> :
+      booked ? <ChoiceChip label={t('appointments')} selected={false} onPress={openVisits} /> :
+      clarify ? <Text style={font.body}>{step.noMatchReason || t('review')}</Text> :
       !done && <StepAction step={step} owner={owner} />}
   </Card>;
 }
 
 export function Plan(props: Props) {
   const { colors, font } = useTheme();
+  const { t } = usePatientPreferences();
   const styles = useStyles();
-  const { owner, openPlan } = props;
+  const { owner } = props;
   const [showDone, setShowDone] = useState(false);
-  const plan = useQuery({
-    queryKey: ['plan', owner], retry: false, gcTime: 0,
-    refetchOnMount: 'always', refetchOnWindowFocus: true,
-    queryFn: () => waitForResponse(api.get<CareStep[]>('/patient/care-steps?branchId=' + owner.branchId)),
-  });
+  const plan = usePatientPlan(owner);
   if (plan.isPending) return <Placeholder />;
   if (plan.isError) return plan.error instanceof ApiError && plan.error.status === 404 ?
-    <Text style={font.small}>План врача пока недоступен в приложении.</Text> :
+    <Text style={font.small}>{t('unavailable')}</Text> :
     <ErrorState error={plan.error} onRetry={() => plan.refetch()} />;
   const published = patientSteps(plan.data.data, owner);
-  const conditional = published.filter(s => s.condition?.trim() && (s.status === 'overdue' || (s.status === 'confirmed' && s.appointmentId == null)));
-  const steps = published.filter(s => !conditional.includes(s));
+  const conditional = published.filter(optionalStep);
+  const steps = published.filter(s => !optionalStep(s));
   const pending = steps.filter(s => s.status !== 'done');
   const completed = steps.length - pending.length;
-  const next = pending[0] ?? conditional[0];
-  const scheduled = pending.filter(s => s.status === 'booked' || (s.status === 'confirmed' && s.appointmentId != null)).length;
+  const scheduled = pending.filter(bookedStep).length;
   const review = pending.filter(s => s.status === 'overdue' ||
     (s.status === 'confirmed' && s.appointmentId == null && needsReview(s, owner))).length;
   const actionable = pending.length - scheduled - review;
-  if (openPlan) return <Pressable accessibilityRole="button" onPress={openPlan}
-    style={({pressed}) => [styles.preview, pressed && styles.pressed]}>
-    <NexusThreads />
-    <View style={styles.row}>
-      <Icon name="Маршрут" color={colors.journeyAccent} />
-      <Text style={{...font.small,color:colors.journeyAccent,fontWeight:'600',flex:1}}>{steps.length ? 'Nexus · ' + completed + ' из ' + steps.length : 'Мой маршрут'}</Text>
-      <Text style={{...font.small,color:colors.journeyAccent}}>Открыть →</Text>
-    </View>
-    {!!next?.condition?.trim() && <Text style={{...font.body,color:colors.onJourney}}>{next.condition}</Text>}
-    <Text style={{...font.title,color:colors.onJourney}}>{next?.title || (completed ? 'Все шаги выполнены' : 'Пока нет рекомендаций')}</Text>
-    {!!next && <Text style={{...font.body,color:colors.onJourney}}>{deadline(next)}</Text>}
-    {!!steps.length && <Progress completed={completed} total={steps.length} />}
-    <View style={styles.row}>
-      <Text style={{...font.small,color:colors.journeyAccent,flexShrink:1}}>{next ? conditional.includes(next) ? 'По условию врача' : next.status === 'overdue' ? 'Срок прошёл' :
-        next.status === 'booked' || next.appointmentId != null ? 'Есть запись' :
-        needsReview(next, owner) ? 'Уточнить в клинике' : 'Подтверждено врачом' : completed ? 'Завершено' : 'После подтверждения врачом'}</Text>
-      <View style={{backgroundColor:colors.surface,borderRadius:16}}><SourceBadge source={plan.data.meta.source} /></View>
-    </View>
-  </Pressable>;
   return <>
     <View style={styles.summary}>
       <NexusThreads />
       <View style={styles.row}>
-        <Text accessibilityRole="header" style={{ ...font.h2, color: colors.onJourney,flexShrink:1 }}>{steps.length ? 'Выполнено ' + completed + ' из ' + steps.length : 'После приёма'}</Text>
+        <Text accessibilityRole="header" style={{ ...font.h2, color: colors.onJourney,flexShrink:1 }}>{steps.length ? t('done') + ' ' + completed + ' / ' + steps.length : t('afterVisit')}</Text>
         <View style={{backgroundColor:colors.surface,borderRadius:16}}><SourceBadge source={plan.data.meta.source} /></View>
       </View>
       {!!steps.length && <Progress completed={completed} total={steps.length} />}
       {!!pending.length && <Text style={[font.body, { color: colors.onJourney }]}>
-        {[actionable && 'Выбрать время · ' + actionable, scheduled && 'Есть запись · ' + scheduled,
-          review && 'Уточнить · ' + review].filter(Boolean).join('   /   ')}
+        {[actionable && t('chooseTime') + ' · ' + actionable, scheduled && t('booked') + ' · ' + scheduled,
+          review && t('review') + ' · ' + review].filter(Boolean).join('   /   ')}
       </Text>}
-      {!!steps.length && <Text style={[font.small, { color: colors.journeyAccent }]}>Шаги подтверждены врачом. Выполнение обновляется по журналу клиники.</Text>}
+      {!!steps.length && <Text style={[font.small, { color: colors.journeyAccent }]}>{t('progressNote')}</Text>}
     </View>
     <View style={styles.row}>
-      <Text style={font.h2}>{pending.length ? 'Следующие шаги' : 'Рекомендации'}</Text>
+      <Text style={font.h2}>{t(pending.length ? 'nextSteps' : 'recommended')}</Text>
       <Pressable accessibilityRole="button" disabled={plan.isFetching} style={styles.link} onPress={() => plan.refetch()}>
-        <Text style={styles.linkText}>{plan.isFetching ? 'Обновление…' : 'Обновить'}</Text>
+        <Text style={styles.linkText}>{t(plan.isFetching ? 'refreshing' : 'refresh')}</Text>
       </Pressable>
     </View>
-    {!published.length && <Empty text="Здесь появятся рекомендации после подтверждения врачом." />}
+    {!published.length && <Empty text={t('waitDoctor')} />}
     {pending.map((s,i) => <View key={s.id} style={{flexDirection:'row',gap:space.sm}}>
       <View accessible={false} style={{width:16,alignItems:'center'}}>
         <View style={{position:'absolute',width:2,top:i ? -space.md : 24,...(i === pending.length-1 ? {height:i ? 40 : 0} : {bottom:-space.md}),backgroundColor:colors.border}} />
@@ -181,9 +159,9 @@ export function Plan(props: Props) {
       </View>
       <View style={{flex:1}}><Milestone {...props} step={s} /></View>
     </View>)}
-    {!!conditional.length && <Text accessibilityRole="header" style={font.h2}>Только при выполнении условия</Text>}
+    {!!conditional.length && <Text accessibilityRole="header" style={font.h2}>{t('conditionalOnly')}</Text>}
     {conditional.map(s => <Milestone {...props} key={s.id} step={s} />)}
-    {completed > 0 && <ChoiceChip label={'Выполнено · ' + completed + (showDone ? '  −' : '  +')}
+    {completed > 0 && <ChoiceChip label={t('done') + ' · ' + completed + (showDone ? '  −' : '  +')}
       selected={showDone} onPress={() => setShowDone(!showDone)} />}
     {showDone && steps.filter(s => s.status === 'done').map(s => <Milestone {...props} key={s.id} step={s} />)}
   </>;
@@ -195,7 +173,6 @@ const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   tag: { paddingHorizontal: space.md, paddingVertical: space.xs, backgroundColor: colors.tint, borderRadius: radius.pill },
   late: { backgroundColor: colors.warningSurface },
   status: { ...font.small, fontWeight: '700', color: colors.primary },
-  preview: { backgroundColor: colors.journey, borderRadius: 24, padding: 20, gap: space.md },
   quote: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xs, backgroundColor: colors.bg, borderRadius: radius.md, gap: space.xs },
   label: { ...font.small, fontWeight: '600' },
   range: { flex: 1, fontWeight: '600' },

@@ -14,22 +14,26 @@ import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { space, useTheme } from '../../ui/theme';
 import { belongs, type RecordKey } from './rules';
+import { usePatientPreferences } from './PatientPreferences';
+import type { PatientMessage } from './patientLanguage';
 
 const sections = {
-  protocols: 'Протоколы', documents: 'Результаты и документы', payments: 'Платежи',
-  bonuses: 'Бонусы', notifications: 'Уведомления',
-};
+  protocols: 'protocols', documents: 'documents', payments: 'payments',
+  bonuses: 'bonuses', notifications: 'notices', results: 'results',
+} satisfies Record<string, PatientMessage>;
 export type Section = keyof typeof sections;
 
 
 export function Records({ owner, protocol, clear, active, select, openVisits, openPlan, upcoming }: { openPlan: () => void; upcoming: () => void; openVisits: () => void; active: Section; select: (key: Section) => void; owner: RecordKey; protocol?: string; clear: () => void }) {
   const { colors, font } = useTheme();
+  const { t } = usePatientPreferences();
 
   const [expanded, setExpanded] = useState<string>();
   const id = protocol;
   const section = active;
   const query = useQuery({
     queryKey: ['card', owner, section], gcTime: 0, retry: false,
+    enabled: section !== 'results',
     queryFn: async () => {
       const suffix = '?branchId=' + owner.branchId;
       switch (section) {
@@ -38,6 +42,7 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
         case 'payments': return { section, ...await api.get<Payment[]>('/patient/payments' + suffix) };
         case 'bonuses': return { section, ...await api.get<BonusAccount[]>('/patient/bonuses') };
         case 'notifications': return { section, ...await api.get<AppNotification[]>('/patient/notifications') };
+        case 'results': return null;
       }
     },
   });
@@ -51,7 +56,7 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
         <Text style={font.small}>{dateTimeAlmaty(p.createdAt)} · {p.doctorName}</Text>
         <SourceBadge source={p.source} />
       </>}
-      {protocols.length > 1 && <ChoiceChip label={expanded === p.id ? 'Свернуть' : 'Читать протокол'}
+      {protocols.length > 1 && <ChoiceChip label={t(expanded === p.id ? 'close' : 'selectProtocol')}
         selected={expanded === p.id} onPress={() => setExpanded(expanded === p.id ? undefined : p.id)} />}
     </Card>) :
     result?.section === 'documents' ? result.data.filter(d => ownDocument(d, owner))
@@ -72,15 +77,15 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
         <Text style={font.small}>{dateTimeAlmaty(n.createdAt)}</Text>
         <Text style={font.h2}>{n.title}</Text>
         <Text style={font.body}>{n.body}</Text>
-        {n.kind === 'care_step' && <ChoiceChip label="Маршрут выбранного филиала" selected={false} onPress={openPlan} />}
-        {n.kind === 'result_ready' && <ChoiceChip label="Протоколы выбранного филиала" selected={false} onPress={() => { clear(); select('protocols'); }} />}
-        {(n.kind === 'reminder' || n.kind === 'appointment') && <ChoiceChip label="Записи выбранного филиала" selected={false} onPress={upcoming} />}
+        {n.kind === 'care_step' && <ChoiceChip label={t('myRoute')} selected={false} onPress={openPlan} />}
+        {n.kind === 'result_ready' && <ChoiceChip label={t('protocols')} selected={false} onPress={() => { clear(); select('protocols'); }} />}
+        {(n.kind === 'reminder' || n.kind === 'appointment') && <ChoiceChip label={t('appointments')} selected={false} onPress={upcoming} />}
       </Card>) : [];
   return <>
-    {!id && <Text accessibilityRole="header" style={font.h2}>Медицинский архив</Text>}
+    {!id && <Text accessibilityRole="header" style={font.h2}>{t('archive')}</Text>}
     {!id && <View>
-      {([{ title: 'История визитов', action: openVisits, icon: 'Записи', active: false },
-        ...(Object.keys(sections) as Section[]).map(k => ({ title: sections[k], icon: 'Медкарта' as const, active: section === k,
+      {([{ title: t('history'), action: openVisits, icon: 'Записи', active: false },
+        ...(Object.keys(sections) as Section[]).map(k => ({ title: t(sections[k]), icon: 'Медкарта' as const, active: section === k,
           action: () => { clear(); setExpanded(undefined); select(k); } }))] as const).map(item =>
         <Pressable key={item.title} accessibilityRole="button" accessibilityState={{ selected: item.active }} onPress={item.action}
           style={({ pressed }) => ({ minHeight: 44, padding: space.sm, gap: space.sm, flexDirection: 'row', alignItems: 'center',
@@ -90,14 +95,19 @@ export function Records({ owner, protocol, clear, active, select, openVisits, op
           <Icon name="Далее" />
         </Pressable>)}
     </View>}
-    {!!id && <ChoiceChip label="Все протоколы" selected={false} onPress={() => { clear(); }} />}
-    {section === 'notifications' && query.isSuccess && <Text style={font.small}>Сообщения всех филиалов. При переходе откроется выбранный филиал.</Text>}
-    {section !== 'protocols' && query.isSuccess && <ChoiceChip selected={false} label={query.isFetching ? 'Обновляем…' : 'Обновить'} onPress={() => { if (!query.isFetching) void query.refetch(); }} />}
-    {query.isPending ? <Loading /> : query.isError ?
+    {!!id && <ChoiceChip label={t('allProtocols')} selected={false} onPress={() => { clear(); }} />}
+    {section === 'notifications' && query.isSuccess && <Text style={font.small}>{t('noticesScope')}</Text>}
+    {section !== 'protocols' && query.isSuccess && <ChoiceChip selected={false} label={t(query.isFetching ? 'refreshing' : 'refresh')} onPress={() => { if (!query.isFetching) void query.refetch(); }} />}
+    {section === 'results' ? <Card>
+      <Text accessibilityRole="header" style={font.h2}>{t('results')}</Text>
+      <Text style={font.body}>{t('resultsInfo')}</Text>
+      <ChoiceChip label={t('protocols')} selected={false} onPress={() => { clear(); select('protocols'); }} />
+      <ChoiceChip label={t('documents')} selected={false} onPress={() => { clear(); select('documents'); }} />
+    </Card> : query.isPending ? <Loading /> : query.isError ?
       query.error instanceof ApiError && query.error.status === 404 ? section === 'notifications' ?
-        <Reminders owner={owner} openPlan={openPlan} upcoming={upcoming} /> : <Empty text="Раздел пока недоступен. Уточните информацию в клинике." /> :
+        <Reminders owner={owner} openPlan={openPlan} upcoming={upcoming} /> : <Empty text={t('archiveUnavailable')} /> :
         <ErrorState error={query.error} onRetry={() => query.refetch()} /> :
       items.length ? <>{section === 'notifications' && result && <SourceBadge source={result.meta.source} />}{items}</> :
-        <>{result && <SourceBadge source={result.meta.source} />}<Empty text={id ? 'Этот протокол пока недоступен в выбранном филиале.' : 'Пока нет данных в этом разделе.'} /></>}
+        <>{result && <SourceBadge source={result.meta.source} />}<Empty text={t(id ? 'protocolUnavailable' : 'noArchive')} /></>}
   </>;
 }
