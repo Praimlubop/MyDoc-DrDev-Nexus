@@ -4,6 +4,8 @@
  * Пациент увидит только то, что врач отметил и отправил: без решения врача шаг не публикуется.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '../../i18n';
+import type { Key } from '../../i18n/ru';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CareStep, CareStepKind, ISODate, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { ApiError } from '../../api/client';
@@ -26,6 +28,37 @@ const METHOD: Record<string, string> = {
   ai: 'близко по смыслу (модель BGE-M3) — проверьте',
   learned: 'по вашим прошлым решениям',
 };
+
+/**
+ * Nexus Explain: какие проверки совместимости прошла услуга. Свёрнуто в одну строку «Почему эта услуга»,
+ * чтобы не загромождать карточку. Только факты проверок — без процентов уверенности.
+ */
+function Explain({ checks }: { checks: Array<{ label: string; ok: boolean; note?: string }> }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const styles = useStyles();
+  const failed = checks.filter((c) => !c.ok).length;
+  return (
+    <View style={styles.explain}>
+      <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={6}>
+        <Text style={[styles.explainToggle, failed > 0 && styles.warnSmall]}>
+          {failed > 0 ? t('review.explainFail', { n: failed }) : t('review.explainOk', { n: checks.length })} {open ? '⌃' : '⌄'}
+        </Text>
+      </Pressable>
+      {open
+        ? checks.map((c) => (
+            <View key={c.label} style={styles.explainRow}>
+              <Text style={[styles.explainMark, c.ok ? styles.explainOk : styles.warnSmall]}>{c.ok ? '✓' : '!'}</Text>
+              <Text style={[styles.explainText, !c.ok && styles.warnSmall]}>
+                {c.label}
+                {c.note ? ` — ${c.note}` : ''}
+              </Text>
+            </View>
+          ))
+        : null}
+    </View>
+  );
+}
 
 /** Быстрые сроки от даты протокола: на телефоне удобнее, чем календарь. */
 const QUICK_DUE: { label: string; days: number | null }[] = [
@@ -69,11 +102,11 @@ function confirmIncompatible(service: string, why: string, yes: () => void) {
  * «Нужно решение» — нет услуги, несколько вариантов или подбор по смыслу/приблизительный. «При условии» — шаг с условием.
  */
 type Group = 'decide' | 'ready' | 'cond';
-const GROUPS: Array<{ key: Group; title: string; hint: string }> = [
-  { key: 'decide', title: 'Нужно ваше решение', hint: 'проверьте услугу' },
-  { key: 'ready', title: 'Готово к записи', hint: 'можно отправлять' },
-  { key: 'cond', title: 'При условии', hint: 'пациент увидит условие' },
-];
+const GROUPS: Array<{ key: Group; title: Key; hint: Key }> = [
+  { key: 'decide', title: 'review.decide.title', hint: 'review.decide.hint' },
+  { key: 'ready', title: 'review.ready.title', hint: 'review.ready.hint' },
+  { key: 'cond', title: 'review.cond.title', hint: 'review.cond.hint' },
+]
 export function groupOf(s: CareStep): Group {
   if (!s.match || s.match.method === 'ai' || s.match.method === 'fuzzy') return 'decide';
   if (s.condition) return 'cond';
@@ -101,6 +134,7 @@ export function dueText(from: ISODate | null, to: ISODate | null): string {
 }
 
 export function CareStepsReview({ protocol }: { protocol: Protocol }) {
+  const { t } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   const steps = useProtocolSteps(protocol.id);
@@ -195,7 +229,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
             return (
               <View key={g.key} style={[styles.stat, g.key === 'decide' && n > 0 && styles.statWarn]}>
                 <Text style={[styles.statNum, g.key === 'decide' && n > 0 && styles.statNumWarn]}>{n}</Text>
-                <Text style={styles.statLabel}>{g.title}</Text>
+                <Text style={styles.statLabel}>{t(g.title)}</Text>
               </View>
             );
           })}
@@ -210,8 +244,8 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
           <View key={g.key} style={styles.group}>
             <View style={styles.groupHead}>
               <View style={[styles.groupDot, g.key === 'decide' ? styles.dotWarn : g.key === 'cond' ? styles.dotCond : styles.dotOk]} />
-              <Text style={styles.groupTitle} accessibilityRole="header">{g.title}</Text>
-              <Text style={styles.groupHint} numberOfLines={1}>{g.hint}</Text>
+              <Text style={styles.groupTitle} accessibilityRole="header">{t(g.title)}</Text>
+              <Text style={styles.groupHint} numberOfLines={1}>{t(g.hint)}</Text>
             </View>
             {inGroup.map((s) => (
               <StepEditor key={s.id} step={s} group={g.key} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
@@ -241,7 +275,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
       {pending.length > 0 ? (
         <View style={styles.footer}>
           {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
-          <Text style={styles.footHint}>Пациент увидит только отмеченные шаги.</Text>
+          <Text style={styles.footHint}>{t('review.footer')}</Text>
           <Pressable style={[styles.primary, confirm.isPending && styles.dim]} onPress={send} disabled={confirm.isPending} accessibilityRole="button">
             {confirm.isPending ? (
               <ActivityIndicator color={colors.primaryText} />
@@ -257,6 +291,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
 
 /** Экран успешной отправки: что именно ушло пациенту и что будет дальше. Анимация — только без «Уменьшения движения». */
 function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
+  const { t } = useI18n();
   const { font } = useTheme();
   const styles = useStyles();
   const scale = useRef(new Animated.Value(0.6)).current;
@@ -296,7 +331,7 @@ function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
           <Text style={styles.sentMarkText}>✓</Text>
         </Animated.View>
         <View style={styles.flex}>
-          <Text style={styles.sentTitle}>Маршрут отправлен</Text>
+          <Text style={styles.sentTitle}>{t('review.sent')}</Text>
           <Text style={font.small}>{count} {plural(count, 'шаг', 'шага', 'шагов')} в разделе «Маршрут» у пациента</Text>
         </View>
       </View>
@@ -472,6 +507,7 @@ function Header() {
 }
 
 function StepEditor({ step, group, draft, protocolDate, onChange }: { step: CareStep; group: Group; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
+  const { t } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   // Спорные шаги раскрыты сразу; готовые — одной строкой, подробности по нажатию.
@@ -569,13 +605,23 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
               {draft.serviceId && step.match && !changedService ? (
                 <Text style={[font.small, (step.match.method === 'ai' || step.match.method === 'fuzzy') && styles.warnSmall]}>
                   {METHOD[step.match.method] ?? ''}
-                  {step.match.method === 'fuzzy' ? ` (${Math.round(step.match.confidence * 100)}%)` : ''}
                 </Text>
               ) : null}
               {draft.serviceId && step.match?.reason && !changedService ? <Text style={font.small}>{step.match.reason}</Text> : null}
               {changedService ? <Text style={font.small}>выбрано врачом</Text> : null}
+              {draft.serviceId && step.explain && !changedService ? <Explain checks={step.explain.checks} /> : null}
             </View>
           </View>
+
+          {step.after ? (
+            <View style={styles.line}>
+              <Text style={styles.label}>{t('review.order')}</Text>
+              <View style={styles.flex}>
+                <Text style={font.body}>{t('review.orderAfter', { titles: step.after.titles.join(', ') })}</Text>
+                <Text style={font.small}>{t('review.orderNote', { because: step.after.because })}</Text>
+              </View>
+            </View>
+          ) : null}
 
           {step.alternatives?.length && (!changedService || step.alternatives.some((a) => a.serviceId === draft.serviceId)) ? (
             <View style={styles.chips}>
@@ -720,6 +766,12 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   chip: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 6, backgroundColor: colors.surface },
   chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   chipWarn: { borderColor: colors.warning, borderStyle: 'dashed' },
+  explain: { marginTop: 4, gap: 2 },
+  explainToggle: { fontSize: 13, fontWeight: '600', color: colors.primary },
+  explainRow: { flexDirection: 'row', gap: 6, alignItems: 'flex-start' },
+  explainMark: { fontSize: 13, width: 12, fontWeight: '700' },
+  explainOk: { color: colors.success },
+  explainText: { fontSize: 13, color: colors.textMuted, flex: 1 },
   chipTextWarn: { color: colors.warning },
   chipText: { fontSize: 14, color: colors.text },
   chipTextOn: { color: colors.primaryText, fontWeight: '600' },

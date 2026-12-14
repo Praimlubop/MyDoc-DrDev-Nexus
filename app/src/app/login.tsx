@@ -4,6 +4,7 @@ import { EditorialTitle, NexusThreads } from '../ui/CareEditorial';
  * На демо-стенде — кнопки быстрого входа в тестовые аккаунты для жюри (синтетические данные стенда).
  */
 import { router } from 'expo-router';
+import { useI18n } from '../i18n';
 import { useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Role } from '../../../contracts/api';
@@ -17,6 +18,7 @@ type Mode = 'password' | 'code';
 
 export default function LoginScreen() {
   const { colors, font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const health = useHealth();
   const demo = health.data?.data.demo;
@@ -205,7 +207,7 @@ export default function LoginScreen() {
             ) : null}
             {demo.doctorLogin ? <Text style={font.small}>Главное — Nexus Intelligence: у врача карточка «Nexus» вверху расписания → «Начать демонстрационный приём».</Text> : null}
             <Pressable onPress={() => router.push('/integration')} accessibilityRole="link" hitSlop={8}>
-              <Text style={[font.small, { color: colors.primary, fontWeight: '600' }]}>Проверить живое подключение к API MyDoc →</Text>
+              <Text style={[font.small, { color: colors.primary, fontWeight: '600' }]}>{t('integration.link')}</Text>
             </Pressable>
           </View>
         ) : null}

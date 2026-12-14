@@ -528,6 +528,13 @@ export interface CareStep {
   updatedAt: string;
   /** Условный шаг: дословное условие врача («при сохранении болей»). Пациенту показывать вместе с условием, не как обязательное действие. */
   condition?: string;
+  /** Nexus Explain (только врачу): какие проверки совместимости пройдены для выбранной услуги. Без процентов уверенности. */
+  explain?: { checks: Array<{ label: string; ok: boolean; note?: string }> };
+  /**
+   * Nexus Dependencies: шаг ждёт результатов других шагов того же протокола — только если врач прямо так написал.
+   * because — слова врача («с результатами анализов»). Сроки не меняются.
+   */
+  after?: { stepIds: string[]; titles: string[]; because: string };
 }
 
 /**

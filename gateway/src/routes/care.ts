@@ -21,7 +21,8 @@ import { DEMO_KEEP, cleanDemoText, personalDataIn, activeDemoProtocolId, demoPro
 import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../core/session.ts';
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
-import { analyzeSteps, extractSteps, normalize, queryConcept, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
+import { linkSteps } from '../care/dependencies.ts';
+import { analyzeSteps, extractSteps, normalize, queryConcept, explainGuards, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
 import { forgetChoice, listMemory, lookupMemory, memoryKey, recordChoice, type MemoryActor } from '../care/memory.ts';
 import { SEMANTIC_POLICY, SemanticSearch } from '../care/semantic.ts';
 import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
@@ -68,7 +69,12 @@ const MAX_STEPS = 30;
 const ADMIN_MIN_PER_STEP = 4;
 
 export function publicStep(s: StoredStep): CareStep {
-  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, conditionClearedAt, memKey, ...pub } = s;
+  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, conditionClearedAt, memKey, ...rest } = s;
+  // Nexus Explain: для выбранной услуги показываем врачу, какие проверки совместимости она прошла.
+  const pub: CareStep =
+    rest.match && !manual
+      ? { ...rest, explain: { checks: explainGuards(s.quote, { id: rest.match.serviceId, name: rest.match.serviceName, branchId: s.branchId } as Service) } }
+      : rest;
   if (!pub.alternatives?.length || manual) return pub;
   // Варианты помечаем той же проверкой, что и ручной выбор: врач видит несовместимость до нажатия, а не ошибкой при отправке.
   return {
@@ -84,6 +90,14 @@ export function publicStep(s: StoredStep): CareStep {
  * Статус по журналу MyDoc. Ищем неотменённую запись пациента в том же филиале на услугу шага,
  * не раньше дня протокола и не саму исходную запись.
  */
+/** Шаг для пациента: без служебного — вариантов услуг, причин подбора, предупреждений и проверок, которые видит только врач. */
+export function patientStep(s: StoredStep): CareStep {
+  const { alternatives, explain, ...pub } = publicStep(s);
+  if (!pub.match) return pub;
+  const { reason, warning, ...match } = pub.match;
+  return { ...pub, match };
+}
+
 export function liveStatus(step: StoredStep, journal: RawJournal[], nowMs: number): { status: CareStep['status']; appointmentId: number | null } {
   const { status, appointmentId } = liveRow(step, journal, nowMs);
   return { status, appointmentId };
@@ -294,7 +308,7 @@ export function careRoutes(deps: CareDeps) {
     const enriched = await Promise.all(open.map((d) => enrich(d, tenant, protocol.branchId, services, actor)));
     const fresh = enriched.map((d) => toStored(d, protocol, doctor, protocolDate, stamp));
     for (const st of fresh) store.set(CARE_STEPS, st.id, st);
-    const list = [...decided, ...fresh].map(publicStep);
+    const list = linkSteps([...decided, ...fresh].map(publicStep));
     return c.json(envelope(list, { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
   });
 
@@ -353,7 +367,7 @@ export function careRoutes(deps: CareDeps) {
   r.get('/doctor/protocols/:id/care-steps', sessions.require('doctor'), async (c) => {
     const s = sessionOf(c);
     const { protocol, tenant } = await protocolForDoctor(s, c.req.param('id'));
-    return c.json(envelope(stepsOfProtocol(tenant.config.id, protocol.id).map(publicStep), { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
+    return c.json(envelope(linkSteps(stepsOfProtocol(tenant.config.id, protocol.id).map(publicStep)), { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
   });
 
   /**
@@ -450,7 +464,7 @@ export function careRoutes(deps: CareDeps) {
       out.push(next);
       remember(s, next, before.get(next.id)!);
     }
-    return c.json(envelope(out.map(publicStep), { source: 'local' }));
+    return c.json(envelope(linkSteps(out.map(publicStep)), { source: 'local' }));
   });
 
   /**
@@ -556,9 +570,10 @@ export function careRoutes(deps: CareDeps) {
       for (let i = steps.length - 1; i >= 0; i--) if (isDemoProtocolId(steps[i].protocolId) && steps[i].protocolId !== demo) steps.splice(i, 1);
       if (steps.length === 0) continue;
       const journal = await patientJournal(tenant, rec.patientId);
-      for (const st of steps) out.push({ ...publicStep(st), ...liveStatus(st, journal, now()) });
+      for (const st of steps) out.push({ ...patientStep(st), ...liveStatus(st, journal, now()) });
     }
     const rank: Record<string, number> = { overdue: 0, confirmed: 1, booked: 2, done: 3 };
+    out.splice(0, out.length, ...linkSteps(out));
     out.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || (a.dueTo ?? '9999').localeCompare(b.dueTo ?? '9999'));
     return c.json(envelope(out, { source: 'local' }));
   });

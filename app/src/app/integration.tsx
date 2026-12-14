@@ -10,24 +10,27 @@ import type { IntegrationProbe, IntegrationStatus } from '../../../contracts/api
 import { api } from '../api/client';
 import { ErrorState, Loading } from '../ui/States';
 import { makeStyles, radius, space, useTheme } from '../ui/theme';
+import { useI18n } from '../i18n';
+import type { Key } from '../i18n/ru';
 
-const WHAT: Record<string, string> = {
-  'GET /branches': 'Филиалы',
-  'GET /bookingservices': 'Услуги онлайн-записи',
-  'GET /bookingstaff': 'Врачи на услугу',
-  'GET /bookingavailability': 'Даты со свободными окнами',
+const WHAT: Record<string, Key> = {
+  'GET /branches': 'probe.branches',
+  'GET /bookingservices': 'probe.services',
+  'GET /bookingstaff': 'probe.staff',
+  'GET /bookingavailability': 'probe.availability',
 };
 
-const ERR: Record<string, string> = {
-  auth: 'нет доступа',
-  rate_limit: 'лимит запросов',
-  not_found: 'не найдено',
-  validation: 'отклонён запрос',
-  upstream: 'нет ответа',
+const ERR: Record<string, Key> = {
+  auth: 'probe.err.auth',
+  rate_limit: 'probe.err.rate_limit',
+  not_found: 'probe.err.not_found',
+  validation: 'probe.err.validation',
+  upstream: 'probe.err.upstream',
 };
 
 export default function IntegrationScreen() {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const q = useQuery({
     queryKey: ['integration-status'],
@@ -35,7 +38,7 @@ export default function IntegrationScreen() {
     staleTime: 30_000,
   });
   const d = q.data?.data;
-  const all = d ? d.tenants.flatMap((t) => [...t.probes, ...t.branches.flatMap((b) => b.probes)]) : [];
+  const all = d ? d.tenants.flatMap((tn) => [...tn.probes, ...tn.branches.flatMap((b) => b.probes)]) : [];
   const okCount = all.filter((p) => p.ok).length;
 
   return (
@@ -43,10 +46,10 @@ export default function IntegrationScreen() {
       contentContainerStyle={styles.page}
       refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} />}
     >
-      <Stack.Screen options={{ title: 'Интеграция MyDoc' }} />
+      <Stack.Screen options={{ title: t('integration.title') }} />
       {q.isPending ? (
         <>
-          <Text style={font.small}>Обращаемся к API MyDoc по каждому филиалу…</Text>
+          <Text style={font.small}>{t('integration.loading')}</Text>
           <Loading />
         </>
       ) : q.isError || !d ? (
@@ -54,53 +57,46 @@ export default function IntegrationScreen() {
       ) : (
         <>
           <View style={[styles.hero, okCount === all.length ? styles.heroOk : styles.heroWarn]}>
-            <Text style={styles.heroNum}>
-              {okCount} из {all.length}
-            </Text>
-            <Text style={styles.heroText}>запросов к API MyDoc выполнено успешно</Text>
+            <Text style={styles.heroNum}>{t('integration.okOf', { ok: okCount, all: all.length })}</Text>
+            <Text style={styles.heroText}>{t('integration.okText')}</Text>
             <Text style={styles.heroMeta}>
-              Проверено {timeOf(d.checkedAt)}
-              {d.cachedForSec > 0 ? ` · ${d.cachedForSec} с назад` : ''} · всего {(d.durationMs / 1000).toFixed(1)} с
+              {t('integration.checkedAt', { time: timeOf(d.checkedAt) })}
+              {d.cachedForSec > 0 ? ` · ${t('integration.ago', { sec: d.cachedForSec })}` : ''} · {t('integration.total', { sec: (d.durationMs / 1000).toFixed(1) })}
             </Text>
           </View>
 
-          {d.tenants.map((t) => (
-            <View key={t.tenantId} style={styles.card}>
+          {d.tenants.map((tn) => (
+            <View key={tn.tenantId} style={styles.card}>
               <View style={styles.row}>
-                <Text style={[styles.title, styles.flex]}>{t.name}</Text>
-                {t.testStand ? <Text style={styles.tag}>тестовый стенд</Text> : null}
+                <Text style={[styles.title, styles.flex]}>{tn.name}</Text>
+                {tn.testStand ? <Text style={styles.tag}>{t('integration.testStand')}</Text> : null}
               </View>
-              {t.probes.map((p, i) => (
+              {tn.probes.map((p, i) => (
                 <ProbeRow key={`t${i}`} p={p} />
               ))}
-              {t.branches.map((b) => (
+              {tn.branches.map((b) => (
                 <View key={b.branchId} style={styles.branch}>
                   <Text style={styles.branchName}>
-                    {b.name} <Text style={styles.muted}>· филиал {b.branchId}</Text>
+                    {b.name} <Text style={styles.muted}>· {t('integration.branch', { id: b.branchId })}</Text>
                   </Text>
                   {b.probes.map((p, i) => (
                     <ProbeRow key={i} p={p} />
                   ))}
-                  {b.sampleService ? <Text style={styles.muted}>Окна проверены по услуге «{b.sampleService}».</Text> : null}
+                  {b.sampleService ? <Text style={styles.muted}>{t('integration.sample', { name: b.sampleService })}</Text> : null}
                 </View>
               ))}
-              <Text style={styles.muted}>
-                Последний успешный ответ: {t.lastOkAt ? timeOf(t.lastOkAt) : '—'} · запросов с запуска шлюза: {t.requests}, ошибок: {t.errors}
-              </Text>
+              <Text style={styles.muted}>{t('integration.lastOk', { time: tn.lastOkAt ? timeOf(tn.lastOkAt) : '—', req: tn.requests, err: tn.errors })}</Text>
             </View>
           ))}
 
           <View style={styles.card}>
-            <Text style={styles.title}>Шлюз</Text>
-            <Meta k="Версия" v={d.gateway.commit} />
-            <Meta k="Движок Nexus" v={d.gateway.engineVersion} />
-            <Meta k="Контракт API" v={`v${d.gateway.contractVersion}`} />
-            <Meta k="Поиск по смыслу" v={d.gateway.semantic === 'off' ? 'выключен' : d.gateway.semantic} />
+            <Text style={styles.title}>{t('integration.gateway')}</Text>
+            <Meta k={t('integration.version')} v={d.gateway.commit} />
+            <Meta k={t('integration.engine')} v={d.gateway.engineVersion} />
+            <Meta k={t('integration.contract')} v={`v${d.gateway.contractVersion}`} />
+            <Meta k={t('integration.semantic')} v={d.gateway.semantic === 'off' ? t('integration.off') : d.gateway.semantic} />
           </View>
-          <Text style={styles.muted}>
-            Числа — из ответов MyDoc в момент проверки. Токены, пациенты и ФИО сюда не попадают. Результат хранится 60 секунд, чтобы не
-            нагружать API клиники.
-          </Text>
+          <Text style={styles.muted}>{t('integration.footer')}</Text>
         </>
       )}
     </ScrollView>
@@ -109,11 +105,13 @@ export default function IntegrationScreen() {
 
 function ProbeRow({ p }: { p: IntegrationProbe }) {
   const styles = useStyles();
+  const { t } = useI18n();
+  const what = WHAT[p.method] ? t(WHAT[p.method]) : p.method;
   return (
-    <View style={styles.probe} accessible accessibilityLabel={`${WHAT[p.method] ?? p.method}: ${p.ok ? `${p.count}, ${p.latencyMs} мс` : 'ошибка'}`}>
+    <View style={styles.probe} accessible accessibilityLabel={`${what}: ${p.ok ? `${p.count}, ${p.latencyMs} мс` : t('probe.err.other')}`}>
       <Text style={[styles.dot, p.ok ? styles.ok : styles.bad]}>●</Text>
       <View style={styles.flex}>
-        <Text style={styles.what}>{WHAT[p.method] ?? p.method}</Text>
+        <Text style={styles.what}>{what}</Text>
         <Text style={styles.method}>{p.method}</Text>
       </View>
       {p.ok ? (
@@ -122,7 +120,7 @@ function ProbeRow({ p }: { p: IntegrationProbe }) {
           <Text style={styles.method}>{p.latencyMs} мс</Text>
         </View>
       ) : (
-        <Text style={styles.badText}>{ERR[p.error ?? ''] ?? 'ошибка'}</Text>
+        <Text style={styles.badText}>{t(ERR[p.error ?? ''] ?? 'probe.err.other')}</Text>
       )}
     </View>
   );

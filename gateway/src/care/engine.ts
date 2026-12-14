@@ -957,6 +957,22 @@ function analyteGuard(norm: string, serviceName: string): string | null {
  * Проверки совместимости услуги с текстом рекомендации — одни для движка, памяти выбора врача и семантического поиска.
  * strict — уточнение в названии услуги, которого нет в тексте, тоже считаем несовпадением.
  */
+/**
+ * Nexus Explain: те же проверки, что у serviceGuard, но каждая отдельно — врач видит, что именно сверено.
+ * На подбор услуги не влияет. Порядок и смысл проверок совпадают с serviceGuard.
+ */
+export function explainGuards(text: string, service: Service): Array<{ label: string; ok: boolean; note?: string }> {
+  const t = normalize(text);
+  const param = paramConflict(t, service.name, false);
+  const analyte = analyteGuard(t, service.name);
+  return [
+    { label: 'Параметры исследования', ok: !param, ...(param ? { note: param } : {}) },
+    { label: 'Детский или взрослый, онлайн или очно, контраст, седация', ok: !mustDiffer(t, service.name) },
+    { label: 'Анатомия, материал, возбудитель', ok: !conflicts(t, service, false) },
+    { label: 'Показатель анализа', ok: !analyte, ...(analyte ? { note: analyte } : {}) },
+  ];
+}
+
 export function serviceGuard(text: string, service: Service, strict: boolean): string | null {
   const t = normalize(text);
   const param = paramConflict(t, service.name, strict);

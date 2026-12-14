@@ -132,6 +132,18 @@ describe('демонстрационный приём Nexus', () => {
     const route = (await call('GET', '/patient/care-steps', pat)).json.data as any[];
     expect(route.length).toBe(decide.length);
     expect(route.every((s) => s.quote && s.match)).toBe(true);
+    // Nexus Dependencies: «повторный приём … с результатами анализов» ждёт анализов — так написал врач.
+    const revisit = route.find((s) => /Повторный приём/.test(s.quote));
+    expect(revisit.after.because).toMatch(/с результатами анализов/);
+    expect(revisit.after.titles.length).toBeGreaterThanOrEqual(2);
+    expect(route.filter((s) => revisit.after.stepIds.includes(s.id)).every((s) => s.kind === 'lab')).toBe(true);
+    // Пациенту не уходит служебное врача: варианты услуг, проверки, причины подбора и предупреждения.
+    expect(route.some((s) => s.alternatives || s.explain || s.match.reason !== undefined || s.match.warning !== undefined)).toBe(false);
+    // Nexus Explain: у каждой подобранной услуги врач видит пройденные проверки совместимости, без процентов.
+    for (const s of steps.filter((x) => x.match)) {
+      expect(s.explain.checks.length).toBe(4);
+      expect(s.explain.checks.every((c: any) => c.ok)).toBe(true);
+    }
     const protocols = (await call('GET', '/patient/protocols', pat)).json.data as any[];
     expect(protocols.some((x) => x.id === p.id && x.demo === true)).toBe(true);
   });
@@ -249,6 +261,10 @@ describe('демонстрационный приём Nexus', () => {
     expect(saved.match.serviceName).toBe('УЗИ почек');
     expect(saved.match.warning).toContain('кровоток');
     expect(saved.match.method).toBe('exact'); // решение врача, а не подсказка Nexus
+    // Объяснение не прячет несовместимость: проверка параметров не пройдена и объяснена.
+    const failed = saved.explain.checks.filter((c: any) => !c.ok);
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.map((c: any) => c.note ?? '').join(' ')).toContain('кровоток');
     // В память не попало: в новом случае Nexus снова не подставляет УЗИ почек.
     const next = (await call('POST', '/doctor/demo-case', a, { branchId: 2 })).json.data;
     const again = (await call('POST', `/doctor/protocols/${encodeURIComponent(next.id)}/care-steps/suggest`, a)).json.data.find((x: any) => /допплер/i.test(x.quote));

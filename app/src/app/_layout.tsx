@@ -1,5 +1,7 @@
 import { ThemeSwitch } from '../ui/ThemeSwitch';
 import { ThemeProvider } from '../ui/ThemeProvider';
+import { LocaleProvider } from '../i18n';
+import { LanguageSwitch } from '../i18n/LanguageSwitch';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Link, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -9,7 +11,7 @@ import { useSession } from '../auth/session';
 import { useTheme } from '../ui/theme';
 
 export default function RootLayout() {
-  return <ThemeProvider><Navigation /></ThemeProvider>;
+  return <ThemeProvider><LocaleProvider><Navigation /></LocaleProvider></ThemeProvider>;
 }
 function Navigation() {
   const { colors } = useTheme();
@@ -49,7 +51,7 @@ function Navigation() {
         }}
       >
         <Stack.Screen name="index" options={{ title: 'MyDoc Care', headerBackVisible: false, headerRight: () => <AccountButton /> }} />
-        <Stack.Screen name="login" options={{ title: 'Вход', headerRight: () => <ThemeSwitch /> }} />
+        <Stack.Screen name="login" options={{ title: 'Вход', headerRight: () => <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><LanguageSwitch /><ThemeSwitch /></View> }} />
         <Stack.Screen name="appearance" options={{ title: 'Оформление' }} />
         <Stack.Screen name="integration" options={{ title: 'Интеграция MyDoc' }} />
         <Stack.Screen name="profile" options={{ title: 'Профиль' }} />
