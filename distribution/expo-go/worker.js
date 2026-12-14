@@ -4,13 +4,14 @@
  *    /stable — проверенная версия для жюри, /next — новая до переключения;
  *  - /install — страница установки с QR-кодами (Android APK и iOS Expo Go);
  *  - /android/<файл>.apk — APK для Android (репозиторий приватный, GitHub Releases без входа не открывается);
- *    /android/latest — переход на актуальный APK.
+ *    /android/latest — переход на актуальный APK. APK больше 25 МиБ (лимит файла статики) лежит частями
+ *    и отдаётся одним потоком с полной длиной: телефон получает обычный файл, SHA-256 тот же.
  */
 const CHANNELS = new Set(['stable', 'next']);
 const page = (status, text) => new Response(text, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const parts = url.pathname.split('/').filter(Boolean);
     const head = parts[0];
@@ -31,7 +32,33 @@ export default {
         const { file } = await meta.json();
         return Response.redirect(new URL(`/android/${file}`, url), 302);
       }
-      if (!/^[\w.-]+\.apk$/.test(parts[1] ?? '')) return env.ASSETS.fetch(request);
+      if (!/^[\w.-]+\.apk$/.test(parts[1] ?? '')) return page(404, 'Not found');
+      const metaRes = await env.ASSETS.fetch(new URL('/android/latest.json', url));
+      const meta = metaRes.ok ? await metaRes.json() : null;
+      if (meta?.parts?.length && meta.file === parts[1]) {
+        const { readable, writable } = new TransformStream();
+        const pump = (async () => {
+          try {
+            for (const p of meta.parts) {
+              const r = await env.ASSETS.fetch(new URL(`/android/${p}`, url));
+              if (!r.ok || !r.body) throw new Error('part');
+              await r.body.pipeTo(writable, { preventClose: true });
+            }
+            await writable.close();
+          } catch (e) {
+            await writable.abort(e);
+          }
+        })();
+        ctx.waitUntil(pump);
+        return new Response(readable, {
+          headers: {
+            'content-type': 'application/vnd.android.package-archive',
+            'content-length': String(meta.size),
+            'content-disposition': `attachment; filename="${parts[1]}"`,
+            'cache-control': 'public, max-age=300',
+          },
+        });
+      }
       const res = await env.ASSETS.fetch(request);
       if (!res.ok) return page(404, 'Файл не найден. Актуальный APK: /android/latest');
       return new Response(res.body, {

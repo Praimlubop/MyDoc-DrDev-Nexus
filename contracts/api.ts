@@ -750,10 +750,57 @@ export const ROUTES = {
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
   doctorNotifications: 'GET /v1/doctor/notifications?branchId=', // AppNotification[] (local): запись по шагу, просрочка без записи, неподписанный черновик
   clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
+  careSchedule: 'GET /v1/patient/care-schedule?branchId=&prefer=', // CareSchedulePlan — только предложение, записывает пациент
 
   // Служебное
   health: 'GET /v1/health',
 } as const;
+
+/**
+ * Nexus Smart Schedule: предложение порядка и времени записей по подтверждённым врачом шагам.
+ * Шлюз только читает: ничего не записывает в MyDoc. Порядок и сроки — из назначений врача, их мы не меняем.
+ */
+export interface CareScheduleVisit {
+  stepId: string;
+  title: string;
+  serviceId: number;
+  serviceName: string;
+  branchId: number;
+  doctorId: number;
+  doctorName: string;
+  day: ISODate;
+  timeFrom: HHMM;
+  timeTo: HHMM;
+  durationMin: number;
+}
+
+export interface CareScheduleVariant {
+  /** fastest — всё как можно раньше; fewest_trips — максимум визитов в один день; convenient — предпочтение времени дня (нужен prefer). */
+  key: 'fastest' | 'fewest_trips' | 'convenient';
+  title: string;
+  visits: CareScheduleVisit[];
+  /** Число разных дней. */
+  trips: number;
+  firstDay: ISODate;
+  lastDay: ISODate;
+  /** Почему так, человеческим языком. */
+  notes: string[];
+}
+
+export interface CareScheduleSkipped {
+  stepId: string;
+  title: string;
+  reason: 'clinical_condition' | 'everyday_condition' | 'no_service' | 'no_slots' | 'dependency' | 'limit' | 'budget';
+  text: string;
+}
+
+export interface CareSchedulePlan {
+  variants: CareScheduleVariant[];
+  skipped: CareScheduleSkipped[];
+  horizonDays: number;
+  generatedAt: string;
+  disclaimer: string;
+}
 
 /**
  * GET /v1/integration/status — проверка интеграции с MyDoc. Шлюз сам делает настоящие запросы к API MyDoc

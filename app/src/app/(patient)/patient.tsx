@@ -6,7 +6,9 @@ import { Redirect, router, Stack, useIsFocused, useLocalSearchParams } from 'exp
 
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { BackHandler, Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { DOCK_SPACE, LiquidDock } from '../../ui/LiquidDock';
+import { tabs } from '../../ui/Identity';
 import { TestCardBadge } from '../../ui/SourceBadge';
 import { useHealth } from '../../api/auth';
 import { Reveal } from '../../ui/PatientMotion';
@@ -63,6 +65,12 @@ function PatientScreen() {
     wasFocused.current = focused;
   }, [focused, cache]);
   useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [tab, life]);
+  // Системная «Назад» на Android: из раздела — на главную пациента, а не выход из кабинета.
+  useEffect(() => {
+    if (!focused || (tab === 'Главная' && life === 'home')) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => { setLife('home'); setTab('Главная'); return true; });
+    return () => sub.remove();
+  }, [focused, tab, life]);
   if (!ready) return <Loading />;
   if (!session) return <Redirect href="/login" />;
   if (session.activeRole !== 'patient') return <Redirect href="/profile" />;
@@ -110,7 +118,7 @@ function PatientScreen() {
         style={{ minHeight:44, justifyContent:'center', paddingHorizontal:space.sm }}>
         <Text style={{ ...font.small, color:colors.primary, fontWeight:'600' }}>{t('settings')}</Text>
       </Pressable> : undefined }} />
-    <ScrollView ref={scroll} key={key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+    <ScrollView ref={scroll} key={key(owner) + (protocol ?? "")} contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: simple ? space.lg : DOCK_SPACE + space.lg }}>
       {home && (compact || simple) && <PatientRow title={t('settings')} onPress={() => openLife('settings')} />}
       {tab === 'Главная' && !home && <PatientRow title={t('home')} onPress={() => openLife('home')} />}
       {home && <EditorialTitle>{t('hello')}{nameLabel ? ', ' + nameLabel : ''}</EditorialTitle>}
@@ -156,6 +164,7 @@ function PatientScreen() {
           owner={owner} protocol={protocol} clear={() => setProtocol(undefined)} />}
       </Reveal>
     </ScrollView>
-    <BottomBar><PatientNav active={tab} select={select} /></BottomBar>
+    {simple ? <BottomBar><PatientNav active={tab} select={select} /></BottomBar> :
+      <LiquidDock active={tab} onSelect={select} items={tabs.map((name, i) => ({ key: name, icon: name, label: t((['home', 'visits', 'route', 'records', 'profile'] as const)[i]) }))} />}
   </View>;
 }

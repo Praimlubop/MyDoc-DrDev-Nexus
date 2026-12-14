@@ -3,6 +3,7 @@ import { ThemeProvider } from '../ui/ThemeProvider';
 import { LocaleProvider } from '../i18n';
 import { LanguageSwitch } from '../i18n/LanguageSwitch';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Link, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
@@ -11,7 +12,8 @@ import { useSession } from '../auth/session';
 import { useTheme } from '../ui/theme';
 
 export default function RootLayout() {
-  return <ThemeProvider><LocaleProvider><Navigation /></LocaleProvider></ThemeProvider>;
+  // Корень жестов: перетаскивание по Liquid Dock и другие нативные жесты.
+  return <GestureHandlerRootView style={{ flex: 1 }}><ThemeProvider><LocaleProvider><Navigation /></LocaleProvider></ThemeProvider></GestureHandlerRootView>;
 }
 function Navigation() {
   const { colors } = useTheme();

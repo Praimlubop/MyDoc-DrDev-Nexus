@@ -27,6 +27,8 @@ const apkSrc = arg('apk');
 const apkCommit = arg('apk-commit');
 const repo = 'https://github.com/Praimlubop/MyDoc-DrDev-Nexus';
 const MAX_ASSET = 25 * 1024 * 1024;
+/** Файл статики Workers — до 25 МиБ. Больший APK кладём частями, Worker отдаёт их одним потоком. */
+const PART = 24 * 1024 * 1024;
 
 // APK: кладём в public/android, старые файлы убираем (откат — релизы GitHub и прошлая версия Worker).
 const apkDir = resolve(pub, 'android');
@@ -34,12 +36,20 @@ mkdirSync(apkDir, { recursive: true });
 if (apkSrc) {
   if (!apkCommit || !/^[0-9a-f]{7,40}$/.test(apkCommit)) throw new Error('Нужен --apk-commit <sha>.');
   const size = statSync(apkSrc).size;
-  if (size > MAX_ASSET) throw new Error(`APK ${size} байт больше лимита статики Workers (25 МиБ).`);
   for (const f of readdirSync(apkDir)) rmSync(resolve(apkDir, f));
   const name = `MyDoc-Care-Android-${apkCommit.slice(0, 7)}-arm64.apk`;
-  copyFileSync(apkSrc, resolve(apkDir, name));
-  const sha256 = createHash('sha256').update(readFileSync(apkSrc)).digest('hex');
-  writeFileSync(resolve(apkDir, 'latest.json'), JSON.stringify({ file: name, commit: apkCommit, sha256, size, builtAt: new Date().toISOString() }, null, 2));
+  const bytes = readFileSync(apkSrc);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  let parts;
+  if (size > MAX_ASSET) {
+    parts = [];
+    for (let i = 0, n = 0; i < size; i += PART, n++) {
+      const part = `${name}.part${n}`;
+      writeFileSync(resolve(apkDir, part), bytes.subarray(i, Math.min(size, i + PART)));
+      parts.push(part);
+    }
+  } else copyFileSync(apkSrc, resolve(apkDir, name));
+  writeFileSync(resolve(apkDir, 'latest.json'), JSON.stringify({ file: name, commit: apkCommit, sha256, size, ...(parts ? { parts } : {}), builtAt: new Date().toISOString() }, null, 2));
 }
 const apkMetaFile = resolve(apkDir, 'latest.json');
 const apk = existsSync(apkMetaFile) ? JSON.parse(readFileSync(apkMetaFile, 'utf8')) : null;

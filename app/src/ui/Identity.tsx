@@ -18,7 +18,7 @@ export function useReducedMotion() {
 }
 
 export const tabs = ['Главная', 'Записи', 'Маршрут', 'Медкарта', 'Профиль'] as const;
-type IconName = typeof tabs[number] | 'Плюс' | 'Далее';
+export type IconName = typeof tabs[number] | 'Плюс' | 'Далее';
 export function Icon({ name, color: supplied }: { name: IconName; color?: string }) {
   const { colors } = useTheme();
   const color = supplied ?? colors.primary;
