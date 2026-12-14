@@ -122,7 +122,7 @@ function Checkout({ visit, payments, owner }: { visit: Appointment; payments: Pa
         {confirm ? <>
           <Text style={font.body}>{t('demoConfirmation')}</Text>
           <Button label={t('confirmDemo')} onPress={pay} busy={busy} />
-          {!busy && <ChoiceChip selected={false} label={t('cancel')} onPress={() => setConfirm(false)} />}
+          {!busy && <ChoiceChip selected={false} label={t('notNow')} onPress={() => setConfirm(false)} />}
         </> : <Button label={t('demoPay')} busy={busy} onPress={() => setConfirm(true)} />}
       </>}
     {!!error && <Text accessibilityRole="alert" style={font.body}>{error}</Text>}

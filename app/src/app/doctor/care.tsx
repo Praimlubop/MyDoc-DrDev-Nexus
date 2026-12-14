@@ -160,7 +160,7 @@ function byPatient(rows: CareGapRow[]) {
 function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapRow; count: number }> }) {
   const { font } = useTheme();
   const styles = useStyles();
-  const anyOverdue = rows.some((x) => x.row.step.status === 'overdue');
+  const anyOverdue = rows.some((x) => x.row.step.status === 'overdue' || reasonOf(x.row) === 'lost');
   return (
     <View style={[styles.card, anyOverdue && styles.cardAlert]}>
       <Text style={styles.name}>{name}</Text>
@@ -177,12 +177,19 @@ function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapR
                 {dueText(row.step.dueFrom, row.step.dueTo)}
                 {row.step.match ? ` · ${row.step.match.serviceName}` : ' · через администратора'}
               </Text>
+              {row.lostVisitDay && (row.reason === 'cancelled' || row.reason === 'no_show') ? (
+                <Text style={styles.lostLine}>
+                  {row.reason === 'cancelled'
+                    ? `Запись на ${dayMonth(row.lostVisitDay)} отменена, новой нет`
+                    : `Неявка на приём ${dayMonth(row.lostVisitDay)}, новой записи нет`}
+                </Text>
+              ) : null}
             </View>
             <Text style={[styles.pill, overdue || reasonOf(row) === 'lost' ? styles.pillAlert : styles.pillSoon]}>
-              {row.reason === 'cancelled' && row.lostVisitDay
-                ? `отмена ${dayMonth(row.lostVisitDay)}`
-                : row.reason === 'no_show' && row.lostVisitDay
-                  ? `не пришёл ${dayMonth(row.lostVisitDay)}`
+              {row.reason === 'cancelled'
+                ? 'отмена'
+                : row.reason === 'no_show'
+                  ? 'неявка'
                   : overdue
                     ? `+${row.daysOverdue} дн.`
                     : 'скоро'}
@@ -253,6 +260,7 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   gapLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingTop: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, marginTop: space.xs },
   times: { color: colors.textMuted, fontWeight: '600' },
   filters: { gap: space.sm, paddingVertical: 2 },
+  lostLine: { fontSize: 13, fontWeight: '600', color: colors.danger, marginTop: 2 },
   filter: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: colors.surface },
   filterOn: { backgroundColor: colors.primary },
   filterText: { fontSize: 13, fontWeight: '600', color: colors.text },

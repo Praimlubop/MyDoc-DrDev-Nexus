@@ -254,12 +254,19 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect(list[0].body).toMatch(/^Пациент Один · визит 18\.01 в \d\d:\d\d$/);
     expect(JSON.stringify(list)).not.toContain(lab.title);
 
-    // Запись отменили, срок прошёл — «просрочен без записи».
+    // Запись отменили, срок прошёл — одно уведомление об отмене (не два: отмена + просрочка), срок — в тексте.
     journal[journal.length - 1] = jr(805, 3001, 500, DAY('2030-01-18'), 1, 9419, 0);
     nowMs = (DAY('2030-01-25') + 12 * 3600) * 1000;
     const doc = await login('doctor', DOCTOR);
     list = (await call('GET', '/doctor/notifications?branchId=2', doc)).json.data;
-    expect(list.map((n: any) => n.title)).toEqual(['Шаг пациента просрочен без записи']);
+    expect(list.map((n: any) => [n.id, n.title])).toEqual([[`step-lost:${lab.id}:805`, 'Запись по вашему шагу отменена']]);
+    expect(list[0].body).toBe('Пациент Один · запись на 18.01. Новой записи нет, срок прошёл.');
+    // Повторный запрос не плодит дубли: тот же id.
+    expect((await call('GET', '/doctor/notifications?branchId=2', doc)).json.data.map((n: any) => n.id)).toEqual([`step-lost:${lab.id}:805`]);
+    // Без отмены, просто прошедший срок — прежнее уведомление о просрочке.
+    journal.pop();
+    tick();
+    expect((await call('GET', '/doctor/notifications?branchId=2', doc)).json.data.map((n: any) => n.title)).toEqual(['Шаг пациента просрочен без записи']);
     expect(JSON.stringify(list)).not.toContain(lab.title);
 
     expect((await call('GET', '/doctor/notifications?branchId=77', doc)).status).toBe(404);

@@ -9,6 +9,7 @@ import type {
   Session,
 } from '../../../contracts/api';
 import { useSession } from '../auth/session';
+import { clearPatientLocalData } from '../features/patient/localData';
 import { api } from './client';
 
 export const authKeys = { health: ['health'] as const, me: (sid: string) => ['me', sid] as const };
@@ -56,6 +57,7 @@ export async function switchRole(role: Role) {
 
 export async function logout() {
   await api.post('/auth/logout').catch(() => undefined);
+  await clearPatientLocalData().catch(() => undefined);
   await useSession.getState().clear();
 }
 

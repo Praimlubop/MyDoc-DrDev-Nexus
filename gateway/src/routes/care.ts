@@ -108,9 +108,12 @@ export function liveStatus(step: StoredStep, journal: RawJournal[], nowMs: numbe
  * Nexus Radar: запись по шагу была, но её отменили или пациент не пришёл, а новой нет — шаг снова открыт.
  * Те же условия совпадения, что в liveRow: пациент, филиал, услуга шага, запись после подписи протокола.
  */
-export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number): { day: ISODate; kind: 'cancelled' | 'no_show' } | null {
+export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number): { day: ISODate; kind: 'cancelled' | 'no_show'; rowId: number } | null {
   const serviceId = step.match?.serviceId;
+  // Выполненный, отклонённый врачом или уже перезаписанный шаг не открываем: важна только отмена без новой записи.
   if (!serviceId || step.status !== 'confirmed') return null;
+  const live = liveRow(step, journal, nowMs).status;
+  if (live !== 'confirmed' && live !== 'overdue') return null;
   const from = step.protocolAt ? Date.parse(step.protocolAt) : Date.parse(`${step.protocolDate}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000;
   const lost = journal
     .filter(
@@ -123,7 +126,8 @@ export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number
         (r.rec_status === 0 || (r.status === 3 && (r.day + Math.max(r.timeto, r.timefrom)) * 1000 <= nowMs)),
     )
     .sort((a, b) => b.day + b.timefrom - (a.day + a.timefrom))[0];
-  return lost ? { day: dayTsToISO(lost.day), kind: lost.rec_status === 0 ? 'cancelled' : 'no_show' } : null;
+  // day — дата самого приёма, а не дата отмены: MyDoc не отдаёт, когда запись отменили.
+  return lost ? { day: dayTsToISO(lost.day), kind: lost.rec_status === 0 ? 'cancelled' : 'no_show', rowId: lost.id } : null;
 }
 
 function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { status: CareStep['status']; appointmentId: number | null; row?: RawJournal } {
@@ -592,7 +596,10 @@ export function careRoutes(deps: CareDeps) {
       for (let i = steps.length - 1; i >= 0; i--) if (isDemoProtocolId(steps[i].protocolId) && steps[i].protocolId !== demo) steps.splice(i, 1);
       if (steps.length === 0) continue;
       const journal = await patientJournal(tenant, rec.patientId);
-      for (const st of steps) out.push({ ...patientStep(st), ...liveStatus(st, journal, now()) });
+      for (const st of steps) {
+        const lost = lostVisit(st, journal, now());
+        out.push({ ...patientStep(st), ...liveStatus(st, journal, now()), ...(lost ? { lostVisit: { day: lost.day, kind: lost.kind } } : {}) });
+      }
     }
     const rank: Record<string, number> = { overdue: 0, confirmed: 1, booked: 2, done: 3 };
     out.splice(0, out.length, ...linkSteps(out));
@@ -614,7 +621,7 @@ export function careRoutes(deps: CareDeps) {
       for (const st of list) {
         const { row, ...live } = liveRow(st, journal, now());
         // Отмена важна, только пока шаг снова открыт: если пациент уже перезаписался или пришёл — не показываем.
-        const lost = live.status === 'confirmed' || live.status === 'overdue' ? lostVisit(st, journal, now()) : null;
+        const lost = lostVisit(st, journal, now());
         out.push({ step: st, live, row, lost });
       }
     }
@@ -641,8 +648,16 @@ export function careRoutes(deps: CareDeps) {
     };
     const ddmm = (iso: string) => iso.slice(0, 10).split('-').reverse().slice(0, 2).join('.');
     const list: AppNotification[] = [];
-    for (const { step, live, row } of out) {
-      if (live.status === 'booked' && row) {
+    for (const { step, live, row, lost } of out) {
+      // Одно уведомление на шаг: отмена важнее просрочки, id привязан к строке журнала — повтор запроса не плодит дубли.
+      if (lost && !step.condition) {
+        list.push({
+          id: `step-lost:${step.id}:${lost.rowId}`, kind: 'care_step',
+          title: lost.kind === 'cancelled' ? 'Запись по вашему шагу отменена' : 'Пациент не пришёл по вашему шагу',
+          body: `${await nameOf(step.patientId)} · запись на ${ddmm(lost.day)}. Новой записи нет${live.status === 'overdue' ? ', срок прошёл' : ''}.`,
+          createdAt: new Date(Math.min(now(), Date.parse(`${lost.day}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000)).toISOString(), read: false, link: 'mydoc://doctor/care',
+        });
+      } else if (live.status === 'booked' && row) {
         const hh = String(Math.floor(row.timefrom / 3600)).padStart(2, '0');
         const mm = String(Math.floor((row.timefrom % 3600) / 60)).padStart(2, '0');
         list.push({

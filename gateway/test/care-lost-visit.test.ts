@@ -24,12 +24,12 @@ describe('Nexus Radar — шаг снова открыт после отмены
   it('отменённая запись не закрывает шаг, и радар знает, что запись была', () => {
     const journal = [row(10, '2026-12-17', { rec_status: 0 })];
     expect(liveStatus(step, journal as any, now).status).toBe('confirmed');
-    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-17', kind: 'cancelled' });
+    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-17', kind: 'cancelled', rowId: 10 });
   });
 
   it('неявка после времени приёма — тоже открытый шаг', () => {
     const journal = [row(11, '2026-12-15', { status: 3 })];
-    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-15', kind: 'no_show' });
+    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-15', kind: 'no_show', rowId: 11 });
   });
 
   it('пациент перезаписался — шаг закрыт записью, отмена больше не важна', () => {
@@ -43,5 +43,34 @@ describe('Nexus Radar — шаг снова открыт после отмены
     const before = row(14, '2026-12-12', { rec_status: 0 });
     expect(lostVisit(step, [other, source, before] as any, now)).toBeNull();
     expect(DAY).toBe(86400);
+  });
+});
+
+describe('Nexus Radar — защита от ложных срабатываний', () => {
+  it('неявка в будущем невозможна: запись со статусом 3 до её времени не считается', () => {
+    expect(lostVisit(step, [row(20, '2026-12-18', { status: 3 })] as any, now)).toBeNull();
+  });
+
+  it('выполненный шаг не открывается заново, даже если рядом есть отменённая запись', () => {
+    const journal = [row(21, '2026-12-14', { rec_status: 0 }), row(22, '2026-12-15', { status: 2 })];
+    expect(liveStatus(step, journal as any, now).status).toBe('done');
+    expect(lostVisit(step, journal as any, now)).toBeNull();
+  });
+
+  it('отклонённый врачом или предложенный шаг не открывается', () => {
+    const journal = [row(23, '2026-12-17', { rec_status: 0 })];
+    expect(lostVisit({ ...step, status: 'dismissed' }, journal as any, now)).toBeNull();
+    expect(lostVisit({ ...step, status: 'suggested' }, journal as any, now)).toBeNull();
+  });
+
+  it('изоляция: отмена другого пациента и в другом филиале не открывает шаг', () => {
+    const otherPatient = { ...row(24, '2026-12-17', { rec_status: 0 }), patient_id: 8 };
+    const otherBranch = { ...row(25, '2026-12-17', { rec_status: 0 }), branch_id: 19 };
+    expect(lostVisit(step, [otherPatient, otherBranch] as any, now)).toBeNull();
+  });
+
+  it('дата — день отменённого приёма; берём последнюю отмену', () => {
+    const journal = [row(26, '2026-12-15', { rec_status: 0 }), row(27, '2026-12-19', { rec_status: 0 })];
+    expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-19', kind: 'cancelled', rowId: 27 });
   });
 });

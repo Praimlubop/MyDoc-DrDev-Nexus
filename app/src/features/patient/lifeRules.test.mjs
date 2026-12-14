@@ -39,7 +39,7 @@ test('Настройки локали и локальный список без�
   assert.equal(languageFromStored('kk'), 'kk');
   for (const invalid of ['kz', null, 1]) assert.equal(languageFromStored(invalid), 'ru');
   assert.match(patientText('kk', 'ready'), /Қабылдауға/);
-  assert.match(patientDate('2026-12-15', 'kk-KZ'), /желтоқсан/);
+  assert.equal(patientDate('2026-12-15', 'kk-KZ'), '2026 жылғы 15 желтоқсан');
   assert.deepEqual(readIds('[1,1,2,3,"4"]', Number.isSafeInteger, 2), [1, 2]);
   assert.deepEqual(readIds('broken data', Number.isSafeInteger, 2), []);
 });

@@ -13,7 +13,7 @@ import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 import { todayAlmaty } from '../../ui/format';
 import { Doctors, priceLabel, Schedule } from '../booking/Schedule';
 import { matchedService, patientSteps, validRange, type RecordKey } from '../patient/rules';
-import { bookedStep, optionalStep } from '../patient/lifeRules';
+import { bookedStep, optionalStep, stepNeedsReview } from '../patient/lifeRules';
 import { usePatientPlan } from '../patient/patientQueries';
 import { usePatientPreferences } from '../patient/PatientPreferences';
 import { patientDate } from '../patient/patientLanguage';
@@ -34,8 +34,9 @@ function useDeadline(s: CareStep) {
   return to ? t('dueBy') + ' ' + to : t('noDue');
 }
 
+// Одно правило для главной и маршрута: иначе главная пишет «Уточнить в клинике», а маршрут — «Подтверждено врачом».
 function needsReview(step: CareStep, owner: RecordKey) {
-  return !step.match || step.match.branchId !== owner.branchId || !step.quote?.trim() || !validRange(step);
+  return stepNeedsReview(step, owner, todayAlmaty());
 }
 
 function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
@@ -67,7 +68,7 @@ function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
 
 function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: CareStep }) {
   const { colors, font } = useTheme();
-  const { t } = usePatientPreferences();
+  const { t, locale } = usePatientPreferences();
   const deadline = useDeadline(step);
   const styles = useStyles();
   const done = step.status === 'done';
@@ -78,6 +79,8 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
   // Шлюз не делает условный шаг просроченным (он может не понадобиться), поэтому истёкший срок проверяем здесь:
   // иначе «Записаться» откроет пустой календарь.
   const expired = conditional && !done && !booked && !!step.dueTo && validRange(step) && step.dueTo < todayAlmaty();
+  // Nexus Radar: запись по шагу отменили или пропустили, новой нет. Предлагаем выбрать время — записывает только сам пациент.
+  const lost = !!step.lostVisit && !done && !booked;
   const label = t(done ? 'done' : overdue ? 'duePassed' : booked ? 'booked' : conditional ? 'conditional' : clarify ? 'review' : 'approved');
   return <Card>
     <View style={styles.row}>
@@ -101,9 +104,12 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
       </Pressable>}
     </View>
     {(booked || done || overdue) && step.match?.branchId === owner.branchId && <Text style={font.small}>{step.match.serviceName}</Text>}
-    {!!step.match?.warning && <Text style={{ ...font.body, color: colors.warning }}>{step.match.warning}</Text>}
+    {lost && <Text accessibilityRole="alert" style={{ ...font.body, color: colors.warning }}>
+      {t(conditional ? 'lostCondition' : overdue ? 'lostLate' : step.lostVisit!.kind === 'no_show' ? 'lostNoShow' : 'lostCancelled',
+        { day: patientDate(step.lostVisit!.day, locale) })}
+    </Text>}
     {conditional && (step.status === 'overdue' || expired) ? <Text style={font.body}>{t('conditionExpired')}</Text> :
-      overdue ? <Text style={font.body}>{t('expired')}</Text> :
+      overdue ? (lost ? null : <Text style={font.body}>{t('expired')}</Text>) :
       booked ? <ChoiceChip label={t('appointments')} selected={false} onPress={openVisits} /> :
       clarify ? <Text style={font.body}>{step.noMatchReason || t('review')}</Text> :
       !done && <StepAction step={step} owner={owner} />}
