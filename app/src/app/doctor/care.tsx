@@ -42,10 +42,7 @@ function CareScreen({ branchId }: { branchId: number }) {
         <Text style={[font.h2, styles.flex]}>Требуют внимания</Text>
         <SourceBadge source="local" />
       </View>
-      <Text style={font.small}>
-        Шаги, которые вы отправили пациентам: срок прошёл или истекает в ближайшие 7 дней, а записи в MyDoc нет. Запись по телефону через
-        администратора тоже закрывает шаг.
-      </Text>
+      <Text style={font.small}>Срок прошёл или истекает за 7 дней, записи в MyDoc нет.</Text>
       {gaps.isPending ? (
         <Loading />
       ) : gaps.isError ? (
@@ -55,7 +52,7 @@ function CareScreen({ branchId }: { branchId: number }) {
           <Text style={font.body}>Пропущенных шагов нет.</Text>
         </View>
       ) : (
-        gaps.data.data.map((g) => <GapRow key={g.step.id} row={g} />)
+        byPatient(gaps.data.data).map((p) => <PatientGaps key={p.key} name={p.name} rows={p.rows} />)
       )}
 
       <Text style={[font.h2, styles.top]}>Как выполняются рекомендации</Text>
@@ -98,23 +95,52 @@ function CareScreen({ branchId }: { branchId: number }) {
   );
 }
 
-function GapRow({ row }: { row: CareGapRow }) {
+/**
+ * Один пациент — одна карточка. Полностью одинаковые шаги (повторные демо-случаи, дубли протокола) сворачиваем в строку «×N»:
+ * врачу важно, что пациент не записан, а не сколько раз это назначено.
+ */
+function byPatient(rows: CareGapRow[]) {
+  const out = new Map<string, { key: string; name: string; rows: Array<{ row: CareGapRow; count: number }> }>();
+  for (const row of rows) {
+    const key = `${row.step.tenantId}:${row.step.patientId}`;
+    const p = out.get(key) ?? { key, name: row.patientName, rows: [] };
+    // Сворачиваем только полностью одинаковые шаги: другой срок, условие, статус, услуга или цитата — отдельная строка.
+    const sig = (r: CareGapRow) => JSON.stringify([r.step.title, r.step.match?.serviceId ?? null, r.step.dueFrom, r.step.dueTo, r.step.status, r.step.condition ?? null, r.step.quote]);
+    const same = p.rows.find((x) => sig(x.row) === sig(row));
+    if (same) {
+      same.count += 1;
+      if (row.daysOverdue > same.row.daysOverdue) same.row = row;
+    } else p.rows.push({ row, count: 1 });
+    out.set(key, p);
+  }
+  return [...out.values()];
+}
+
+function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapRow; count: number }> }) {
   const { font } = useTheme();
   const styles = useStyles();
-  const overdue = row.step.status === 'overdue';
+  const anyOverdue = rows.some((x) => x.row.step.status === 'overdue');
   return (
-    <View style={[styles.card, overdue && styles.cardAlert]}>
-      <View style={styles.header}>
-        <Text style={[styles.name, styles.flex]}>{row.patientName}</Text>
-        <Text style={[styles.pill, overdue ? styles.pillAlert : styles.pillSoon]}>
-          {overdue ? `просрочено ${row.daysOverdue} дн.` : 'срок подходит'}
-        </Text>
-      </View>
-      <Text style={font.body}>{row.step.title}</Text>
-      <Text style={font.small}>
-        {dueText(row.step.dueFrom, row.step.dueTo)}
-        {row.step.match ? ` · ${row.step.match.serviceName}` : ' · запись через администратора'}
-      </Text>
+    <View style={[styles.card, anyOverdue && styles.cardAlert]}>
+      <Text style={styles.name}>{name}</Text>
+      {rows.map(({ row, count }) => {
+        const overdue = row.step.status === 'overdue';
+        return (
+          <View key={row.step.id} style={styles.gapLine}>
+            <View style={styles.flex}>
+              <Text style={font.body}>
+                {row.step.title}
+                {count > 1 ? <Text style={styles.times}>{`  ×${count}`}</Text> : null}
+              </Text>
+              <Text style={font.small}>
+                {dueText(row.step.dueFrom, row.step.dueTo)}
+                {row.step.match ? ` · ${row.step.match.serviceName}` : ' · через администратора'}
+              </Text>
+            </View>
+            <Text style={[styles.pill, overdue ? styles.pillAlert : styles.pillSoon]}>{overdue ? `+${row.daysOverdue} дн.` : 'скоро'}</Text>
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -175,6 +201,8 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: 4, borderWidth: 1, borderColor: colors.border },
   cardAlert: { borderColor: colors.warning },
   name: { fontSize: 16, fontWeight: '600', color: colors.text },
+  gapLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingTop: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, marginTop: space.xs },
+  times: { color: colors.textMuted, fontWeight: '600' },
   pill: { fontSize: 12, fontWeight: '600', paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.pill, overflow: 'hidden' },
   pillAlert: { color: colors.primaryText, backgroundColor: colors.warning },
   pillSoon: { color: colors.warning, backgroundColor: colors.warningSurface },

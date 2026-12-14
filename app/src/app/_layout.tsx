@@ -51,6 +51,7 @@ function Navigation() {
         <Stack.Screen name="index" options={{ title: 'MyDoc Care', headerBackVisible: false, headerRight: () => <AccountButton /> }} />
         <Stack.Screen name="login" options={{ title: 'Вход', headerRight: () => <ThemeSwitch /> }} />
         <Stack.Screen name="appearance" options={{ title: 'Оформление' }} />
+        <Stack.Screen name="integration" options={{ title: 'Интеграция MyDoc' }} />
         <Stack.Screen name="profile" options={{ title: 'Профиль' }} />
         <Stack.Screen name="clinic/[branchId]" options={{ title: 'Услуги' }} />
         <Stack.Screen name="doctor/index" options={{ title: 'Приёмы', headerRight: () => <AccountButton /> }} />

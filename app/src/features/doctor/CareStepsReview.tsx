@@ -4,7 +4,7 @@
  * Пациент увидит только то, что врач отметил и отправил: без решения врача шаг не публикуется.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CareStep, CareStepKind, ISODate, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { ApiError } from '../../api/client';
 import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
@@ -62,6 +62,22 @@ function confirmIncompatible(service: string, why: string, yes: () => void) {
     { text: 'Отмена', style: 'cancel' },
     { text: 'Выбрать всё равно', style: 'destructive', onPress: yes },
   ]);
+}
+
+/**
+ * Группа шага считается по предложению Nexus, а не по черновику врача: карточка не прыгает между группами, пока врач её правит.
+ * «Нужно решение» — нет услуги, несколько вариантов или подбор по смыслу/приблизительный. «При условии» — шаг с условием.
+ */
+type Group = 'decide' | 'ready' | 'cond';
+const GROUPS: Array<{ key: Group; title: string; hint: string }> = [
+  { key: 'decide', title: 'Нужно ваше решение', hint: 'проверьте услугу' },
+  { key: 'ready', title: 'Готово к записи', hint: 'можно отправлять' },
+  { key: 'cond', title: 'При условии', hint: 'пациент увидит условие' },
+];
+export function groupOf(s: CareStep): Group {
+  if (!s.match || s.match.method === 'ai' || s.match.method === 'fuzzy') return 'decide';
+  if (s.condition) return 'cond';
+  return 'ready';
 }
 
 function draftOf(s: CareStep): Draft {
@@ -173,25 +189,38 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
     <View style={styles.box}>
       <Header />
       {pending.length > 0 ? (
-        <Text style={font.small}>
-          Предложено по тексту рекомендаций. Пациент увидит только отмеченные шаги — после того как вы нажмёте «Отправить». Проверьте услугу и срок.
-        </Text>
-      ) : null}
-      {sent !== null && pending.length === 0 ? (
-        <View style={styles.doneCard} accessibilityRole="summary" accessibilityLiveRegion="polite">
-          <Text style={styles.doneMark}>✓</Text>
-          <View style={styles.flex}>
-            <Text style={styles.doneTitle}>{sent > 0 ? `Маршрут отправлен пациенту · ${sent}` : 'Шаги отклонены'}</Text>
-            <Text style={styles.done}>{sent > 0 ? 'Шаг закроется сам, когда пациент запишется или придёт.' : 'Пациент их не увидит.'}</Text>
-          </View>
+        <View style={styles.summary} accessibilityRole="summary">
+          {GROUPS.map((g) => {
+            const n = pending.filter((s) => groupOf(s) === g.key).length;
+            return (
+              <View key={g.key} style={[styles.stat, g.key === 'decide' && n > 0 && styles.statWarn]}>
+                <Text style={[styles.statNum, g.key === 'decide' && n > 0 && styles.statNumWarn]}>{n}</Text>
+                <Text style={styles.statLabel}>{g.title}</Text>
+              </View>
+            );
+          })}
         </View>
       ) : null}
+      {sent !== null && pending.length === 0 ? <SentPanel count={sent} steps={decided.filter((s) => s.status !== 'dismissed')} /> : null}
 
-      {pending.map((s) => (
-        <StepEditor key={s.id} step={s} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
-      ))}
+      {GROUPS.map((g) => {
+        const inGroup = pending.filter((s) => groupOf(s) === g.key);
+        if (!inGroup.length) return null;
+        return (
+          <View key={g.key} style={styles.group}>
+            <View style={styles.groupHead}>
+              <View style={[styles.groupDot, g.key === 'decide' ? styles.dotWarn : g.key === 'cond' ? styles.dotCond : styles.dotOk]} />
+              <Text style={styles.groupTitle} accessibilityRole="header">{g.title}</Text>
+              <Text style={styles.groupHint} numberOfLines={1}>{g.hint}</Text>
+            </View>
+            {inGroup.map((s) => (
+              <StepEditor key={s.id} step={s} group={g.key} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
+            ))}
+          </View>
+        );
+      })}
 
-      {decided.length > 0 ? (
+      {decided.length > 0 && !(sent !== null && pending.length === 0) ? (
         <View style={styles.decided}>
           {pending.length > 0 ? <Text style={styles.subTitle}>Уже решено</Text> : null}
           {decided.map((s) => (
@@ -212,6 +241,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
       {pending.length > 0 ? (
         <View style={styles.footer}>
           {sendError ? <Text style={styles.error}>{sendError}</Text> : null}
+          <Text style={styles.footHint}>Пациент увидит только отмеченные шаги.</Text>
           <Pressable style={[styles.primary, confirm.isPending && styles.dim]} onPress={send} disabled={confirm.isPending} accessibilityRole="button">
             {confirm.isPending ? (
               <ActivityIndicator color={colors.primaryText} />
@@ -223,6 +253,75 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
       ) : null}
     </View>
   );
+}
+
+/** Экран успешной отправки: что именно ушло пациенту и что будет дальше. Анимация — только без «Уменьшения движения». */
+function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
+  const { font } = useTheme();
+  const styles = useStyles();
+  const scale = useRef(new Animated.Value(0.6)).current;
+  const fade = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    let live = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .catch(() => false)
+      .then((reduce) => {
+        if (!live) return;
+        if (reduce) {
+          scale.setValue(1);
+          fade.setValue(1);
+          return;
+        }
+        Animated.parallel([
+          Animated.spring(scale, { toValue: 1, friction: 5, tension: 120, useNativeDriver: true }),
+          Animated.timing(fade, { toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+        ]).start();
+      });
+    return () => {
+      live = false;
+    };
+  }, [scale, fade]);
+  if (count === 0) {
+    return (
+      <View style={styles.sent} accessibilityLiveRegion="polite">
+        <Text style={styles.sentTitle}>Шаги отклонены</Text>
+        <Text style={font.small}>Пациент их не увидит. Рекомендации остаются в тексте протокола.</Text>
+      </View>
+    );
+  }
+  return (
+    <Animated.View style={[styles.sent, { opacity: fade }]} accessibilityLiveRegion="polite" accessibilityLabel={`Маршрут отправлен пациенту: ${count}`}>
+      <View style={styles.sentHead}>
+        <Animated.View style={[styles.sentMark, { transform: [{ scale }] }]}>
+          <Text style={styles.sentMarkText}>✓</Text>
+        </Animated.View>
+        <View style={styles.flex}>
+          <Text style={styles.sentTitle}>Маршрут отправлен</Text>
+          <Text style={font.small}>{count} {plural(count, 'шаг', 'шага', 'шагов')} в разделе «Маршрут» у пациента</Text>
+        </View>
+      </View>
+      <View style={styles.sentList}>
+        {steps.map((s) => (
+          <View key={s.id} style={styles.sentRow}>
+            <Text style={styles.sentDot}>•</Text>
+            <View style={styles.flex}>
+              <Text style={font.body}>{s.title}</Text>
+              <Text style={styles.sentDue}>{s.condition ? 'при условии' : s.dueTo ? `до ${dayMonth(s.dueTo)}` : 'срок уточнит клиника'}</Text>
+            </View>
+          </View>
+        ))}
+      </View>
+      <Text style={styles.sentNext}>Шаг закроется сам, когда пациент запишется или придёт. Просроченные появятся в «Шагах пациентов».</Text>
+    </Animated.View>
+  );
+}
+
+function plural(n: number, one: string, few: string, many: string) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
 }
 
 /** Врач добавляет шаг, который разбор не нашёл. Шаг попадает в список и уходит пациенту вместе с остальными. */
@@ -372,9 +471,11 @@ function Header() {
   );
 }
 
-function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
+function StepEditor({ step, group, draft, protocolDate, onChange }: { step: CareStep; group: Group; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
   const { colors, font } = useTheme();
   const styles = useStyles();
+  // Спорные шаги раскрыты сразу; готовые — одной строкой, подробности по нажатию.
+  const [open, setOpen] = useState(group === 'decide');
   const [editTitle, setEditTitle] = useState(false);
   const [pickService, setPickService] = useState(false);
   const [editDue, setEditDue] = useState(false);
@@ -401,27 +502,36 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
 
   return (
     <View style={[styles.step, off && styles.stepOff]}>
-      <Pressable
-        style={styles.stepTop}
-        onPress={() => onChange({ include: !draft.include })}
-        accessibilityRole="checkbox"
-        accessibilityState={{ checked: draft.include }}
-        accessibilityLabel={`Отправить пациенту: ${draft.title}`}
-      >
-        <View style={[styles.check, draft.include && styles.checkOn]}>{draft.include ? <Text style={styles.checkMark}>✓</Text> : null}</View>
-        <View style={styles.flex}>
-          <Text style={styles.kind}>{KIND[step.kind]}</Text>
+      <View style={styles.stepTop}>
+        <Pressable
+          onPress={() => onChange({ include: !draft.include })}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: draft.include }}
+          accessibilityLabel={`Отправить пациенту: ${draft.title}`}
+          hitSlop={10}
+        >
+          <View style={[styles.check, draft.include && styles.checkOn]}>{draft.include ? <Text style={styles.checkMark}>✓</Text> : null}</View>
+        </Pressable>
+        <Pressable style={styles.flex} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityHint="Показать цитату, услугу и срок">
           <Text style={[styles.title, off && styles.struck]}>{draft.title}</Text>
-        </View>
-      </Pressable>
+          <Text style={[styles.meta, !draft.serviceId && styles.metaWarn]} numberOfLines={1}>
+            {step.condition && draft.conditional ? 'при условии' : dueText(draft.dueFrom, draft.dueTo)} · {draft.serviceId ? draft.serviceName : 'услуга не выбрана'}
+          </Text>
+          {draft.warning ? <Text style={styles.warnSmall} numberOfLines={1}>Выбрано вопреки предупреждению</Text> : null}
+        </Pressable>
+        <Pressable onPress={() => setOpen((v) => !v)} hitSlop={10} accessibilityLabel={open ? 'Свернуть' : 'Подробнее'}>
+          <Text style={styles.chevron}>{open ? '⌃' : '⌄'}</Text>
+        </Pressable>
+      </View>
 
+      {open ? (<>
       <Text style={styles.quote}>{step.quote === 'Добавлено врачом' ? 'Добавлено вами вручную' : `Из протокола: «${step.quote}»`}</Text>
       {step.condition ? (
         <View style={styles.condBox}>
           <Text style={styles.condition}>
             {draft.conditional
-              ? `Условный шаг: «${step.condition}». Пациент увидит его с этим условием. Подтверждение не означает, что условие наступило: шаг не станет просроченным и не попадёт в список потерянных.`
-              : `Условие «${step.condition}» снято: пациент увидит шаг как обязательный, срок будет отслеживаться.`}
+              ? `Если: ${step.condition}. Срок не отслеживается, пока условие не наступит.`
+              : `Условие «${step.condition}» снято: шаг обязательный, срок отслеживается.`}
           </Text>
           {!off ? (
             <Pressable onPress={() => onChange({ conditional: !draft.conditional })} accessibilityRole="button" hitSlop={6}>
@@ -469,12 +579,23 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
 
           {step.alternatives?.length && (!changedService || step.alternatives.some((a) => a.serviceId === draft.serviceId)) ? (
             <View style={styles.chips}>
-              <Text style={font.small}>{step.match ? 'Другие варианты:' : 'Подходит несколько — выберите:'}</Text>
+              <Text style={font.small}>{step.match ? 'Другие варианты:' : step.alternatives.every((a) => a.incompatible) ? 'В прайсе есть только похожая:' : 'Подходит несколько — выберите:'}</Text>
               {step.alternatives.map((a) => {
                 const on = draft.serviceId === a.serviceId;
                 return (
-                  <Pressable key={a.serviceId} onPress={() => onChange({ serviceId: a.serviceId, serviceName: a.serviceName, warning: undefined })} style={[styles.chip, on && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}>
-                    <Text style={[styles.chipText, on && styles.chipTextOn]}>{a.serviceName}</Text>
+                  <Pressable
+                    key={a.serviceId}
+                    onPress={() => {
+                      const pick = () => onChange({ serviceId: a.serviceId, serviceName: a.serviceName, warning: a.incompatible });
+                      if (a.incompatible && !on) confirmIncompatible(a.serviceName, a.incompatible, pick);
+                      else pick();
+                    }}
+                    style={[styles.chip, on && styles.chipOn, a.incompatible && !on && styles.chipWarn]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: on }}
+                    accessibilityHint={a.incompatible ? `Не совпадает с рекомендацией: ${a.incompatible}` : undefined}
+                  >
+                    <Text style={[styles.chipText, on && styles.chipTextOn, a.incompatible && !on && styles.chipTextWarn]}>{a.incompatible ? '⚠ ' : ''}{a.serviceName}</Text>
                   </Pressable>
                 );
               })}
@@ -565,6 +686,7 @@ function StepEditor({ step, draft, protocolDate, onChange }: { step: CareStep; d
           </View>
         </>
       ) : null}
+      </>) : null}
     </View>
   );
 }
@@ -574,9 +696,9 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   box: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.md, borderWidth: 1, borderColor: colors.border },
   header: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  step: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.sm, backgroundColor: colors.bg },
+  step: { borderRadius: radius.md, padding: space.md, gap: space.sm, backgroundColor: colors.bg },
   stepOff: { opacity: 0.6 },
-  stepTop: { flexDirection: 'row', gap: space.md, alignItems: 'flex-start' },
+  stepTop: { flexDirection: 'row', gap: space.md, alignItems: 'center' },
   check: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
   checkOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   checkMark: { color: colors.primaryText, fontWeight: '700', fontSize: 14 },
@@ -597,6 +719,8 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' },
   chip: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 6, backgroundColor: colors.surface },
   chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipWarn: { borderColor: colors.warning, borderStyle: 'dashed' },
+  chipTextWarn: { color: colors.warning },
   chipText: { fontSize: 14, color: colors.text },
   chipTextOn: { color: colors.primaryText, fontWeight: '600' },
   picker: { gap: 2 },
@@ -610,11 +734,35 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   pill: { fontSize: 12, fontWeight: '600', paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.pill, overflow: 'hidden' },
   pillOk: { color: colors.success, backgroundColor: colors.bg },
   pillMuted: { color: colors.textMuted, backgroundColor: colors.bg },
-  done: { fontSize: 14, color: colors.success },
-  doneCard: { flexDirection: 'row', gap: space.md, alignItems: 'center', padding: space.lg, borderRadius: radius.lg, borderWidth: 1.5, borderColor: colors.success, backgroundColor: colors.surface },
-  doneMark: { fontSize: 22, fontWeight: '700', color: colors.success, width: 36, height: 36, lineHeight: 36, textAlign: 'center', borderRadius: 18, borderWidth: 1.5, borderColor: colors.success, overflow: 'hidden' },
-  doneTitle: { fontSize: 17, fontWeight: '700', color: colors.success },
   footer: { gap: space.sm },
+  footHint: { fontSize: 13, color: colors.textMuted, textAlign: 'center' },
+  summary: { flexDirection: 'row', gap: space.sm },
+  stat: { flex: 1, paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.md, backgroundColor: colors.bg },
+  statWarn: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.warning },
+  statNum: { fontSize: 22, fontWeight: '700', color: colors.text },
+  statNumWarn: { color: colors.warning },
+  statLabel: { fontSize: 12, color: colors.textMuted },
+  group: { gap: space.sm },
+  groupHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingTop: space.xs },
+  groupDot: { width: 8, height: 8, borderRadius: 4 },
+  dotWarn: { backgroundColor: colors.warning },
+  dotOk: { backgroundColor: colors.success },
+  dotCond: { backgroundColor: colors.primary },
+  groupTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  groupHint: { flex: 1, fontSize: 12, color: colors.textMuted },
+  meta: { fontSize: 13, color: colors.textMuted, marginTop: 2 },
+  metaWarn: { color: colors.warning },
+  chevron: { fontSize: 18, color: colors.textMuted, paddingHorizontal: 4, lineHeight: 22 },
+  sent: { gap: space.md, padding: space.lg, borderRadius: radius.lg, backgroundColor: colors.bg },
+  sentHead: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  sentMark: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.success, alignItems: 'center', justifyContent: 'center' },
+  sentMarkText: { color: '#FFFFFF', fontSize: 24, fontWeight: '700' },
+  sentTitle: { fontSize: 20, fontWeight: '700', color: colors.text },
+  sentList: { gap: space.sm },
+  sentRow: { flexDirection: 'row', gap: space.sm, alignItems: 'flex-start' },
+  sentDot: { fontSize: 16, lineHeight: 22, color: colors.success },
+  sentDue: { fontSize: 13, color: colors.textMuted },
+  sentNext: { fontSize: 13, color: colors.textMuted },
   primary: { backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: 14, alignItems: 'center' },
   primaryText: { color: colors.primaryText, fontWeight: '700', fontSize: 16, textAlign: 'center' },
   dim: { opacity: 0.6 },

@@ -521,7 +521,8 @@ export interface CareStep {
   /** Почему нет совпадения: «услуги нет в прайсе филиала». */
   noMatchReason?: string;
   /** Если подходит несколько услуг: врач выбирает из них (только в ответах врачу). */
-  alternatives?: Array<{ serviceId: number; serviceName: string }>;
+  /** incompatible — вариант не совпадает с рекомендацией по параметрам; выбрать можно только с явным подтверждением. */
+  alternatives?: Array<{ serviceId: number; serviceName: string; incompatible?: string }>;
   status: CareStepStatus;
   appointmentId?: number | null;
   updatedAt: string;
@@ -713,6 +714,7 @@ export const ROUTES = {
   confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null, condition?: string|null}]} → CareStep[]; condition: null — врач явно снял условие
   doctorMemory: 'GET /v1/doctor/memory?branchId=', // DoctorMemoryEntry[] — личная память выбора услуг (в демо — только эта сессия)
   forgetMemory: 'POST /v1/doctor/memory/forget', // {branchId, key} → {forgotten: boolean}
+  integrationStatus: 'GET /v1/integration/status', // → IntegrationStatus — живая проверка API MyDoc, только количества
   demoCase: 'POST /v1/doctor/demo-case', // { branchId } → Protocol (demo: true) — демонстрационный приём Nexus, только демо-вход врача
   serviceSearch: 'GET /v1/doctor/services/search?branchId=&q=&stepId=', // ServiceSearchResult; stepId — проверить совместимость с рекомендацией шага
   careGaps: 'GET /v1/doctor/care-gaps?branchId=', // CareGapRow[]
@@ -722,3 +724,39 @@ export const ROUTES = {
   // Служебное
   health: 'GET /v1/health',
 } as const;
+
+/**
+ * GET /v1/integration/status — проверка интеграции с MyDoc. Шлюз сам делает настоящие запросы к API MyDoc
+ * и отдаёт только обезличенные количества. Без токенов, пациентов и медицинских данных.
+ */
+export interface IntegrationProbe {
+  /** Метод API MyDoc, например «GET /bookingservices». */
+  method: string;
+  ok: boolean;
+  /** Время ответа MyDoc, мс. */
+  latencyMs: number;
+  /** Сколько записей пришло (услуг, врачей, дат). null — при ошибке. */
+  count: number | null;
+  /** Класс ошибки (auth, rate_limit, upstream…), без текста ответа. */
+  error: string | null;
+}
+
+export interface IntegrationStatus {
+  checkedAt: string;
+  durationMs: number;
+  /** Сколько секунд назад сделана проверка (результат держим 60 с). */
+  cachedForSec: number;
+  gateway: { commit: string; engineVersion: string; contractVersion: number; instance: string; semantic: string };
+  tenants: Array<{
+    tenantId: string;
+    name: string;
+    testStand: boolean;
+    probes: IntegrationProbe[];
+    branches: Array<{ branchId: number; name: string; sampleService: string | null; probes: IntegrationProbe[] }>;
+    /** Время последнего успешного ответа MyDoc этому подписчику. */
+    lastOkAt: string | null;
+    /** Запросов к MyDoc и ошибок с запуска шлюза. */
+    requests: number;
+    errors: number;
+  }>;
+}

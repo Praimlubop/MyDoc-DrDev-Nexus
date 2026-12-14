@@ -84,7 +84,7 @@ export class MyDocClient {
   private lastRequestAt = Number.NEGATIVE_INFINITY;
   private readonly cache = new Map<string, { expires: number; value: unknown }>();
   /** Счётчики для /v1/health и отчёта о нагрузке. */
-  readonly stats = { requests: 0, cacheHits: 0, errors: 0, lastLatencyMs: 0 };
+  readonly stats = { requests: 0, cacheHits: 0, errors: 0, lastLatencyMs: 0, lastOkAt: 0 };
 
   constructor(opts: MyDocClientOptions) {
     this.baseUrl = (opts.baseUrl ?? 'https://api.my-doc.kz/api').replace(/\/$/, '');
@@ -203,6 +203,7 @@ export class MyDocClient {
       const msg = json.Error ?? `HTTP ${status}`;
       throw new MyDocError(classifyMyDocError(status, msg), msg, status);
     }
+    this.stats.lastOkAt = this.now();
     return json;
   }
 }

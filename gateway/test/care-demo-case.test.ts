@@ -233,6 +233,10 @@ describe('демонстрационный приём Nexus', () => {
     const steps = (await call('POST', `/doctor/protocols/${encodeURIComponent(cs.id)}/care-steps/suggest`, a)).json.data as any[];
     const kidney = steps.find((x) => /допплер/i.test(x.quote));
     expect(kidney.match).toBeNull();
+    // Несовместимый вариант помечен заранее, а не только ошибкой при отправке.
+    const alt = (kidney.alternatives ?? []).find((x: any) => x.serviceName === 'УЗИ почек');
+    expect(alt).toBeDefined();
+    expect(alt.incompatible).toContain('кровоток');
     const silent = await call('POST', '/doctor/care-steps/confirm', a, { steps: [{ id: kidney.id, status: 'confirmed', serviceId: 9369 }] });
     expect(silent.status).toBe(409);
     expect(silent.json.error.message).toContain('кровоток');

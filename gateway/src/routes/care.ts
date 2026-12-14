@@ -69,7 +69,15 @@ const ADMIN_MIN_PER_STEP = 4;
 
 export function publicStep(s: StoredStep): CareStep {
   const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, conditionClearedAt, memKey, ...pub } = s;
-  return pub;
+  if (!pub.alternatives?.length || manual) return pub;
+  // Варианты помечаем той же проверкой, что и ручной выбор: врач видит несовместимость до нажатия, а не ошибкой при отправке.
+  return {
+    ...pub,
+    alternatives: pub.alternatives.map((a) => {
+      const why = serviceGuard(s.quote, { id: a.serviceId, name: a.serviceName, branchId: s.branchId } as Service, false);
+      return why ? { ...a, incompatible: why } : a;
+    }),
+  };
 }
 
 /**

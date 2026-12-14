@@ -17,6 +17,7 @@ import { protocolRoutes } from './routes/protocols.ts';
 import { doctorRoutes } from './routes/doctor.ts';
 import { careRoutes } from './routes/care.ts';
 import { publicRoutes } from './routes/public.ts';
+import { integrationRoutes } from './routes/integration.ts';
 import { ENGINE_VERSION } from './care/engine.ts';
 import { financeRoutes } from './routes/finance.ts';
 import { pruner } from './core/retention.ts';
@@ -97,6 +98,20 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   );
 
   app.route('/v1', publicRoutes(registry));
+  app.route(
+    '/v1',
+    integrationRoutes({
+      registry,
+      now: deps.now,
+      gateway: {
+        commit: env.GATEWAY_COMMIT ?? 'dev',
+        engineVersion: ENGINE_VERSION,
+        contractVersion: CONTRACT_VERSION,
+        instance: env.GATEWAY_INSTANCE === 'backup' ? 'backup' : 'primary',
+        semantic: deps.embeddings && env.SEMANTIC_SEARCH !== '0' ? deps.embeddings.model : 'off',
+      },
+    }),
+  );
   app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, now: deps.now }));
   app.route(
     '/v1',
