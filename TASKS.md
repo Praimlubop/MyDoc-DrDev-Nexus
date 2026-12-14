@@ -438,6 +438,23 @@ ESLint на ed1ab46. Исходные 2 ошибки react-hooks/set-state-in-ef
 ### Запрос к контрактам (14.12, Claude)
 - Добавлено `CareStep.alternatives[].incompatible?: string`. Только добавление; stable и APK поле игнорируют.
 
+## 15.12, ~00:15 — очередь до финала (Claude)
+
+Сделано: выкатка 31f27b9 (шлюз, `next`, `/install`); условия шагов (врач/пациент); `DEMO_QUICK_LOGIN`; `DESIGN_REFERENCES.md`.
+
+Ждёт пользователя:
+- [ ] U: запуск `preset-accounts.mjs` (пароли заказчика → хеши в Cloudflare); коммит; push метки `build-apk-<sha>` для APK.
+- [ ] U: согласие на сторонние скиллы дизайна (taste-skill, impeccable, anti-ai-slop-ui, web-design-guidelines).
+- [ ] U: модель прав Clinic Intelligence (роль руководителя) — существенное изменение прав.
+
+Claude, по приоритету:
+1. [ ] Проверка входа аккаунтами заказчика в облаке → `DEMO_QUICK_LOGIN=0` в облаке → `next`.
+2. [ ] APK из Actions: логи (arm64, подпись, сертификат, SHA-256) → `install.mjs --apk` → Worker → README.
+3. [ ] Nexus Smart Schedule: последовательность записей по подтверждённым шагам (сроки, зависимости `after`, условия, длительность, окна, филиалы), варианты «быстрее / меньше поездок / удобнее»; без автозаписи.
+4. [ ] Nexus Clinic Intelligence: воронка назначение → запись → визит, отмены и восстановленные записи, загрузка — после решения о правах.
+5. [ ] Protocol Guardian (проверки перед отправкой маршрута), Visit Brief, Quality Monitor на экране интеграции.
+6. [ ] Дизайн по `DESIGN_REFERENCES.md`, KK для входа и кабинета врача, R39, R22, доступность.
+
 ## 14.12, ~23:00 — требования заказчика к финалу (Claude)
 
 - [x] Видео заказчика расшифрованы, требования сведены в `docs/FINAL_DEMO_PLAN.md`.

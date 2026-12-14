@@ -13,7 +13,7 @@
  */
 import { Hono } from 'hono';
 import type { AppNotification, CareGapRow, CareStep, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
-import { assertCareRelation, ownPatientRecords } from '../core/access.ts';
+import { assertCareRelation, ownCareStepRecord, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
 import { findPatients, type DoctorRecord } from '../core/identity.ts';
@@ -22,6 +22,7 @@ import { sessionOf, type AuthVars, type SessionRecord, type Sessions } from '../
 import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
 import { linkSteps } from '../care/dependencies.ts';
+import { classifyCondition, type ConditionKind } from '../care/condition-kind.ts';
 import { analyzeSteps, extractSteps, normalize, queryConcept, explainGuards, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
 import { forgetChoice, listMemory, lookupMemory, memoryKey, recordChoice, type MemoryActor } from '../care/memory.ts';
 import { SEMANTIC_POLICY, SemanticSearch } from '../care/semantic.ts';
@@ -47,6 +48,11 @@ export interface StoredStep extends CareStep {
   memKey?: string;
   /** Врач явно снял условие: шаг стал обязательным. Исходное условие — в suggested.condition. */
   conditionClearedAt?: string;
+  /** Врач сам указал, кто решает об условии (иначе — классификатор, неоднозначное решает врач). */
+  conditionKindByDoctor?: ConditionKind;
+  /** Пациент сообщил, что условие наступило; решение — за врачом. История решений — в conditionLog. */
+  conditionReport?: { at: string; status: 'pending' | 'declined'; decidedAt?: string };
+  conditionLog?: Array<{ at: string; event: 'reported' | 'declined' | 'cleared' | 'restored' | 'kind'; by: 'patient' | 'doctor'; kind?: ConditionKind }>;
   edited?: boolean;
   decidedAt?: string;
   createdAt: string;
@@ -69,7 +75,12 @@ const MAX_STEPS = 30;
 const ADMIN_MIN_PER_STEP = 4;
 
 export function publicStep(s: StoredStep): CareStep {
-  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, conditionClearedAt, memKey, ...rest } = s;
+  const { doctorId, protocolDate, protocolAt, manual, sourceAppointmentId, concept, suggested, edited, decidedAt, createdAt, conditionClearedAt, memKey,
+    conditionKindByDoctor, conditionReport, conditionLog, ...base } = s;
+  // Кто решает об условии — только у условных шагов. Сообщение пациента показываем, пока условие не снято.
+  const rest: CareStep = base.condition
+    ? { ...base, conditionKind: conditionKindOf(s), ...(conditionReport ? { conditionReport } : {}) }
+    : base;
   // Nexus Explain: для выбранной услуги показываем врачу, какие проверки совместимости она прошла.
   const pub: CareStep =
     rest.match && !manual
@@ -91,6 +102,11 @@ export function publicStep(s: StoredStep): CareStep {
  * не раньше дня протокола и не саму исходную запись.
  */
 /** Шаг для пациента: без служебного — вариантов услуг, причин подбора, предупреждений и проверок, которые видит только врач. */
+/** Кто решает об условии шага: врач указал явно — его решение, иначе классификатор (неоднозначное — врач). */
+export function conditionKindOf(s: Pick<StoredStep, 'condition' | 'conditionKindByDoctor'>): ConditionKind {
+  return s.conditionKindByDoctor ?? classifyCondition(s.condition).kind;
+}
+
 export function patientStep(s: StoredStep): CareStep {
   const { alternatives, explain, ...pub } = publicStep(s);
   if (!pub.match) return pub;
@@ -483,6 +499,8 @@ export function careRoutes(deps: CareDeps) {
           if (next.condition) {
             delete next.condition;
             next.conditionClearedAt = stamp;
+            next.conditionLog = [...(next.conditionLog ?? []), { at: stamp, event: 'cleared', by: 'doctor' }];
+            if (next.conditionReport?.status === 'pending') next.conditionReport = { ...next.conditionReport, decidedAt: stamp };
           }
         } else {
           // Новое условие придумать нельзя: так можно было бы спрятать просроченный шаг из списка потерянных.
@@ -490,9 +508,24 @@ export function careRoutes(deps: CareDeps) {
           if (typeof raw.condition !== 'string' || !step.suggested.condition || raw.condition.trim() !== step.suggested.condition) {
             throw badRequest('Условие можно только снять или вернуть исходное из протокола.');
           }
+          if (!step.condition) next.conditionLog = [...(next.conditionLog ?? []), { at: stamp, event: 'restored', by: 'doctor' }];
           next.condition = step.suggested.condition;
           next.conditionClearedAt = undefined;
+          next.conditionReport = undefined;
         }
+      }
+      if (raw.conditionKind !== undefined) {
+        if (raw.conditionKind !== 'everyday' && raw.conditionKind !== 'clinical') throw badRequest('Кто решает об условии: everyday или clinical.');
+        if (!next.condition) throw badRequest('У шага нет условия.');
+        if (raw.conditionKind !== conditionKindOf(next)) next.conditionLog = [...(next.conditionLog ?? []), { at: stamp, event: 'kind', by: 'doctor', kind: raw.conditionKind }];
+        next.conditionKindByDoctor = raw.conditionKind;
+      }
+      if (raw.conditionReport !== undefined) {
+        // Врач решил, что условие пока не наступило: шаг остаётся условным, пациент может сообщить снова.
+        if (raw.conditionReport !== 'declined') throw badRequest('Ответ на сообщение пациента: declined или снять условие.');
+        if (!next.condition || next.conditionReport?.status !== 'pending') throw badRequest('Сообщения пациента об условии нет.');
+        next.conditionReport = { ...next.conditionReport, status: 'declined', decidedAt: stamp };
+        next.conditionLog = [...(next.conditionLog ?? []), { at: stamp, event: 'declined', by: 'doctor' }];
       }
       if (raw.serviceId !== undefined) {
         if (raw.serviceId === null) {
@@ -656,6 +689,26 @@ export function careRoutes(deps: CareDeps) {
     return c.json(envelope(out, { source: 'local' }));
   });
 
+  /**
+   * Пациент сообщает врачу, что медицинское условие шага наступило. Это не подтверждение: запись по шагу
+   * откроется, только когда врач снимет условие. Бытовое условие пациент решает сам — сообщать не нужно.
+   */
+  r.post('/patient/care-steps/:id/condition-report', sessions.require('patient'), async (c) => {
+    const s = sessionOf(c);
+    const step = store.get<StoredStep>(CARE_STEPS, c.req.param('id'));
+    ownCareStepRecord(s, step);
+    const st = step!;
+    if (!st.condition) throw notFound('Шаг плана не найден.');
+    if (conditionKindOf(st) !== 'clinical') throw new GatewayError('CONFLICT', 409, 'Это условие вы решаете сами: выберите время.');
+    if (st.conditionReport?.status !== 'pending') {
+      const stamp = new Date(now()).toISOString();
+      const next: StoredStep = { ...st, conditionReport: { at: stamp, status: 'pending' }, conditionLog: [...(st.conditionLog ?? []), { at: stamp, event: 'reported', by: 'patient' }], updatedAt: stamp };
+      store.set(CARE_STEPS, st.id, next);
+      return c.json(envelope(patientStep(next), { source: 'local' }));
+    }
+    return c.json(envelope(patientStep(st), { source: 'local' }));
+  });
+
   /** Шаги пациентов врача в филиале с живым статусом. */
   const doctorSteps = async (tenant: Tenant, doctor: DoctorRecord, branchId: number) => {
     const today = todayAlmaty(now());
@@ -708,6 +761,12 @@ export function careRoutes(deps: CareDeps) {
           body: `${await nameOf(step.patientId)} · запись на ${ddmm(lost.day)}. Новой записи нет${live.status === 'overdue' ? ', срок прошёл' : ''}.`,
           createdAt: new Date(Math.min(now(), Date.parse(`${lost.day}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000)).toISOString(), read: false, link: 'mydoc://doctor/care',
         });
+      } else if (step.condition && step.conditionReport?.status === 'pending' && live.status === 'confirmed') {
+        list.push({
+          id: `step-condition:${step.id}:${step.conditionReport.at}`, kind: 'care_step', title: 'Пациент сообщает: условие шага наступило',
+          body: `${await nameOf(step.patientId)} · решите, снять ли условие. Пока условие не снято, запись по шагу закрыта.`,
+          createdAt: step.conditionReport.at, read: false, link: 'mydoc://doctor/care',
+        });
       } else if (live.status === 'booked' && row) {
         const hh = String(Math.floor(row.timefrom / 3600)).padStart(2, '0');
         const mm = String(Math.floor((row.timefrom % 3600) / 60)).padStart(2, '0');
@@ -748,7 +807,13 @@ export function careRoutes(deps: CareDeps) {
     const soon = new Date(Date.parse(today) + 7 * 86400_000).toISOString().slice(0, 10);
     const rows: CareGapRow[] = [];
     for (const { step, live, lost } of out) {
-      if (step.condition) continue; // условный шаг — не потерянный визит, пока условие не наступило
+      // Условный шаг — не потерянный визит, пока условие не наступило. Исключение: пациент сообщил о нём — нужен ответ врача.
+      if (step.condition && !(step.conditionReport?.status === 'pending' && live.status === 'confirmed')) continue;
+      if (step.condition) {
+        const p = ((await tenant.client.get<RawPatient[]>('patients', { id: step.patientId, limit: 5 }, TTL.reference)).Data ?? []).find((x) => x.id === step.patientId);
+        rows.push({ step: { ...publicStep(step), ...live }, patientName: p?.fio.trim() || 'Пациент', daysOverdue: 0, lastContactAt: step.conditionReport!.at, reason: 'condition_reported' });
+        continue;
+      }
       const isSoon = live.status === 'confirmed' && !!step.dueTo && step.dueTo <= soon;
       if (live.status !== 'overdue' && !isSoon && !lost) continue;
       const reason: CareGapRow['reason'] = lost ? lost.kind : live.status === 'overdue' ? 'overdue' : 'soon';

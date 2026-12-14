@@ -530,6 +530,14 @@ export interface CareStep {
   updatedAt: string;
   /** Условный шаг: дословное условие врача («при сохранении болей»). Пациенту показывать вместе с условием, не как обязательное действие. */
   condition?: string;
+  /**
+   * Кто решает, что условие наступило (решение 14.12). everyday — бытовое или организационное: пациент записывается сам.
+   * clinical — медицинское, лабораторное, числовое, о симптомах; неоднозначное — тоже clinical. Пациент только сообщает врачу,
+   * запись по шагу откроется, когда врач снимет условие. Есть только у условных шагов.
+   */
+  conditionKind?: 'everyday' | 'clinical';
+  /** Пациент сообщил, что условие наступило. pending — ждёт решения врача; declined — врач решил, что условие пока не наступило. */
+  conditionReport?: { at: string; status: 'pending' | 'declined'; decidedAt?: string };
   /** Nexus Explain (только врачу): какие проверки совместимости пройдены для выбранной услуги. Без процентов уверенности. */
   explain?: { checks: Array<{ label: string; ok: boolean; note?: string }> };
   /**
@@ -586,7 +594,7 @@ export interface CareGapRow {
    * Почему шаг в списке: срок прошёл; срок подходит; запись по шагу отменили или пациент не пришёл — шаг снова открыт.
    * Срочность не присваиваем: только факт из журнала MyDoc.
    */
-  reason?: 'overdue' | 'soon' | 'cancelled' | 'no_show';
+  reason?: 'overdue' | 'soon' | 'cancelled' | 'no_show' | 'condition_reported';
   /** День отменённой или пропущенной записи. */
   lostVisitDay?: ISODate;
 }
@@ -712,6 +720,7 @@ export const ROUTES = {
   patientDocuments: 'GET /v1/patient/documents?branchId=', // PatientDocument[]
   patientNotifications: 'GET /v1/patient/notifications', // AppNotification[]
   patientPlan: 'GET /v1/patient/care-steps?branchId=', // CareStep[] (confirmed+)
+  reportCondition: 'POST /v1/patient/care-steps/:id/condition-report', // → CareStep; только условный шаг с conditionKind 'clinical': пациент сообщает врачу, решает врач
   patientOffers: 'GET /v1/patient/offers', // SlotOffer[]
   acceptOffer: 'POST /v1/patient/offers/:id/accept', // {idempotencyKey} → Appointment
   declineOffer: 'POST /v1/patient/offers/:id/decline',
@@ -732,7 +741,7 @@ export const ROUTES = {
   addStep: 'POST /v1/doctor/protocols/:id/care-steps', // {title, kind, serviceId?: number|null, dueTo?: ISODate|null} → CareStep (suggested, quote «Добавлено врачом»)
   protocolSteps: 'GET /v1/doctor/protocols/:id/care-steps', // CareStep[] — все шаги протокола с решениями врача
   skippedFragments: 'GET /v1/doctor/protocols/:id/care-steps/skipped', // SkippedFragment[] — что не стало шагом и почему (отменено, выполнено, анамнез, отказ, условие)
-  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null, condition?: string|null}]} → CareStep[]; condition: null — врач явно снял условие
+  confirmSteps: 'POST /v1/doctor/care-steps/confirm', // {steps: [{id, status: confirmed|dismissed, title?, dueFrom?, dueTo?, serviceId?: number|null, condition?: string|null, conditionKind?: 'everyday'|'clinical', conditionReport?: 'declined'}]} → CareStep[]; condition: null — врач явно снял условие; conditionReport: 'declined' — условие пока не наступило
   doctorMemory: 'GET /v1/doctor/memory?branchId=', // DoctorMemoryEntry[] — личная память выбора услуг (в демо — только эта сессия)
   forgetMemory: 'POST /v1/doctor/memory/forget', // {branchId, key} → {forgotten: boolean}
   integrationStatus: 'GET /v1/integration/status', // → IntegrationStatus — живая проверка API MyDoc, только количества

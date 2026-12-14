@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Appointment, CareStep } from '../../../../contracts/api';
 import { api } from '../../api/client';
 import { waitForResponse } from '../booking/recovery';
@@ -8,6 +8,15 @@ export function usePatientPlan(owner: RecordKey) {
   return useQuery({
     queryKey: ['plan', owner], retry: false, gcTime: 0, refetchOnWindowFocus: true,
     queryFn: () => waitForResponse(api.get<CareStep[]>('/patient/care-steps?branchId=' + owner.branchId)),
+  });
+}
+
+/** Пациент сообщает врачу, что медицинское условие шага наступило. Решение и запись — после ответа врача. */
+export function useReportCondition(owner: RecordKey) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (stepId: string) => api.post<CareStep>(`/patient/care-steps/${encodeURIComponent(stepId)}/condition-report`, {}),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['plan', owner] }),
   });
 }
 

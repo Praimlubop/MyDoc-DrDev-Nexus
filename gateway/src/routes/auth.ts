@@ -46,6 +46,8 @@ export interface AuthDeps {
   demoPhones: ReadonlySet<string>;
   /** Аккаунты кнопок быстрого демо-входа. Каждый обязан быть в demoPhones. */
   demoAccounts?: Partial<Record<Role, string>>;
+  /** false — быстрый вход скрыт: /auth/demo работает только для демонстрационного случая Nexus (вход врача, затем «как пациент»). */
+  quickLogin?: boolean;
   /** Общие тестовые аккаунты заказчика: `роль:телефон` → хеш пароля. Пароль у них не меняется. */
   presetAccounts?: ReadonlyMap<string, string>;
   now?: () => number;
@@ -171,6 +173,7 @@ export function authRoutes(deps: AuthDeps) {
     const demoCase = role === 'patient' && typeof body.demoCase === 'string' && DEMO_CASE_ID.test(body.demoCase) ? body.demoCase : undefined;
     const phone = deps.demoAccounts?.[role];
     if (!phone || !isDemoPhone(phone)) throw new GatewayError('NOT_FOUND', 404, 'Демо-вход выключен.');
+    if (deps.quickLogin === false && !demoCase) throw new GatewayError('NOT_FOUND', 404, 'Быстрый вход выключен. Войдите по телефону и паролю.');
     const identity = await resolveIdentity(deps.registry, phone);
     const has = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
     if (!has) throw new GatewayError('NOT_FOUND', 404, 'Демо-аккаунт не найден на тестовом стенде.');

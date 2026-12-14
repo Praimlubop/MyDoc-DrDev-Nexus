@@ -7,7 +7,7 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { CareGapRow, ClinicMetric, DoctorMemoryEntry } from '../../../../contracts/api';
-import { useCareGaps, useClinicMetrics, useDoctorMemory, useForgetMemory } from '../../api/doctor';
+import { useCareGaps, useClinicMetrics, useConfirmSteps, useDoctorMemory, useForgetMemory } from '../../api/doctor';
 import { dayMonth } from '../../ui/format';
 import { RoleGate } from '../../auth/RoleGate';
 import { dueText } from '../../features/doctor/CareStepsReview';
@@ -42,7 +42,7 @@ function CareScreen({ branchId }: { branchId: number }) {
         <Text style={[font.h2, styles.flex]}>Требуют внимания</Text>
         <SourceBadge source="local" />
       </View>
-      <Text style={font.small}>Срок прошёл или истекает за 7 дней, или запись по шагу отменена — новой записи в MyDoc нет.</Text>
+      <Text style={font.small}>Срок прошёл или истекает за 7 дней, запись по шагу отменена и новой в MyDoc нет, или пациент сообщил, что условие шага наступило.</Text>
       {gaps.isPending ? (
         <Loading />
       ) : gaps.isError ? (
@@ -95,11 +95,12 @@ function CareScreen({ branchId }: { branchId: number }) {
   );
 }
 
-type Filter = 'all' | 'overdue' | 'soon' | 'lost';
+type Filter = 'all' | 'overdue' | 'soon' | 'lost' | 'condition';
 const reasonOf = (r: CareGapRow): Exclude<Filter, 'all'> =>
-  r.reason === 'cancelled' || r.reason === 'no_show' ? 'lost' : r.reason ?? (r.step.status === 'overdue' ? 'overdue' : 'soon');
+  r.reason === 'cancelled' || r.reason === 'no_show' ? 'lost' : r.reason === 'condition_reported' ? 'condition' : r.reason ?? (r.step.status === 'overdue' ? 'overdue' : 'soon');
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: 'all', label: 'Все' },
+  { id: 'condition', label: 'Условие наступило?' },
   { id: 'lost', label: 'Отмена или неявка' },
   { id: 'overdue', label: 'Срок прошёл' },
   { id: 'soon', label: 'Срок подходит' },
@@ -109,7 +110,7 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
 function GapList({ rows }: { rows: CareGapRow[] }) {
   const styles = useStyles();
   const [filter, setFilter] = useState<Filter>('all');
-  const counts = { all: rows.length, overdue: 0, soon: 0, lost: 0 } as Record<Filter, number>;
+  const counts = { all: rows.length, overdue: 0, soon: 0, lost: 0, condition: 0 } as Record<Filter, number>;
   for (const r of rows) counts[reasonOf(r)]++;
   const visible = FILTERS.filter((x) => x.id === 'all' || counts[x.id] > 0);
   const shown = filter === 'all' ? rows : rows.filter((r) => reasonOf(r) === filter);
@@ -184,9 +185,12 @@ function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapR
                     : `Неявка на приём ${dayMonth(row.lostVisitDay)}, новой записи нет`}
                 </Text>
               ) : null}
+              {row.reason === 'condition_reported' ? <ConditionDecision row={row} /> : null}
             </View>
             <Text style={[styles.pill, overdue || reasonOf(row) === 'lost' ? styles.pillAlert : styles.pillSoon]}>
-              {row.reason === 'cancelled'
+              {row.reason === 'condition_reported'
+                ? 'условие'
+                : row.reason === 'cancelled'
                 ? 'отмена'
                 : row.reason === 'no_show'
                   ? 'неявка'
@@ -197,6 +201,33 @@ function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapR
           </View>
         );
       })}
+    </View>
+  );
+}
+
+/**
+ * Пациент сообщил, что медицинское условие шага наступило. Это не подтверждение: решает врач.
+ * «Наступило» снимает условие — шаг становится обязательным, запись открывается. «Пока нет» — шаг остаётся условным.
+ */
+function ConditionDecision({ row }: { row: CareGapRow }) {
+  const styles = useStyles();
+  const confirm = useConfirmSteps(row.step.protocolId, row.step.branchId);
+  const decide = (yes: boolean) =>
+    confirm.mutate([{ id: row.step.id, status: 'confirmed', ...(yes ? { condition: null } : { conditionReport: 'declined' as const }) }]);
+  return (
+    <View style={styles.condBox}>
+      <Text style={styles.condText}>
+        Пациент сообщает, что условие наступило: «{row.step.condition}»{row.lastContactAt ? `, ${dayMonth(row.lastContactAt.slice(0, 10))}` : ''}.
+      </Text>
+      <View style={styles.condActions}>
+        <Pressable onPress={() => decide(true)} disabled={confirm.isPending} accessibilityRole="button" hitSlop={6}>
+          <Text style={styles.link}>Наступило — открыть запись</Text>
+        </Pressable>
+        <Pressable onPress={() => decide(false)} disabled={confirm.isPending} accessibilityRole="button" hitSlop={6}>
+          <Text style={styles.linkMuted}>Пока нет</Text>
+        </Pressable>
+      </View>
+      {confirm.isError ? <Text style={styles.warnText}>Не получилось. Проверьте связь и попробуйте ещё раз.</Text> : null}
     </View>
   );
 }
@@ -276,4 +307,8 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   formula: { fontSize: 12, color: colors.textMuted },
   link: { color: colors.primary, fontWeight: '600', fontSize: 14, marginTop: 4 },
   warnText: { color: colors.warning, fontSize: 13 },
+  condBox: { marginTop: space.xs, padding: space.sm, borderRadius: radius.md, backgroundColor: colors.warningSurface, gap: 4 },
+  condText: { fontSize: 13, color: colors.text },
+  condActions: { flexDirection: 'row', gap: space.lg, flexWrap: 'wrap' },
+  linkMuted: { color: colors.textMuted, fontWeight: '600', fontSize: 14, marginTop: 4 },
 }));

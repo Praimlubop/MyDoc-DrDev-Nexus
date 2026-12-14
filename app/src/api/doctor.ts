@@ -33,6 +33,10 @@ export interface StepDecision {
   serviceId?: number | null;
   /** null — врач явно снял условие: шаг станет обязательным. */
   condition?: string | null;
+  /** Кто решает, что условие наступило: everyday — пациент сам, clinical — врач. */
+  conditionKind?: 'everyday' | 'clinical';
+  /** Ответ на сообщение пациента: условие пока не наступило. */
+  conditionReport?: 'declined';
   /** Врач подтвердил услугу, несмотря на предупреждение о несовместимости. */
   acknowledgeIncompatible?: boolean;
 }

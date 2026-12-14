@@ -354,6 +354,56 @@ describe('шаги после приёма (C-06/C-07)', () => {
     expect([m.overdue, m.conditional]).toEqual([1, 0]);
   });
 
+  it('медицинское условие: пациент только сообщает, решает врач; история решений сохраняется', async () => {
+    seeings[0] = seeing(701, 3001, 'При повышении давления — ОАК через 2 недели.');
+    const { res, login, call, doc } = await suggested();
+    const [lab] = res.json.data;
+    expect(lab.conditionKind).toBe('clinical');
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed' }] });
+    const pat = await login('patient', OWNER);
+    const other = await login('patient', OTHER);
+    // Чужой шаг — как несуществующий.
+    expect((await call('POST', `/patient/care-steps/${lab.id}/condition-report`, other)).status).toBe(404);
+    const rep = await call('POST', `/patient/care-steps/${lab.id}/condition-report`, pat);
+    expect(rep.status).toBe(200);
+    expect(rep.json.data).toMatchObject({ condition: 'При повышении давления', conditionKind: 'clinical', conditionReport: { status: 'pending' } });
+    // Повтор не плодит сообщений.
+    expect((await call('POST', `/patient/care-steps/${lab.id}/condition-report`, pat)).json.data.conditionReport.at).toBe(rep.json.data.conditionReport.at);
+    // Сообщение пациента — не подтверждение: шаг остаётся условным и не просрочивается.
+    expect((await call('GET', '/patient/care-steps', pat)).json.data[0]).toMatchObject({ status: 'confirmed', condition: 'При повышении давления' });
+    const doc2 = await login('doctor', DOCTOR);
+    const gaps = (await call('GET', '/doctor/care-gaps?branchId=2', doc2)).json.data;
+    expect(gaps.map((g: any) => g.reason)).toEqual(['condition_reported']);
+    const notes = (await call('GET', '/doctor/notifications?branchId=2', doc2)).json.data;
+    expect(notes.some((n: any) => n.id.startsWith('step-condition:') && !/давлен/i.test(n.title + n.body))).toBe(true);
+    // Врач: условие пока не наступило. Шаг остаётся условным, пациент видит решение и может сообщить снова.
+    const declined = await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', conditionReport: 'declined' }] });
+    expect(declined.json.data[0].conditionReport.status).toBe('declined');
+    expect((await call('GET', '/doctor/care-gaps?branchId=2', doc2)).json.data).toEqual([]);
+    expect((await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', conditionReport: 'declined' }] })).status).toBe(400);
+    expect((await call('POST', `/patient/care-steps/${lab.id}/condition-report`, pat)).json.data.conditionReport.status).toBe('pending');
+    // Врач: условие наступило — снимает его. Шаг обязательный, запись открыта.
+    const cleared = await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', condition: null }] });
+    expect(cleared.json.data[0].condition).toBeUndefined();
+    expect(cleared.json.data[0].conditionKind).toBeUndefined();
+    expect(cleared.json.data[0].conditionReport).toBeUndefined();
+    // Бытовым условие может назвать только врач; у шага без условия — ошибка.
+    expect((await call('POST', '/doctor/care-steps/confirm', doc2, { steps: [{ id: lab.id, status: 'confirmed', conditionKind: 'everyday' }] })).status).toBe(400);
+  });
+
+  it('бытовое условие пациент решает сам: сообщать врачу не нужно', async () => {
+    seeings[0] = seeing(701, 3001, 'Если будет удобно — ОАК через 2 недели.');
+    const { res, login, call, doc } = await suggested();
+    const [lab] = res.json.data;
+    expect(lab).toMatchObject({ condition: 'Если будет удобно', conditionKind: 'everyday' });
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed' }] });
+    const pat = await login('patient', OWNER);
+    expect((await call('POST', `/patient/care-steps/${lab.id}/condition-report`, pat)).status).toBe(409);
+    // Врач может решить иначе: условие медицинское — тогда сообщать нужно.
+    await call('POST', '/doctor/care-steps/confirm', doc, { steps: [{ id: lab.id, status: 'confirmed', conditionKind: 'clinical' }] });
+    expect((await call('POST', `/patient/care-steps/${lab.id}/condition-report`, pat)).status).toBe(200);
+  });
+
   it('память выбора: учится на явном выборе врача, объясняет подсказку, изолирует демо-сессии, забывает по просьбе', async () => {
     extraServices = [bsvc(9421, 'Общий анализ крови развёрнутый (5-diff)', 3000)];
     seeings.push(seeing(704, 3001, 'ОАК через месяц.'));

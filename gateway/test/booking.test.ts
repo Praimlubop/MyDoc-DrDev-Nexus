@@ -394,6 +394,21 @@ describe('записи пациента', () => {
     expect(writes[0].body.cl_id).toBe(1002);
   });
 
+  it('медицинское условие шага решает врач: прямой запрос записи по такому шагу отклоняется, бытовое — нет', async () => {
+    const { call, token, store } = await owner();
+    const step = (id: string, extra: Record<string, unknown>) => store.set('care_steps', id, { id, tenantId: 'md', patientId: 1001, status: 'confirmed', match: { serviceId: 10 }, ...extra });
+    step('st-clinical', { condition: 'При повышении давления' });
+    step('st-vague', { condition: 'При необходимости' });
+    step('st-everyday', { condition: 'После возвращения из отпуска' });
+    step('st-doctor-said', { condition: 'При необходимости', conditionKindByDoctor: 'everyday' });
+    const body = (carePlanStepId: string, key: string, timeFrom: string) => ({ branchId: 2, doctorId: 437, serviceIds: [10], day: DAY, timeFrom, idempotencyKey: key, carePlanStepId });
+    expect((await call('POST', '/patient/appointments', body('st-clinical', 'key-00000301', '15:00'), token)).status).toBe(409);
+    expect((await call('POST', '/patient/appointments', body('st-vague', 'key-00000302', '15:00'), token)).status).toBe(409);
+    expect(writes).toEqual([]);
+    expect((await call('POST', '/patient/appointments', body('st-everyday', 'key-00000303', '15:00'), token)).status).toBe(200);
+    expect((await call('POST', '/patient/appointments', body('st-doctor-said', 'key-00000304', '15:30'), token)).status).toBe(200);
+  });
+
   it('повтор с новым ключом на тот же слот (ответ потерялся или другой шлюз) не создаёт вторую запись', async () => {
     const { call, token } = await owner();
     // Запись 501 уже есть: тот же пациент, врач, филиал, день и 10:00.

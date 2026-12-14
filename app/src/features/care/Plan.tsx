@@ -14,7 +14,7 @@ import { todayAlmaty } from '../../ui/format';
 import { Doctors, priceLabel, Schedule } from '../booking/Schedule';
 import { matchedService, patientSteps, validRange, type RecordKey } from '../patient/rules';
 import { bookedStep, optionalStep, stepNeedsReview } from '../patient/lifeRules';
-import { usePatientPlan } from '../patient/patientQueries';
+import { usePatientPlan, useReportCondition } from '../patient/patientQueries';
 import { usePatientPreferences } from '../patient/PatientPreferences';
 import { patientDate } from '../patient/patientLanguage';
 
@@ -66,6 +66,23 @@ function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
   </>;
 }
 
+/**
+ * Медицинское условие (результат, показатель, симптом; неоднозначное — тоже) решает врач. Пациент сообщает ему,
+ * запись по шагу откроется после решения врача. Шлюз проверяет то же самое при записи — кнопка здесь лишь подсказка.
+ */
+function ConditionReport({ step, owner }: { step: CareStep; owner: RecordKey }) {
+  const { colors, font } = useTheme();
+  const { t } = usePatientPreferences();
+  const report = useReportCondition(owner);
+  const pending = step.conditionReport?.status === 'pending';
+  const declined = step.conditionReport?.status === 'declined';
+  return <>
+    <Text style={font.body}>{t(pending ? 'conditionPending' : declined ? 'conditionDeclined' : 'conditionDoctor')}</Text>
+    {!pending && <Button label={t('conditionReport')} busy={report.isPending} onPress={() => report.mutate(step.id)} />}
+    {report.isError && <Text accessibilityRole="alert" style={{ ...font.small, color: colors.warning }}>{t('conditionReportFailed')}</Text>}
+  </>;
+}
+
 function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: CareStep }) {
   const { colors, font } = useTheme();
   const { t, locale } = usePatientPreferences();
@@ -74,6 +91,8 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
   const done = step.status === 'done';
   const booked = bookedStep(step);
   const conditional = !!step.condition?.trim();
+  // Нет поля (старый шлюз) — считаем, что решает врач: так безопаснее.
+  const doctorDecides = conditional && step.conditionKind !== 'everyday';
   const overdue = !conditional && step.status === 'overdue';
   const clarify = !done && !booked && !overdue && needsReview(step, owner);
   // Шлюз не делает условный шаг просроченным (он может не понадобиться), поэтому истёкший срок проверяем здесь:
@@ -105,14 +124,14 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
     </View>
     {(booked || done || overdue) && step.match?.branchId === owner.branchId && <Text style={font.small}>{step.match.serviceName}</Text>}
     {lost && <Text accessibilityRole="alert" style={{ ...font.body, color: colors.warning }}>
-      {t(conditional ? 'lostCondition' : overdue ? 'lostLate' : step.lostVisit!.kind === 'no_show' ? 'lostNoShow' : 'lostCancelled',
+      {t(doctorDecides ? 'lostConditionDoctor' : conditional ? 'lostCondition' : overdue ? 'lostLate' : step.lostVisit!.kind === 'no_show' ? 'lostNoShow' : 'lostCancelled',
         { day: patientDate(step.lostVisit!.day, locale) })}
     </Text>}
     {conditional && (step.status === 'overdue' || expired) ? <Text style={font.body}>{t('conditionExpired')}</Text> :
       overdue ? (lost ? null : <Text style={font.body}>{t('expired')}</Text>) :
       booked ? <ChoiceChip label={t('appointments')} selected={false} onPress={openVisits} /> :
       clarify ? <Text style={font.body}>{step.noMatchReason || t('review')}</Text> :
-      !done && <StepAction step={step} owner={owner} />}
+      !done && (doctorDecides ? <ConditionReport step={step} owner={owner} /> : <StepAction step={step} owner={owner} />)}
   </Card>;
 }
 

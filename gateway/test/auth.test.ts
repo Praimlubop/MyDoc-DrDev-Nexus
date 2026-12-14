@@ -209,6 +209,19 @@ describe('свой пароль', () => {
     expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(200);
   });
 
+  it('DEMO_QUICK_LOGIN=0: кнопок быстрого входа нет, /auth/demo без случая Nexus закрыт, вход по паролю работает', async () => {
+    const { call } = makeApp({ DEMO_PATIENT_PHONE: PATIENT_PHONE, DEMO_QUICK_LOGIN: '0' });
+    const health = (await call('GET', '/health')).json.data;
+    expect(health.demo).toMatchObject({ patientLogin: false, doctorLogin: false });
+    expect((await call('POST', '/auth/demo', { role: 'patient' })).status).toBe(404);
+    expect((await call('POST', '/auth/demo', { role: 'doctor' })).status).toBe(404);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(200);
+    // По умолчанию быстрый вход включён — поведение тестового стенда не меняется без явного флага.
+    const def = makeApp({ DEMO_PATIENT_PHONE: PATIENT_PHONE });
+    expect((await def.call('GET', '/health')).json.data.demo.patientLogin).toBe(true);
+    expect((await def.call('POST', '/auth/demo', { role: 'patient' })).status).toBe(200);
+  });
+
   it('блокировку нельзя обойти одновременными попытками', async () => {
     slowFetch = true;
     try {

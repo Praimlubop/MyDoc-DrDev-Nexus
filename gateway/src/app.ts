@@ -49,6 +49,9 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   };
   const demoAccounts = { patient: demoAccount(env.DEMO_PATIENT_PHONE), doctor: demoAccount(env.DEMO_DOCTOR_PHONE) };
   const demoGuestPhone = demoAccount(env.DEMO_GUEST_PHONE);
+  // Кнопки быстрого входа без пароля (решение 14.12: на финале скрыты — заказчик просил входить своими аккаунтами).
+  // DEMO_QUICK_LOGIN=0 прячет кнопки и закрывает /auth/demo без демонстрационного случая Nexus; вход по паролю не меняется.
+  const quickLogin = env.DEMO_QUICK_LOGIN !== '0';
   const demoPassword = env.DEMO_PASSWORD && env.DEMO_PASSWORD.length >= 8 ? env.DEMO_PASSWORD : undefined;
   if (demoMode && env.DEMO_PASSWORD && !demoPassword) console.warn('DEMO_PASSWORD короче 8 символов: демо-пароль выключен.');
   if (demoMode && demoPhones.size === 0) console.warn('DEMO_PHONES пуст: демо-доступ не работает ни для одного номера.');
@@ -86,7 +89,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
           auth: 'gateway-local',
           contractVersion: CONTRACT_VERSION,
           ...(demoMode
-            ? { demo: { patientLogin: !!demoAccounts.patient, doctorLogin: !!demoAccounts.doctor, ...(demoGuestPhone ? { guestPhone: demoGuestPhone } : {}) } }
+            ? { demo: { patientLogin: quickLogin && !!demoAccounts.patient, doctorLogin: quickLogin && !!demoAccounts.doctor, ...(demoGuestPhone ? { guestPhone: demoGuestPhone } : {}) } }
             : {}),
           instance: env.GATEWAY_INSTANCE === 'backup' ? 'backup' : 'primary',
           engineVersion: ENGINE_VERSION,
@@ -114,7 +117,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
       },
     }),
   );
-  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, presetAccounts, now: deps.now }));
+  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, quickLogin, presetAccounts, now: deps.now }));
   app.route(
     '/v1',
     bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 20), demoSessionWritesPerHour: Number(env.DEMO_SESSION_WRITES_PER_HOUR ?? 5), now: deps.now }),

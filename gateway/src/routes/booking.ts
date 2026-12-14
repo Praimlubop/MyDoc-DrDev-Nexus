@@ -12,6 +12,7 @@
  * Пациент меняет и отменяет только свои записи: запись ищется среди записей его карточек из сессии.
  * На демо-стенде писать в MyDoc могут только тестовые номера и не чаще лимита в час.
  */
+import { classifyCondition, type ConditionKind } from '../care/condition-kind.ts';
 import { Hono } from 'hono';
 import type {
   Appointment,
@@ -500,8 +501,15 @@ export function bookingRoutes(deps: BookingDeps) {
     let rec: PatientRecord | undefined;
     if (b.carePlanStepId !== undefined && b.carePlanStepId !== null) {
       const stepId = typeof b.carePlanStepId === 'string' && b.carePlanStepId.length <= 200 ? b.carePlanStepId : '';
-      const step = stepId ? store.get<{ tenantId: string; patientId: number; status: string; match: { serviceId: number } | null }>('care_steps', stepId) : undefined;
+      const step = stepId
+        ? store.get<{ tenantId: string; patientId: number; status: string; match: { serviceId: number } | null; condition?: string; conditionKindByDoctor?: ConditionKind }>('care_steps', stepId)
+        : undefined;
       rec = ownCareStepRecord(s, step);
+      // Медицинское условие решает врач (решение 14.12): по шагу с таким условием запись закрыта, пока врач его не снял.
+      // Проверка здесь, а не в интерфейсе: прямой запрос к API её тоже не обходит.
+      if (step?.condition && (step.conditionKindByDoctor ?? classifyCondition(step.condition).kind) === 'clinical') {
+        throw new GatewayError('CONFLICT', 409, 'Это назначение действует при условии, наступление которого подтверждает врач. Сообщите врачу из плана — запись откроется после его решения.');
+      }
       if (rec.tenantId !== slot.tenant.config.id) throw badRequest('Шаг плана относится к другой клинике.');
       if (step?.match && !slot.serviceIds.includes(step.match.serviceId)) throw badRequest('Услуга не совпадает с шагом плана.');
     } else {
