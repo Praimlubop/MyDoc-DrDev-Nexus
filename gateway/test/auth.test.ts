@@ -470,3 +470,50 @@ describe('публичный шлюз', () => {
     expect(JSON.stringify(r.json)).not.toMatch(/stack|at \w+ \(/);
   });
 });
+
+describe('учётные записи заказчика (PRESET_ACCOUNTS)', () => {
+  // Синтетика: номер обычного пациента клиники (не из DEMO_PHONES) и обычного врача, пароли выдуманы.
+  const presets = async () =>
+    JSON.stringify([
+      { role: 'patient', phone: '+7 700 000 00 04', hash: await hashPassword('Cust0mer-p') },
+      { role: 'doctor', phone: PLAIN_DOCTOR_PHONE, hash: await hashPassword('Cust0mer-d') },
+    ]);
+
+  it('пациент и врач входят паролем заказчика, роль — только та, под которой вошли', async () => {
+    const { call } = makeApp({ PRESET_ACCOUNTS: await presets() });
+    const p = await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'Cust0mer-p' });
+    expect(p.status).toBe(200);
+    expect(p.json.data.roles).toEqual(['patient']);
+    const me = await call('GET', '/me', undefined, p.json.data.accessToken);
+    expect(me.json.data.auth).toMatchObject({ method: 'password', demo: false, sharedAccount: true, hasPassword: true });
+    const d = await call('POST', '/auth/login', { role: 'doctor', phone: PLAIN_DOCTOR_PHONE, password: 'Cust0mer-d' });
+    expect(d.status).toBe(200);
+    expect(d.json.data.roles).toEqual(['doctor']);
+    // Пароль пациента не открывает роль врача и наоборот.
+    expect((await call('POST', '/auth/login', { role: 'doctor', phone: PLAIN_DOCTOR_PHONE, password: 'Cust0mer-p' })).status).toBe(401);
+  });
+
+  it('неверный пароль — 401; чужие опечатки не закрывают вход с верным паролем', async () => {
+    const { call } = makeApp({ PRESET_ACCOUNTS: await presets() });
+    for (let i = 0; i < 5; i++) expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'nope-1234' })).status).toBe(401);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'nope-1234' })).status).toBe(429);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'Cust0mer-p' })).status).toBe(200);
+  });
+
+  it('пароль общего аккаунта не меняется, демо-пароль к нему не подходит', async () => {
+    const { call } = makeApp({ PRESET_ACCOUNTS: await presets() });
+    const p = await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'Cust0mer-p' });
+    const ch = await call('POST', '/auth/password', { currentPassword: 'Cust0mer-p', newPassword: 'Another-pass-9' }, p.json.data.accessToken);
+    expect(ch.status).toBe(403);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'Cust0mer-p' })).status).toBe(200);
+    expect((await call('POST', '/auth/login', { role: 'patient', phone: OTHER_PHONE, password: 'demo-pass' })).status).toBe(401);
+  });
+
+  it('битый секрет и боевой стенд не включают аккаунты', async () => {
+    const { parsePresetAccounts } = await import('../src/app.ts');
+    expect(parsePresetAccounts('не json', true).size).toBe(0);
+    expect(parsePresetAccounts(JSON.stringify([{ role: 'admin', phone: OTHER_PHONE, hash: 'pbkdf2$a$b' }, { role: 'patient', phone: '123', hash: 'pbkdf2$a$b' }, { role: 'patient', phone: OTHER_PHONE, hash: 'plain' }]), true).size).toBe(0);
+    expect(parsePresetAccounts(await presets(), false).size).toBe(0);
+    expect(parsePresetAccounts(await presets(), true).size).toBe(2);
+  });
+});

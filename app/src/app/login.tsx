@@ -1,7 +1,7 @@
 import { EditorialTitle, NexusThreads } from '../ui/CareEditorial';
 /**
  * Вход пациента и врача: телефон + пароль или код в WhatsApp.
- * На демо-стенде — кнопки быстрого входа в тестовые аккаунты для жюри (синтетические данные стенда).
+ * На демо-стенде — кнопки быстрого входа в тестовые аккаунты стенда MyDoc для жюри.
  */
 import { router } from 'expo-router';
 import { useI18n } from '../i18n';
@@ -11,7 +11,7 @@ import type { Role } from '../../../contracts/api';
 import { demoLogin, formatPhone, loginWithPassword, normalizePhone, requestCode, useHealth, verifyCode } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
-import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
+import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
 type Mode = 'password' | 'code';
@@ -196,9 +196,9 @@ export default function LoginScreen() {
           <View style={styles.demoCard}>
             <View style={styles.row}>
               <Text style={font.h2}>Проверка для жюри</Text>
-              <DemoBadge />
+              <TestCardBadge />
             </View>
-            <Text style={font.small}>Вход без пароля в тестовые аккаунты стенда MyDoc. Данные синтетические, реальных пациентов здесь нет.</Text>
+            <Text style={font.small}>Вход без пароля в тестовые аккаунты стенда MyDoc: существующие карточки и график клиники, данные приходят из MyDoc. Это не пациенты производственной системы.</Text>
             {demo.patientLogin ? (
               <SecondaryButton title="Войти как пациент" busy={busy === 'demo-patient'} disabled={!!busy} onPress={() => run('demo-patient', async () => (await demoLogin('patient'), done()))} />
             ) : null}

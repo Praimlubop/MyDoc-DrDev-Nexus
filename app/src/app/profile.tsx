@@ -9,11 +9,11 @@ import { Redirect, router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Role } from '../../../contracts/api';
-import { logout, switchRole, useMe } from '../api/auth';
+import { logout, switchRole, useHealth, useMe } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
-import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
+import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
 import { ErrorState, Loading } from '../ui/States';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
@@ -26,6 +26,8 @@ export default function ProfileScreen() {
   const session = useSession((s) => s.session);
   const ready = useSession((s) => s.ready);
   const me = useMe();
+  const health = useHealth();
+  const testStand = !!(health.data?.data.testStand ?? health.data?.data.demoMode);
   const clinics = useClinics();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -106,19 +108,19 @@ export default function ProfileScreen() {
         <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>К визитам и маршруту</Text>
       </Pressable>}
 
-      {data.auth && !data.auth.demo && data.auth.method !== 'demo' && !busy &&
+      {data.auth && !data.auth.demo && !data.auth.sharedAccount && data.auth.method !== 'demo' && !busy &&
         <PasswordPanel key={data.activeRole} otp={data.auth.method === 'otp'} hasPassword={data.auth.hasPassword} />}
 
       <Card title="Источник">
         <View style={styles.sourceRow}>
           <Text style={[font.body, styles.flex]}>Вход: шлюз приложения, {data.auth ? METHOD[data.auth.method] : 'сессия'}</Text>
-          {data.auth?.demo ? <DemoBadge /> : null}
         </View>
         <View style={styles.sourceRow}>
           <Text style={[font.body, styles.flex]}>Данные профиля: МИС MyDoc</Text>
           <SourceBadge source="live" hideLive={false} />
         </View>
-        {data.auth?.demo ? <Text style={styles.demo}>Тестовый аккаунт демо-стенда. Данные синтетические.</Text> : null}
+        {testStand ? <TestCardBadge /> : null}
+        {testStand ? <Text style={styles.demo}>Тестовая карта стенда MyDoc: данные получены из MyDoc, это не пациент производственной системы.{data.auth?.sharedAccount ? ' Общий аккаунт заказчика: пароль не меняется.' : ''}</Text> : null}
       </Card>
 
       {error ? (

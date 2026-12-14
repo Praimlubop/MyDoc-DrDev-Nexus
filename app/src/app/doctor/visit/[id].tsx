@@ -9,7 +9,7 @@ import type { Protocol } from '../../../../../contracts/api';
 import { useDoctorPatient, usePatientHistory, useSchedule, useSetVisitState, useVisitProtocol, type VisitState } from '../../../api/doctor';
 import { ApiError } from '../../../api/client';
 import { ProtocolView } from '../../../ui/ProtocolView';
-import { DemoBadge, SourceBadge } from '../../../ui/SourceBadge';
+import { SourceBadge, SyntheticBadge } from '../../../ui/SourceBadge';
 import { ErrorState, Loading } from '../../../ui/States';
 import { STATUS_LABEL, dateTimeAlmaty, dayMonth, money, statusColors } from '../../../ui/format';
 import { RoleGate } from '../../../auth/RoleGate';
@@ -135,8 +135,8 @@ function VisitScreen() {
               <Pressable onPress={() => setOpen(open === pr.id ? null : pr.id)} accessibilityRole="button" accessibilityState={{ expanded: open === pr.id }}>
                 <View style={styles.between}>
                   <Text style={[font.body, styles.flex, styles.bold]}>{pr.title}</Text>
-                  {/* Протокол MyDoc — без метки; созданный в приложении — «В приложении»; синтетический случай Nexus — «Демо-данные». */}
-                  {pr.demo ? <DemoBadge /> : pr.source !== 'live' ? <SourceBadge source={pr.source} /> : null}
+                  {/* Протокол MyDoc — без метки; созданный в приложении — «В приложении»; синтетический случай Nexus — «Синтетический сценарий». */}
+                  {pr.demo ? <SyntheticBadge /> : pr.source !== 'live' ? <SourceBadge source={pr.source} /> : null}
                   <Text style={styles.chevronSmall}>{open === pr.id ? '⌃' : '⌄'}</Text>
                 </View>
                 <Text style={font.small}>

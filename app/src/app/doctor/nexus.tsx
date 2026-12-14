@@ -15,7 +15,7 @@ import { RoleGate } from '../../auth/RoleGate';
 import { CareStepsReview } from '../../features/doctor/CareStepsReview';
 import { Button, ChoiceChip } from '../../ui/Controls';
 import { ProtocolView } from '../../ui/ProtocolView';
-import { DemoBadge } from '../../ui/SourceBadge';
+import { SyntheticBadge } from '../../ui/SourceBadge';
 import { Loading } from '../../ui/States';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
 
@@ -106,7 +106,7 @@ function Nexus() {
                 <Text style={font.h2}>Рекомендации в протоколе</Text>
                 <Text style={font.small}>{text === DEMO_TEXT ? 'Пример терапевта: 7 назначений, 2 условия' : 'Ваш текст'} · {editing ? 'свернуть' : 'изменить'}</Text>
               </View>
-              <DemoBadge />
+              <SyntheticBadge />
             </Pressable>
             {editing ? (
               <>
@@ -164,7 +164,7 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
             <Text style={font.h2}>Протокол подписан</Text>
             <Text style={font.small}>{showProtocol ? 'Скрыть текст' : 'Показать текст протокола'}</Text>
           </View>
-          <DemoBadge />
+          <SyntheticBadge />
         </Pressable>
         {showProtocol ? <ProtocolView protocol={protocol} showHeader={false} /> : null}
       </View>

@@ -7,7 +7,8 @@ import { Redirect, router, Stack, useIsFocused, useLocalSearchParams } from 'exp
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Platform, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
-import { DemoBadge } from '../../ui/SourceBadge';
+import { TestCardBadge } from '../../ui/SourceBadge';
+import { useHealth } from '../../api/auth';
 import { Reveal } from '../../ui/PatientMotion';
 import { useMe } from '../../api/auth';
 import { useClinics } from '../../api/public';
@@ -50,6 +51,7 @@ function PatientScreen() {
   const [history, setHistory] = useState(false);
   const [selected, setSelected] = useState('');
   const me = useMe();
+  const health = useHealth();
   const clinics = useClinics();
   const cache = useQueryClient();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -96,6 +98,7 @@ function PatientScreen() {
   const title = tab === 'Маршрут' ? t('myRoute') : tab === 'Записи' ? t('visits') :
     tab === 'Медкарта' ? t('records') : home ? 'MyDoc Care' : lifeTitles[life];
   const demo = !!me.data.data.auth?.demo;
+  const testStand = !!(health.data?.data.testStand ?? health.data?.data.demoMode);
   const persistent = !demo && Platform.OS !== 'web';
   const scope = Array.from(key(owner), char => char.codePointAt(0)!.toString(36)).join('_') +
     (persistent ? '' : '.' + session.refreshToken.split('.')[0]);
@@ -113,7 +116,7 @@ function PatientScreen() {
       {home && <EditorialTitle>{t('hello')}{nameLabel ? ', ' + nameLabel : ''}</EditorialTitle>}
       <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
         {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
-        {demo && (language === 'ru' ? <DemoBadge /> : <Text style={font.small}>{t('demo')}</Text>)}
+        {testStand && <TestCardBadge />}
       </View>
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
         compact || simple ? <View style={{ gap: space.sm }}>{branches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>

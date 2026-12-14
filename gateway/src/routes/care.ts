@@ -108,11 +108,17 @@ export function liveStatus(step: StoredStep, journal: RawJournal[], nowMs: numbe
  * Nexus Radar: запись по шагу была, но её отменили или пациент не пришёл, а новой нет — шаг снова открыт.
  * Те же условия совпадения, что в liveRow: пациент, филиал, услуга шага, запись после подписи протокола.
  */
-export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number): { day: ISODate; kind: 'cancelled' | 'no_show'; rowId: number } | null {
+export function lostVisit(
+  step: StoredStep,
+  journal: RawJournal[],
+  nowMs: number,
+  taken?: ReadonlySet<number>,
+  lostTaken?: ReadonlySet<number>,
+): { day: ISODate; kind: 'cancelled' | 'no_show'; rowId: number } | null {
   const serviceId = step.match?.serviceId;
   // Выполненный, отклонённый врачом или уже перезаписанный шаг не открываем: важна только отмена без новой записи.
   if (!serviceId || step.status !== 'confirmed') return null;
-  const live = liveRow(step, journal, nowMs).status;
+  const live = liveRow(step, journal, nowMs, taken).status;
   if (live !== 'confirmed' && live !== 'overdue') return null;
   const from = step.protocolAt ? Date.parse(step.protocolAt) : Date.parse(`${step.protocolDate}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000;
   const lost = journal
@@ -121,6 +127,7 @@ export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number
         r.patient_id === step.patientId &&
         r.branch_id === step.branchId &&
         r.id !== step.sourceAppointmentId &&
+        !lostTaken?.has(r.id) &&
         (r.day + r.timefrom) * 1000 >= from &&
         (r.details ?? []).some((d) => d.service_id === serviceId) &&
         (r.rec_status === 0 || (r.status === 3 && (r.day + Math.max(r.timeto, r.timefrom)) * 1000 <= nowMs)),
@@ -130,7 +137,7 @@ export function lostVisit(step: StoredStep, journal: RawJournal[], nowMs: number
   return lost ? { day: dayTsToISO(lost.day), kind: lost.rec_status === 0 ? 'cancelled' : 'no_show', rowId: lost.id } : null;
 }
 
-function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { status: CareStep['status']; appointmentId: number | null; row?: RawJournal } {
+function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number, taken?: ReadonlySet<number>): { status: CareStep['status']; appointmentId: number | null; row?: RawJournal } {
   if (step.status !== 'confirmed') return { status: step.status, appointmentId: step.appointmentId ?? null };
   const today = todayAlmaty(nowMs);
   const serviceId = step.match?.serviceId;
@@ -146,6 +153,7 @@ function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { stat
           r.branch_id === step.branchId &&
           r.rec_status !== 0 &&
           r.id !== step.sourceAppointmentId &&
+          !taken?.has(r.id) &&
           startMs(r) >= from &&
           (r.details ?? []).some((d) => d.service_id === serviceId && d.detail_status !== 0),
       )
@@ -159,6 +167,42 @@ function liveRow(step: StoredStep, journal: RawJournal[], nowMs: number): { stat
   // Условный шаг («если ТТГ выше нормы») не просрочивается: выполнилось ли условие, знает только врач и пациент.
   if (step.dueTo && step.dueTo < today && !step.condition) return { status: 'overdue', appointmentId: null };
   return { status: 'confirmed', appointmentId: null };
+}
+
+export interface ResolvedStep {
+  live: { status: CareStep['status']; appointmentId: number | null };
+  row?: RawJournal;
+  lost: ReturnType<typeof lostVisit>;
+}
+
+/**
+ * Статусы всех шагов одного пациента по его журналу. Одна запись MyDoc закрывает не больше одного шага:
+ * два самостоятельных назначения одной услуги («ОАК сейчас» и «ОАК через 3 месяца», УЗИ от двух врачей)
+ * требуют двух записей. Шаги разбирают записи по порядку: раньше подписанный протокол, затем раньше срок.
+ * Так же и отменённая запись открывает заново только один шаг. Порядок одинаков у врача и у пациента.
+ */
+export function resolveSteps(steps: StoredStep[], journal: RawJournal[], nowMs: number): Map<string, ResolvedStep> {
+  const at = (s: StoredStep) => s.protocolAt ?? `${s.protocolDate}T00:00:00Z`;
+  const order = [...steps].sort(
+    (a, b) => at(a).localeCompare(at(b)) || (a.dueFrom ?? a.dueTo ?? '9999').localeCompare(b.dueFrom ?? b.dueTo ?? '9999') || a.id.localeCompare(b.id),
+  );
+  // Запись, уже закреплённая за шагом вне статуса «подтверждён» (выполнен вручную), другим шагам не достаётся.
+  const taken = new Set<number>(order.filter((s) => s.status !== 'confirmed' && s.appointmentId).map((s) => s.appointmentId as number));
+  const lives = new Map<string, ReturnType<typeof liveRow>>();
+  for (const st of order) {
+    const live = liveRow(st, journal, nowMs, taken);
+    if (st.status === 'confirmed' && live.row && (live.status === 'booked' || live.status === 'done')) taken.add(live.row.id);
+    lives.set(st.id, live);
+  }
+  const lostTaken = new Set<number>();
+  const out = new Map<string, ResolvedStep>();
+  for (const st of order) {
+    const { row, ...live } = lives.get(st.id)!;
+    const lost = lostVisit(st, journal, nowMs, taken, lostTaken);
+    if (lost) lostTaken.add(lost.rowId);
+    out.set(st.id, { live, row, lost });
+  }
+  return out;
 }
 
 export function careRoutes(deps: CareDeps) {
@@ -596,9 +640,14 @@ export function careRoutes(deps: CareDeps) {
       for (let i = steps.length - 1; i >= 0; i--) if (isDemoProtocolId(steps[i].protocolId) && steps[i].protocolId !== demo) steps.splice(i, 1);
       if (steps.length === 0) continue;
       const journal = await patientJournal(tenant, rec.patientId);
+      // Те же шаги, что видит врач: подтверждённые и уже закрытые записью — порядок разбора записей у обоих один.
+      const closed = store
+        .values<StoredStep>(CARE_STEPS)
+        .filter((x) => x.tenantId === rec.tenantId && x.patientId === rec.patientId && x.status !== 'confirmed' && x.appointmentId);
+      const resolved = resolveSteps([...steps, ...closed], journal, now());
       for (const st of steps) {
-        const lost = lostVisit(st, journal, now());
-        out.push({ ...patientStep(st), ...liveStatus(st, journal, now()), ...(lost ? { lostVisit: { day: lost.day, kind: lost.kind } } : {}) });
+        const { live, lost } = resolved.get(st.id)!;
+        out.push({ ...patientStep(st), ...live, ...(lost ? { lostVisit: { day: lost.day, kind: lost.kind } } : {}) });
       }
     }
     const rank: Record<string, number> = { overdue: 0, confirmed: 1, booked: 2, done: 3 };
@@ -618,12 +667,14 @@ export function careRoutes(deps: CareDeps) {
     const out: Array<{ step: StoredStep; live: ReturnType<typeof liveStatus>; row?: RawJournal; lost: ReturnType<typeof lostVisit> }> = [];
     for (const [pid, list] of byPatient) {
       const journal = await patientJournal(tenant, pid);
-      for (const st of list) {
-        const { row, ...live } = liveRow(st, journal, now());
-        // Отмена важна, только пока шаг снова открыт: если пациент уже перезаписался или пришёл — не показываем.
-        const lost = lostVisit(st, journal, now());
-        out.push({ step: st, live, row, lost });
-      }
+      // Записи распределяются по всем шагам пациента в филиале, не только по шагам этого врача: иначе
+      // запись по шагу коллеги засчиталась бы и его шагу той же услуги.
+      const all = store
+        .values<StoredStep>(CARE_STEPS)
+        .filter((x) => x.tenantId === tenant.config.id && x.patientId === pid && x.branchId === branchId && (x.status === 'confirmed' || x.appointmentId));
+      const resolved = resolveSteps(all, journal, now());
+      // Отмена важна, только пока шаг снова открыт: если пациент уже перезаписался или пришёл — не показываем.
+      for (const st of list) out.push({ step: st, ...resolved.get(st.id)! });
     }
     return { today, out };
   };

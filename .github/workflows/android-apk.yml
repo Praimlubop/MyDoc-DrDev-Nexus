@@ -1,0 +1,185 @@
+# Сборка Android APK из точного коммита.
+# Запуск: Actions → Android APK → Run workflow (`gh workflow run android-apk.yml -f ref=<sha>`)
+# или метка на коммите: `git tag build-apk-<sha> <sha> && git push origin build-apk-<sha>`.
+# Секреты не нужны: токены MyDoc живут только в шлюзе, в APK — адрес шлюза и интерфейс.
+# Подпись: ключ шаблона Expo prebuild, тот же, что у предыдущих сборок, — шаг «Подпись» сверяет сертификат
+# с прошлым релизом, чтобы новый APK ставился поверх старого.
+name: Android APK
+
+on:
+  push:
+    tags: ['build-apk-*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Коммит (полный или короткий SHA), из которого собрать APK
+        required: true
+      gateway:
+        description: Адрес шлюза
+        required: false
+        default: https://mydoc-care-gateway.praimlubop.workers.dev
+      previous_tag:
+        description: Релиз с прошлым APK для сверки подписи
+        required: false
+        default: android-9a99821
+      publish:
+        description: Опубликовать как пред-релиз в GitHub Releases
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPO_NO_TELEMETRY: '1'
+      CI: '1'
+      GATEWAY: ${{ inputs.gateway || 'https://mydoc-care-gateway.praimlubop.workers.dev' }}
+      PREVIOUS_TAG: ${{ inputs.previous_tag || 'android-9a99821' }}
+    steps:
+      - name: Код из указанного коммита
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - name: Коммит сборки
+        id: meta
+        run: |
+          SHA=$(git rev-parse HEAD)
+          SHORT=$(git rev-parse --short=7 HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+          echo "name=MyDoc-Care-Android-$SHORT-arm64.apk" >> "$GITHUB_OUTPUT"
+          echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Зависимости
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+
+      - name: Проверка типов и тестов перед сборкой
+        working-directory: app
+        run: |
+          npx tsc --noEmit
+          for f in $(git ls-files '*.test.mjs'); do node --test "$f"; done
+
+      - name: Нативный проект (Expo prebuild)
+        working-directory: app
+        run: npx expo prebuild --platform android --no-install --clean
+
+      - name: Версия сборки
+        working-directory: app/android
+        run: |
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ steps.meta.outputs.code }}/" app/build.gradle
+          sed -i -E "s/versionName \"[^\"]+\"/versionName \"1.1.0-${{ steps.meta.outputs.short }}\"/" app/build.gradle
+          grep -E "versionCode|versionName|applicationId" app/build.gradle
+
+      - name: Сборка release APK (arm64-v8a)
+        working-directory: app/android
+        env:
+          EXPO_PUBLIC_GATEWAY_URL: ${{ env.GATEWAY }}
+          NODE_ENV: production
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon
+
+      - name: Проверка APK
+        id: check
+        run: |
+          APK=app/android/app/build/outputs/apk/release/app-release.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cp "$APK" "${{ steps.meta.outputs.name }}"
+          APK="${{ steps.meta.outputs.name }}"
+          echo "== Пакет и версии"
+          "$BT/aapt2" dump badging "$APK" | grep -E "^package:|sdkVersion|targetSdkVersion|native-code|application-label:"
+          echo "== Архитектуры"
+          unzip -l "$APK" | grep -oE "lib/[^/]+/" | sort -u
+          if unzip -l "$APK" | grep -qE "lib/(armeabi-v7a|x86|x86_64)/"; then echo "Лишние архитектуры" && exit 1; fi
+          unzip -l "$APK" | grep -q "lib/arm64-v8a/" || { echo "Нет arm64-v8a"; exit 1; }
+          echo "== Бандл JS и адрес шлюза"
+          unzip -p "$APK" assets/index.android.bundle | strings | grep -c "${{ env.GATEWAY }}" || { echo "Адрес шлюза не найден в бандле"; exit 1; }
+          echo "== Подпись"
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee signer.txt
+          NEW=$(grep -m1 "certificate SHA-256 digest" signer.txt | awk '{print $NF}')
+          echo "new_cert=$NEW" >> "$GITHUB_OUTPUT"
+          echo "== SHA-256"
+          SUM=$(sha256sum "$APK" | awk '{print $1}')
+          echo "$SUM  $APK" | tee "$APK.sha256"
+          echo "sha256=$SUM" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c %s "$APK")" >> "$GITHUB_OUTPUT"
+
+      - name: Сверка подписи с прошлым релизом
+        id: compat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mkdir prev
+          if gh release download "${{ env.PREVIOUS_TAG }}" --pattern '*.apk' --dir prev; then
+            OLD=$("$BT/apksigner" verify --print-certs prev/*.apk | grep -m1 "certificate SHA-256 digest" | awk '{print $NF}')
+            echo "Прошлый: $OLD"
+            echo "Новый:   ${{ steps.check.outputs.new_cert }}"
+            if [ "$OLD" = "${{ steps.check.outputs.new_cert }}" ]; then echo "result=совпадает с ${{ env.PREVIOUS_TAG }}: ставится поверх" >> "$GITHUB_OUTPUT";
+            else echo "result=НЕ совпадает с ${{ env.PREVIOUS_TAG }}: перед установкой удалить старую версию" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "result=прошлый релиз недоступен" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          path: |
+            ${{ steps.meta.outputs.name }}
+            ${{ steps.meta.outputs.name }}.sha256
+            signer.txt
+          retention-days: 30
+
+      - name: Пред-релиз в GitHub Releases
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-${{ steps.meta.outputs.short }}"
+          cat > notes.md <<EOF
+          Сборка MyDoc Care для Android из коммита ${{ steps.meta.outputs.sha }}.
+
+          - Android 7.0+, только ARM64 (arm64-v8a). Шлюз: ${{ env.GATEWAY }}.
+          - SHA-256: \`${{ steps.check.outputs.sha256 }}\`
+          - Сертификат подписи (SHA-256): \`${{ steps.check.outputs.new_cert }}\` — ${{ steps.compat.outputs.result }}.
+          - Версия: 1.1.0-${{ steps.meta.outputs.short }}, versionCode ${{ steps.meta.outputs.code }}.
+
+          Пред-релиз: на физическом устройстве ещё не проверен. Прошлая рабочая сборка — ${{ env.PREVIOUS_TAG }}.
+          EOF
+          sed -i 's/^          //' notes.md
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" "${{ steps.meta.outputs.name }}" "${{ steps.meta.outputs.name }}.sha256" \
+            --target "${{ steps.meta.outputs.sha }}" --prerelease --title "Android ${{ steps.meta.outputs.short }}" --notes-file notes.md
+
+      - name: Итог
+        run: |
+          {
+            echo "### ${{ steps.meta.outputs.name }}"
+            echo "- коммит: \`${{ steps.meta.outputs.sha }}\`"
+            echo "- SHA-256: \`${{ steps.check.outputs.sha256 }}\`"
+            echo "- размер: ${{ steps.check.outputs.size }} байт"
+            echo "- подпись: ${{ steps.compat.outputs.result }}"
+          } >> "$GITHUB_STEP_SUMMARY"

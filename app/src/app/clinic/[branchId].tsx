@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { DataSource, Doctor } from '../../../../contracts/api';
 import { useClinics, useServices } from '../../api/public';
 import { dayLabel, Doctors, Portrait, priceLabel, Schedule } from '../../features/booking/Schedule';
-import { DemoBadge, SourceBadge } from '../../ui/SourceBadge';
+import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 
@@ -30,7 +30,7 @@ export default function ClinicServicesScreen() {
         <Text style={font.small}>{clinic.tenantName}</Text>
         <Text style={font.h2}>{clinic.name}</Text>
         <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
-          {health.data?.data.demoMode ? <DemoBadge /> : <SourceBadge source={clinics.data.meta.source} />}
+          <SourceBadge source={clinics.data.meta.source} hideLive={false} />
           {clinics.data.data.length > 1 && <Pressable accessibilityRole="button" onPress={() => router.push('/')}
             style={{minHeight:44,justifyContent:'center'}}><Text style={styles.action}>Сменить филиал</Text></Pressable>}
         </View>

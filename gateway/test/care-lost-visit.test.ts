@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { liveStatus, lostVisit } from '../src/routes/care.ts';
+import { liveStatus, lostVisit, resolveSteps } from '../src/routes/care.ts';
 
 /** Сутки в секундах; дни журнала MyDoc — полночь по Алматы (UTC+5). */
 const DAY = 86400;
@@ -72,5 +72,47 @@ describe('Nexus Radar — защита от ложных срабатывани�
   it('дата — день отменённого приёма; берём последнюю отмену', () => {
     const journal = [row(26, '2026-12-15', { rec_status: 0 }), row(27, '2026-12-19', { rec_status: 0 })];
     expect(lostVisit(step, journal as any, now)).toEqual({ day: '2026-12-19', kind: 'cancelled', rowId: 27 });
+  });
+});
+
+describe('одна запись закрывает один шаг', () => {
+  const later = { ...step, id: 's2', title: 'ОАК через 3 месяца', dueFrom: '2027-03-10', dueTo: '2027-03-20' };
+  const colleague = { ...step, id: 's3', doctorId: 2, protocolAt: '2026-12-14T09:00:00Z', protocolDate: '2026-12-14' };
+
+  it('два назначения одной услуги: одна запись закрывает только ближайшее', () => {
+    const r = resolveSteps([later, step], [row(30, '2026-12-17')] as any, now);
+    expect(r.get('s1')!.live).toEqual({ status: 'booked', appointmentId: 30 });
+    expect(r.get('s2')!.live).toEqual({ status: 'confirmed', appointmentId: null });
+  });
+
+  it('вторая запись закрывает второе назначение', () => {
+    const r = resolveSteps([step, later], [row(30, '2026-12-17'), row(31, '2027-03-12')] as any, now);
+    expect(r.get('s1')!.live.appointmentId).toBe(30);
+    expect(r.get('s2')!.live.appointmentId).toBe(31);
+  });
+
+  it('шаги двух врачей с одной услугой: запись достаётся раньше подписанному протоколу', () => {
+    const r = resolveSteps([colleague, step], [row(40, '2026-12-17')] as any, now);
+    expect(r.get('s1')!.live.appointmentId).toBe(40);
+    expect(r.get('s3')!.live.status).toBe('confirmed');
+  });
+
+  it('пришёл и записан снова: выполненный приём и будущая запись — разным шагам', () => {
+    const past = { ...row(50, '2026-12-15'), status: 2 };
+    const r = resolveSteps([step, later], [past, row(51, '2027-03-12')] as any, now);
+    expect(r.get('s1')!.live).toEqual({ status: 'done', appointmentId: 50 });
+    expect(r.get('s2')!.live).toEqual({ status: 'booked', appointmentId: 51 });
+  });
+
+  it('запись, закреплённая за выполненным вручную шагом, другому не засчитывается', () => {
+    const manual = { ...step, id: 's0', status: 'done', appointmentId: 60 };
+    const r = resolveSteps([manual, later], [row(60, '2026-12-17')] as any, now);
+    expect(r.get('s2')!.live.status).toBe('confirmed');
+  });
+
+  it('одна отмена открывает заново только один шаг', () => {
+    const r = resolveSteps([step, colleague], [row(70, '2026-12-17', { rec_status: 0 })] as any, now);
+    expect(r.get('s1')!.lost).toEqual({ day: '2026-12-17', kind: 'cancelled', rowId: 70 });
+    expect(r.get('s3')!.lost).toBeNull();
   });
 });

@@ -9,7 +9,9 @@
  *  - 5 неудачных попыток → блокировка номера на 5 минут; код живёт 5 минут, 5 попыток;
  *  - демо-доступ (общий пароль, код в ответе) работает только в демо-режиме и только для номеров
  *    из явного списка тестовых аккаунтов DEMO_PHONES. Остальные номера входят только своим паролем
- *    или кодом, который в демо-режиме никуда не уходит.
+ *    или кодом, который в демо-режиме никуда не уходит;
+ *  - учётные записи заказчика (общие тестовые аккаунты стенда MyDoc) входят паролем, выданным заказчиком.
+ *    Шлюз хранит только хеш PBKDF2 из секрета PRESET_ACCOUNTS; сам пароль нигде не записан и не меняется.
  */
 import { Hono } from 'hono';
 import type {
@@ -22,7 +24,7 @@ import type {
   SetPasswordRequest,
 } from '../../../contracts/api.ts';
 import { burnHash, getCredential, passwordProblem, setCredential, verifyCredential } from '../core/credentials.ts';
-import { hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
+import { checkPassword, hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope } from '../core/http.ts';
 import { doctorProfile, patientProfile, resolveIdentity, type Identity } from '../core/identity.ts';
 import { sessionOf, unauthenticated, type AuthVars, type Sessions } from '../core/session.ts';
@@ -44,6 +46,8 @@ export interface AuthDeps {
   demoPhones: ReadonlySet<string>;
   /** Аккаунты кнопок быстрого демо-входа. Каждый обязан быть в demoPhones. */
   demoAccounts?: Partial<Record<Role, string>>;
+  /** Общие тестовые аккаунты заказчика: `роль:телефон` → хеш пароля. Пароль у них не меняется. */
+  presetAccounts?: ReadonlyMap<string, string>;
   now?: () => number;
 }
 
@@ -88,6 +92,8 @@ export function authRoutes(deps: AuthDeps) {
   const now = deps.now ?? Date.now;
   const { store, sessions } = deps;
   const isDemoPhone = (phone: string) => deps.demoMode && deps.demoPhones.has(phone);
+  const presetHash = (role: Role, phone: string) => deps.presetAccounts?.get(`${role}:${phone}`);
+  const isPreset = (role: Role, phone: string) => !!presetHash(role, phone);
   /** Попытки одного номера проверяются по очереди: иначе параллельные запросы проходят проверку блокировки до записи первой неудачи. */
   const attemptLock = new KeyedLock();
 
@@ -115,6 +121,22 @@ export function authRoutes(deps: AuthDeps) {
     if (!password) throw badRequest('Введите пароль.');
     const key = `login:${role}:${phone}`;
     return attemptLock.run(key, async () => {
+      // Аккаунт заказчика: пароль выдан всем финалистам и жюри, перебирать нечего. Верный пароль входит даже
+      // при блокировке номера, иначе чужие опечатки закрыли бы вход остальным. Неверный — обычный счётчик попыток.
+      const preset = presetHash(role, phone);
+      if (preset) {
+        const okPreset = await checkPassword(password, preset);
+        if (!okPreset) {
+          checkLock(key);
+          fail(key);
+          throw wrongLogin();
+        }
+        const identity = await resolveIdentity(deps.registry, phone);
+        const has = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
+        if (!has) throw wrongLogin();
+        const session = await sessions.create(identity, [role], role, { authMethod: 'password', demo: false });
+        return c.json(envelope(session, { source: 'local' }));
+      }
       // Общий тестовый аккаунт: демо-пароль опубликован для экспертов, перебирать нечего, а свой пароль на таком
       // номере задать нельзя. Поэтому чужие неудачные попытки не должны блокировать вход с верным демо-паролем.
       const demoBypass = isDemoPhone(phone) && !!deps.demoPassword && safeEqual(password, deps.demoPassword);
@@ -224,6 +246,7 @@ export function authRoutes(deps: AuthDeps) {
     if (problem) throw badRequest(problem);
     // Тестовые аккаунты общие для всех экспертов: код к ним приходит прямо в ответе, значит телефон ничем не подтверждён.
     // Свой пароль на них задать нельзя — иначе любой посетитель закроет остальным вход и сессии.
+    if (isPreset(s.activeRole, s.phone)) throw new GatewayError('FORBIDDEN', 403, 'Это общий тестовый аккаунт заказчика: его пароль не меняется.');
     if (s.authMethod === 'demo' || s.demo || isDemoPhone(s.phone)) throw new GatewayError('FORBIDDEN', 403, 'У тестового аккаунта пароль не меняется.');
     const role = s.activeRole;
     const key = `password:${role}:${s.phone}`;
@@ -270,7 +293,7 @@ export function authRoutes(deps: AuthDeps) {
       activeRole: s.activeRole,
       patient: s.roles.includes('patient') ? await patientProfile(deps.registry, s.phone) : undefined,
       doctor: s.roles.includes('doctor') ? await doctorProfile(deps.registry, s.doctors) : undefined,
-      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, hasPassword: (() => { const cred = getCredential(store, s.activeRole, s.phone); return !!cred && !cred.temporary; })() },
+      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, sharedAccount: isPreset(s.activeRole, s.phone) || undefined, hasPassword: isPreset(s.activeRole, s.phone) || (() => { const cred = getCredential(store, s.activeRole, s.phone); return !!cred && !cred.temporary; })() },
     };
     return c.json(envelope(me, { source: 'live' }));
   });

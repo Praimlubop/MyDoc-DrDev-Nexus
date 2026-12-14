@@ -8,7 +8,7 @@ import { useSession } from '../auth/session';
 import { Redirect, router } from 'expo-router';
 import { FlatList, Pressable, useWindowDimensions, StyleSheet, Text, View } from 'react-native';
 import { useClinics } from '../api/public';
-import { DemoBadge, SourceBadge } from '../ui/SourceBadge';
+import { SourceBadge } from '../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../ui/States';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
@@ -62,7 +62,7 @@ export default function ClinicsScreen() {
           </View>}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
             <Text style={font.h2}>Выберите филиал</Text>
-            {health.data?.data.demoMode ? <DemoBadge /> : <SourceBadge source={q.data.meta.source} />}
+            <SourceBadge source={q.data.meta.source} hideLive={false} />
           </View>
         </View>
       }

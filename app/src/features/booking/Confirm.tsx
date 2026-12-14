@@ -12,7 +12,7 @@ import { api, ApiError } from '../../api/client';
 import { useClinics } from '../../api/public';
 import { useSession } from '../../auth/session';
 import { Button, Card, ChoiceChip, Field } from '../../ui/Controls';
-import { DemoBadge, SourceBadge } from '../../ui/SourceBadge';
+import { SourceBadge, TestCardBadge } from '../../ui/SourceBadge';
 import { space, useTheme } from '../../ui/theme';
 
 type Props = { slot: Omit<CreateAppointmentRequest, 'idempotencyKey'>; summary: string; close: () => void; demo: boolean };
@@ -134,7 +134,7 @@ export function Confirm({ slot, summary, close, demo }: Props) {
       <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
         <Text style={font.title}>{found ? 'Запись найдена' : result ? 'Запись создана' : 'Подтверждение записи'}</Text>
         <Card>
-          {training && <DemoBadge />}
+          {training && <TestCardBadge />}
           {result && <SourceBadge source={result.source} />}
           <View style={{ borderLeftWidth: 4, borderLeftColor: clinic?.accentColor ?? colors.primary, paddingLeft: space.sm }}>
             <Text style={font.small}>{clinic ? clinic.tenantName + ' · ' + clinic.name : 'Филиал ' + slot.branchId}</Text>
@@ -145,7 +145,7 @@ export function Confirm({ slot, summary, close, demo }: Props) {
         </Card>
         {result && issued && <Card>
           <Text style={font.h2}>{training ? 'Временный пароль' : 'Задайте пароль для входа'}</Text>
-          <Text style={font.body}>{training ? 'Демо-данные. Повторно можно войти по коду.' : 'В ближайшие 15 минут это можно сделать в профиле без текущего пароля. Позже войти можно по коду в WhatsApp.'}</Text>
+          <Text style={font.body}>{training ? 'Тестовая карта стенда MyDoc. Повторно войти можно по коду.' : 'В ближайшие 15 минут это можно сделать в профиле без текущего пароля. Позже войти можно по коду в WhatsApp.'}</Text>
           {!!temporary && <ChoiceChip label={revealed ? 'Скрыть демо-пароль' : 'Показать демо-пароль'} selected={revealed} onPress={() => setRevealed(!revealed)} />}
           {!!temporary && revealed && <Text style={font.body}>{temporary}</Text>}
           {!training && <ChoiceChip label="Задать пароль в профиле" selected={false} onPress={() => { close(); router.replace('/profile'); }} />}

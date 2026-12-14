@@ -59,7 +59,7 @@ export const ru = {
   'patient.branch': 'Филиал',
   'patient.card': 'карта',
   'patient.hello': 'Здравствуйте',
-  'patient.demo': 'Демо-данные',
+  'patient.demo': 'Тестовая карта MyDoc',
   'patient.notices': 'Уведомления',
   'patient.search': 'Поиск врачей, услуг и филиалов',
   'patient.book': 'Записаться на приём',
@@ -220,6 +220,16 @@ export const ru = {
   'patient.lostNoShow': 'Приём {day} пропущен. Назначение врача действует — выберите новое время.',
   'patient.lostLate': 'Запись на {day} не состоялась, а срок уже прошёл. Уточните у врача, как продолжить.',
   'patient.lostCondition': 'Запись на {day} не состоялась. Запишитесь снова, только если условие врача по-прежнему выполнено.',
+  'source.live': 'Данные MyDoc',
+  'source.local': 'Создано в приложении',
+  'source.mock': 'Имитация',
+  'source.liveHint': 'Получено из МИС MyDoc через API',
+  'source.localHint': 'Создано в приложении, в MyDoc не передаётся',
+  'source.mockHint': 'Имитация внешней системы',
+  'source.testCard': 'Тестовая карта MyDoc',
+  'source.testCardHint': 'Карточка с тестового стенда MyDoc, не пациент производственной системы',
+  'source.synthetic': 'Синтетический сценарий',
+  'source.syntheticHint': 'Синтетический демонстрационный сценарий Nexus, в MyDoc не записывается',
 } as const;
 
 export type Key = keyof typeof ru;

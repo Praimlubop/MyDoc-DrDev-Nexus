@@ -179,7 +179,7 @@ export interface MeResponse {
    * Как выполнен вход. Вход — локальная функция шлюза (в API MyDoc методов входа нет),
    * данные профиля — из MyDoc. demo: true — вход по демо-доступу тестового стенда.
    */
-  auth?: { provider: 'gateway'; method: 'password' | 'otp' | 'demo'; demo: boolean; /** У активной роли задан свой пароль. */ hasPassword?: boolean };
+  auth?: { provider: 'gateway'; method: 'password' | 'otp' | 'demo'; demo: boolean; /** У активной роли задан свой пароль. */ hasPassword?: boolean; /** Общий тестовый аккаунт заказчика: пароль выдан заказчиком и не меняется. */ sharedAccount?: boolean };
 }
 
 /** Вход по паролю (пациент и врач). */
@@ -226,6 +226,8 @@ export interface DemoCaseRequest {
 export interface HealthResponse {
   ok: boolean;
   demoMode: boolean;
+  /** Все подключённые клиники — тестовые стенды MyDoc: карточки показываются с меткой «Тестовая карта MyDoc». */
+  testStand?: boolean;
   auth: 'gateway-local';
   contractVersion: number;
   demo?: {

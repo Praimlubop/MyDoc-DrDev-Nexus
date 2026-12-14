@@ -679,7 +679,7 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
               <TextInput value={q} onChangeText={setQ} placeholder="Поиск по прайсу филиала" placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel="Поиск услуги" />
               {services.isPending || (searching && search.isFetching && !found) ? <ActivityIndicator color={colors.primary} /> : null}
               {searching && found ? (
-                <Text style={font.small}>{found.mode === 'semantic' ? 'Поиск по смыслу и словам (BGE-M3, синтетические данные стенда).' : found.fallbackReason ?? 'Поиск по словам.'}</Text>
+                <Text style={font.small}>{found.mode === 'semantic' ? 'Поиск по смыслу и словам (BGE-M3, только для тестового стенда MyDoc).' : found.fallbackReason ?? 'Поиск по словам.'}</Text>
               ) : null}
               {searching && found?.missing ? (
                 <Text style={styles.warn} accessibilityRole="alert">

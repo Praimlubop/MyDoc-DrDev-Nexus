@@ -52,6 +52,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const demoPassword = env.DEMO_PASSWORD && env.DEMO_PASSWORD.length >= 8 ? env.DEMO_PASSWORD : undefined;
   if (demoMode && env.DEMO_PASSWORD && !demoPassword) console.warn('DEMO_PASSWORD короче 8 символов: демо-пароль выключен.');
   if (demoMode && demoPhones.size === 0) console.warn('DEMO_PHONES пуст: демо-доступ не работает ни для одного номера.');
+  const presetAccounts = parsePresetAccounts(env.PRESET_ACCOUNTS, registry.all().every((t) => t.config.testStand));
   const trustProxy = env.TRUST_PROXY === 'cloudflare' ? 'cloudflare' : env.TRUST_PROXY === '1';
   const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
@@ -80,6 +81,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
         {
           ok: true,
           demoMode,
+          testStand: registry.all().every((t) => t.config.testStand),
           // Вход — функция шлюза (в API MyDoc его нет); данные — из MyDoc.
           auth: 'gateway-local',
           contractVersion: CONTRACT_VERSION,
@@ -112,7 +114,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
       },
     }),
   );
-  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, now: deps.now }));
+  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, presetAccounts, now: deps.now }));
   app.route(
     '/v1',
     bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 20), demoSessionWritesPerHour: Number(env.DEMO_SESSION_WRITES_PER_HOUR ?? 5), now: deps.now }),
@@ -140,4 +142,29 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   });
 
   return app;
+}
+
+/**
+ * Учётные записи заказчика из секрета PRESET_ACCOUNTS: JSON [{ role, phone, hash }], hash — PBKDF2 (scripts/preset-accounts.mjs).
+ * Только поверх тестовых стендов: в боевом подключении пароли пациентов задают сами пациенты.
+ */
+export function parsePresetAccounts(raw: string | undefined, testStandOnly: boolean): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!raw) return out;
+  if (!testStandOnly) {
+    console.warn('PRESET_ACCOUNTS допустим только для тестовых стендов: не используется.');
+    return out;
+  }
+  try {
+    const list = JSON.parse(raw) as Array<{ role?: unknown; phone?: unknown; hash?: unknown }>;
+    for (const item of Array.isArray(list) ? list : []) {
+      const phone = String(item.phone ?? '').replace(/\D/g, '');
+      const ok = (item.role === 'patient' || item.role === 'doctor') && /^7\d{10}$/.test(phone) && typeof item.hash === 'string' && /^pbkdf2\$[\w-]+\$[\w-]+$/.test(item.hash);
+      if (ok) out.set(`${item.role}:${phone}`, item.hash as string);
+      else console.warn('PRESET_ACCOUNTS: запись пропущена — неверный формат.');
+    }
+  } catch {
+    console.warn('PRESET_ACCOUNTS: не JSON, не используется.');
+  }
+  return out;
 }
