@@ -27,8 +27,12 @@ const apkSrc = arg('apk');
 const apkCommit = arg('apk-commit');
 const repo = 'https://github.com/Praimlubop/MyDoc-DrDev-Nexus';
 const MAX_ASSET = 25 * 1024 * 1024;
-/** Файл статики Workers — до 25 МиБ. Больший APK кладём частями, Worker отдаёт их одним потоком. */
-const PART = 24 * 1024 * 1024;
+/** Файл статики Workers — до 25 МиБ. Больший APK кладём частями, Worker отдаёт их одним потоком.
+ *  --part-mb N — размер части (по умолчанию 24). При медленной отдаче берите 1: wrangler не загружает повторно
+ *  уже принятые файлы, поэтому мелкие части копятся от попытки к попытке, а одна крупная каждый раз начинается заново. */
+const partMb = Number(arg("part-mb", "24"));
+if (!(partMb >= 1 && partMb <= 24)) throw new Error("--part-mb: от 1 до 24");
+const PART = Math.floor(partMb * 1024 * 1024);
 
 // APK: кладём в public/android, старые файлы убираем (откат — релизы GitHub и прошлая версия Worker).
 const apkDir = resolve(pub, 'android');
@@ -41,7 +45,7 @@ if (apkSrc) {
   const bytes = readFileSync(apkSrc);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   let parts;
-  if (size > MAX_ASSET) {
+  if (size > MAX_ASSET || partMb < 24) {
     parts = [];
     for (let i = 0, n = 0; i < size; i += PART, n++) {
       const part = `${name}.part${n}`;

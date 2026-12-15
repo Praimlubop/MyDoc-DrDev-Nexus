@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
-import { Icon } from './Identity';
+import { Icon, type IconName } from './Identity';
 import { Press } from './Press';
-import { makeStyles, radius, space, useTheme } from './theme';
+import { alpha, makeStyles, radius, space, useTheme } from './theme';
 import { useI18n } from '../i18n';
 
 /** Editorial-заголовок: serif крупно, как в журнале; остальной текст приложения — системный. */
@@ -38,20 +38,19 @@ export function SearchEntry({ onPress }: { onPress: () => void }) {
 export function WelcomePhoto() {
   return <Image accessible={false} source={require('../../assets/care/consultation.jpg')} resizeMode="cover" style={styles.photo} />;
 }
-const pictures = [
-  require('../../assets/care/category-0.jpg'),
-  require('../../assets/care/category-1.jpg'),
-  require('../../assets/care/category-2.jpg'),
-] as const;
+// Векторные значки вместо стоковых фото: врачи, услуги, клиники (файлы category-*.jpg в assets остаются, не используются).
+const glyphs = ['Профиль', 'Медкарта', 'Главная'] as const satisfies readonly IconName[];
 export function CareCategories({ onChoose }: { onChoose: (index: number) => void }) {
-  const { font } = useTheme();
+  const { font, colors } = useTheme();
   const { t } = useI18n();
   const styled = useStyles();
   const labels = [t('patient.doctors'), t('patient.services'), t('patient.clinics')];
   return <View style={styles.categories}>
     {labels.map((label, index) => <Press key={label} accessibilityRole="button" accessibilityLabel={label}
       onPress={() => onChoose(index)} style={styled.category}>
-      <Image accessible={false} source={pictures[index]} style={styles.tileImage} />
+      <View accessible={false} importantForAccessibility="no-hide-descendants" style={[styles.tileGlyph, { backgroundColor: alpha(colors.primary, 0.1) }]}>
+        <View style={{ transform: [{ scale: 1.3 }] }}><Icon name={glyphs[index]} color={colors.primary} /></View>
+      </View>
       <Text numberOfLines={2} style={[font.small, { color: styled.labelColor.color, fontWeight: '600', paddingHorizontal: space.xs, fontSize: 13, lineHeight: 17, textAlign: 'center' }]}>{label}</Text>
     </Press>)}
   </View>;
@@ -59,7 +58,7 @@ export function CareCategories({ onChoose }: { onChoose: (index: number) => void
 const styles = StyleSheet.create({
   photo: { width: '100%', height: 152, borderTopLeftRadius: 48, borderTopRightRadius: 12, borderBottomLeftRadius: 12, borderBottomRightRadius: 12 },
   categories: { flexDirection: 'row', gap: space.sm },
-  tileImage: { width: '100%', height: 64, borderRadius: radius.md },
+  tileGlyph: { width: '100%', height: 64, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
   threads: { position: 'absolute', right: 0, top: 0, width: 180, height: 97, overflow: 'hidden', opacity: 0.33 },
   thread: { position: 'absolute', right: -15, width: 155, height: 20, borderTopWidth: 1, borderTopLeftRadius: 45 },
   point: { position: 'absolute', width: 8, height: 8, borderRadius: 4, borderWidth: 1 },

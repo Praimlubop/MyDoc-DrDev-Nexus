@@ -59,7 +59,7 @@ function Navigation() {
         <Stack.Screen name="integration" options={{ title: t('integration.title') }} />
         <Stack.Screen name="profile" options={{ title: t('profile.title') }} />
         <Stack.Screen name="clinic/[branchId]" options={{ title: t('booking.title') }} />
-        <Stack.Screen name="doctor/index" options={{ title: t('doctor.visitsTitle'), headerRight: () => <AccountButton /> }} />
+        <Stack.Screen name="doctor/index" options={{ title: t('doctor.visitsTitle'), headerRight: () => <AccountButton quiet /> }} />
         <Stack.Screen name="doctor/visit/[id]" options={{ title: t('doctor.visit') }} />
         <Stack.Screen name="doctor/protocol/[id]" options={{ title: t('doctor.protocol') }} />
       </Stack>
@@ -68,13 +68,13 @@ function Navigation() {
 }
 
 /** Кнопка в шапке: «Войти» для гостя, «Профиль» после входа. */
-function AccountButton() {
+function AccountButton({ quiet = false }: { quiet?: boolean }) {
   const { colors } = useTheme();
   const session = useSession((s) => s.session);
   const { t } = useI18n();
   return (
     <View style={{flexDirection:'row',alignItems:'center',gap:4,marginRight:space.lg}}>
-      <ThemeSwitch />
+      <View style={quiet ? { opacity: 0.5 } : undefined}><ThemeSwitch /></View>
       <Link href={session ? '/profile' : '/login'} asChild>
         <Pressable accessibilityRole="button" hitSlop={{top:4,bottom:4}} style={{ paddingHorizontal: 8, minHeight:44, justifyContent: 'center' }}>
           <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{session ? t('profile.title') : t('profile.login')}</Text>

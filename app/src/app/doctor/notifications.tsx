@@ -124,7 +124,7 @@ function stamp(iso: string, lang: Locale): string {
 }
 
 function Row({ item, branchId }: { item: Item; branchId: number }) {
-  const { font } = useTheme();
+  const { font, colors } = useTheme();
   const styles = useStyles();
   const { locale, t } = useI18n();
   const { n } = item;
@@ -148,8 +148,9 @@ function Row({ item, branchId }: { item: Item; branchId: number }) {
       else body = t('dd.n.bodyDraft', { name, date });
     } else title = t(titleKey[kind]);
   }
+  const stripe = kind === "lost" || kind === "noshow" || kind === "overdue" ? colors.warning : kind === "booked" ? colors.success : kind === "condition" ? colors.primary : colors.textMuted;
   return (
-    <Pressable style={({ pressed }) => [styles.card, alert && styles.alert, pressed && styles.pressed]} onPress={() => open(n.link, branchId)} accessibilityRole="button">
+    <Pressable style={({ pressed }) => [styles.card, { borderLeftWidth: 4, borderLeftColor: stripe }, alert && styles.alert, pressed && styles.pressed]} onPress={() => open(n.link, branchId)} accessibilityRole="button">
       <Text style={styles.title}>{title}</Text>
       <Text style={font.body}>{body}</Text>
       {item.count > 1 ? <Text style={font.small}>{t('dd.n.dates', { list: sortedDates(item.dates).join(', ') })}</Text> : null}

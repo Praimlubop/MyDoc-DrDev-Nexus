@@ -10,7 +10,7 @@ import { Button, Card, ChoiceChip } from '../../ui/Controls';
 import { Icon } from '../../ui/Identity';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { radius, space, makeStyles, useTheme } from '../../ui/theme';
+import { alpha, radius, space, makeStyles, useTheme } from '../../ui/theme';
 import { todayAlmaty } from '../../ui/format';
 import { Doctors, priceLabel, Schedule } from '../booking/Schedule';
 import { matchedService, patientSteps, validRange, type RecordKey } from '../patient/rules';
@@ -85,11 +85,8 @@ function ConditionReport({ step, owner }: { step: CareStep; owner: RecordKey }) 
   </>;
 }
 
-function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: CareStep }) {
-  const { colors, font } = useTheme();
-  const { t, locale } = usePatientPreferences();
-  const deadline = useDeadline(step);
-  const styles = useStyles();
+/** Состояние шага для полной карточки и для компактной строки маршрута: одни и те же правила. */
+function stepFacts(step: CareStep, owner: RecordKey) {
   const done = step.status === 'done';
   const booked = bookedStep(step);
   const conditional = !!step.condition?.trim();
@@ -102,7 +99,19 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
   const expired = conditional && !done && !booked && !!step.dueTo && validRange(step) && step.dueTo < todayAlmaty();
   // Nexus Radar: запись по шагу отменили или пропустили, новой нет. Предлагаем выбрать время — записывает только сам пациент.
   const lost = !!step.lostVisit && !done && !booked;
-  const label = t(done ? 'done' : overdue ? 'duePassed' : booked ? 'booked' : conditional ? 'conditional' : clarify ? 'review' : 'approved');
+  const label = done ? 'done' : overdue ? 'duePassed' : booked ? 'booked' : conditional ? 'conditional' : clarify ? 'review' : 'approved';
+  const lostKey = doctorDecides ? 'lostConditionDoctor' : conditional ? 'lostCondition' : overdue ? 'lostLate' :
+    step.lostVisit?.kind === 'no_show' ? 'lostNoShow' : 'lostCancelled';
+  return { done, booked, conditional, doctorDecides, overdue, clarify, expired, lost, label, lostKey } as const;
+}
+
+function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: CareStep }) {
+  const { colors, font } = useTheme();
+  const { t, locale } = usePatientPreferences();
+  const deadline = useDeadline(step);
+  const styles = useStyles();
+  const { done, booked, conditional, doctorDecides, overdue, clarify, expired, lost, label: labelKey, lostKey } = stepFacts(step, owner);
+  const label = t(labelKey);
   return <Card>
     <View style={styles.row}>
       <View style={[styles.tag, (overdue || clarify) && styles.late]}>
@@ -116,18 +125,14 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
       <Icon name="Записи" color={overdue ? colors.warning : colors.primary} />
       <Text style={[font.body, styles.range]}>{deadline}</Text>
     </View>
-    <View style={styles.quote}>
-      <Text style={styles.label}>{t('fromProtocol')}</Text>
-      <Text selectable style={font.body}>{step.quote || t('openProtocol')}</Text>
-      {!!step.protocolId && <Pressable accessibilityRole="button" onPress={() => openProtocol(step.protocolId)}
-        style={({pressed}) => [styles.link, pressed && styles.pressed]}>
-        <Text style={styles.linkText}>{t('openProtocol')} →</Text>
-      </Pressable>}
-    </View>
+    <Text selectable style={font.body}><Text style={styles.label}>{t('fromProtocol')}: </Text>{step.quote || t('openProtocol')}</Text>
+    {!!step.protocolId && <Pressable accessibilityRole="button" onPress={() => openProtocol(step.protocolId)}
+      style={({pressed}) => [styles.link, pressed && styles.pressed]}>
+      <Text style={styles.linkText}>{t('openProtocol')} →</Text>
+    </Pressable>}
     {(booked || done || overdue) && step.match?.branchId === owner.branchId && <Text style={font.small}>{step.match.serviceName}</Text>}
     {lost && <Text accessibilityRole="alert" style={styles.lostNote}>
-      {t(doctorDecides ? 'lostConditionDoctor' : conditional ? 'lostCondition' : overdue ? 'lostLate' : step.lostVisit!.kind === 'no_show' ? 'lostNoShow' : 'lostCancelled',
-        { day: patientDate(step.lostVisit!.day, locale) })}
+      {t(lostKey, { day: patientDate(step.lostVisit!.day, locale) })}
     </Text>}
     {conditional && (step.status === 'overdue' || expired) ? <Text style={font.body}>{t('conditionExpired')}</Text> :
       overdue ? (lost ? null : <Text style={font.body}>{t('expired')}</Text>) :
@@ -138,12 +143,37 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
   </Card>;
 }
 
+/** Компактная строка шага на линии маршрута: название, срок, статус; нажатие раскрывает полную карточку. */
+function StepRow({ step, owner, open }: { step: CareStep; owner: RecordKey; open: () => void }) {
+  const { colors, font, type } = useTheme();
+  const { t, locale } = usePatientPreferences();
+  const deadline = useDeadline(step);
+  const styles = useStyles();
+  const f = stepFacts(step, owner);
+  const warn = f.overdue || f.clarify;
+  const status = t(f.label);
+  return <View style={{ gap: space.sm }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={[step.title, deadline, status].join(', ')} onPress={open}
+      style={({ pressed }) => [styles.stepRow, pressed && { backgroundColor: colors.tint }]}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text numberOfLines={2} style={type.callout}>{step.title}</Text>
+        <Text numberOfLines={2} style={type.footnote}>{deadline} · <Text style={{ fontWeight: '700', color: warn ? colors.warning : colors.primary }}>{status}</Text></Text>
+      </View>
+      <Icon name="Далее" color={colors.textMuted} />
+    </Pressable>
+    {f.lost && <Text accessibilityRole="alert" style={styles.lostNote}>
+      {t(f.lostKey, { day: patientDate(step.lostVisit!.day, locale) })}
+    </Text>}
+  </View>;
+}
+
 export function Plan(props: Props) {
   const { colors, font } = useTheme();
   const { t } = usePatientPreferences();
   const styles = useStyles();
   const { owner } = props;
   const [showDone, setShowDone] = useState(false);
+  const [opened, setOpened] = useState<string>();
   const plan = usePatientPlan(owner);
   if (plan.isPending) return <Placeholder />;
   if (plan.isError) return plan.error instanceof ApiError && plan.error.status === 404 ?
@@ -158,6 +188,9 @@ export function Plan(props: Props) {
   const review = pending.filter(s => s.status === 'overdue' ||
     (s.status === 'confirmed' && s.appointmentId == null && needsReview(s, owner))).length;
   const actionable = pending.length - scheduled - review;
+  // Ближайший шаг, по которому можно действовать (не записан), раскрыт сразу; выбранный пациентом — вместо него.
+  const nearest = (pending.find(s => !bookedStep(s)) ?? pending[0])?.id;
+  const expandedId = opened && pending.some(s => s.id === opened) ? opened : nearest;
   return <>
     <BrandPlate>
       <View style={styles.row}>
@@ -192,7 +225,7 @@ export function Plan(props: Props) {
         <View style={{marginTop:21,width:16,height:16,borderRadius:8,borderWidth:4,borderColor:
           s.status === 'overdue' || needsReview(s, owner) ? colors.warning : colors.primary,backgroundColor:i ? colors.surface : colors.journeyAccent}} />
       </View>
-      <View style={{flex:1}}><Milestone {...props} step={s} /></View>
+      <View style={{flex:1}}>{s.id === expandedId ? <Milestone {...props} step={s} /> : <StepRow step={s} owner={owner} open={() => setOpened(s.id)} />}</View>
     </View>)}
     {!!conditional.length && <Text accessibilityRole="header" style={font.h2}>{t('conditionalOnly')}</Text>}
     {conditional.map(s => <Milestone {...props} key={s.id} step={s} />)}
@@ -209,7 +242,7 @@ const useStyles = makeStyles(({ colors, font, elevation }) => StyleSheet.create(
   late: { backgroundColor: colors.warningSurface },
   lostNote: { backgroundColor: colors.warningSurface, borderRadius: radius.md, padding: 12, fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.warning, overflow: 'hidden' },
   status: { ...font.small, fontWeight: '700', color: colors.primary },
-  quote: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xs, backgroundColor: colors.bg, borderRadius: radius.md, gap: space.xs },
+  stepRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.md, paddingHorizontal: space.lg, backgroundColor: colors.surface, borderRadius: radius.md, boxShadow: elevation.flat },
   label: { ...font.small, fontWeight: '600' },
   range: { flex: 1, fontWeight: '600' },
   link: { minHeight: 44, justifyContent: 'center' },

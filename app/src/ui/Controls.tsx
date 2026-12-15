@@ -3,7 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, View, type TextInputPro
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from './Identity';
 import { Press } from './Press';
-import { radius, space, makeStyles, useTheme } from './theme';
+import { alpha, radius, space, makeStyles, useTheme } from './theme';
 
 type Action = {
   label: string;
@@ -28,6 +28,18 @@ export function Button({ label, onPress, disabled, busy, destructive }: Action) 
     >
       {busy && <ActivityIndicator color={colors.primaryText} />}
       <Text style={styles.buttonText}>{label}</Text>
+    </Press>
+  );
+}
+
+/** Второстепенное действие: тонированный фон и текст цвета темы (на тёмной поверхности — светлый). Поведение как у Button. */
+export function QuietButton({ label, onPress, disabled, onDark }: { label: string; onPress: () => void; disabled?: boolean; onDark?: boolean }) {
+  const { colors, font } = useTheme();
+  return (
+    <Press accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress}
+      style={{ minHeight: 48, minWidth: 44, borderRadius: 24, paddingVertical: space.sm, paddingHorizontal: space.lg, alignItems: 'center', justifyContent: 'center',
+        backgroundColor: onDark ? alpha(colors.onJourney, 0.16) : alpha(colors.primary, 0.1), opacity: disabled ? 0.5 : 1 }}>
+      <Text style={{ ...font.body, fontWeight: '600', letterSpacing: -0.2, textAlign: 'center', color: onDark ? colors.onJourney : colors.primary }}>{label}</Text>
     </Press>
   );
 }

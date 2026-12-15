@@ -12,6 +12,7 @@ import { logout, switchRole, useHealth, useMe } from '../api/auth';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
 import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
+import { ListRow } from '../ui/Controls';
 import { ErrorState, Loading } from '../ui/States';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
 import { useI18n } from '../i18n';
@@ -106,25 +107,21 @@ export default function ProfileScreen() {
 
       <AppearanceLink />
 
-      {data.activeRole === 'patient' && <Pressable accessibilityRole="button" onPress={() => router.push('/patient')}
-        style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', alignItems: 'center', opacity: pressed ? 0.6 : 1 })}>
-        <Text style={{ ...font.body, color: colors.primary, fontWeight: '600', textAlign: 'center' }}>{t('home.toVisits')} →</Text>
-      </Pressable>}
+      {data.activeRole === 'patient' && <ListRow title={t('home.toVisits')} onPress={() => router.push('/patient')} />}
 
       {data.auth && !data.auth.demo && !data.auth.sharedAccount && data.auth.method !== 'demo' && !busy &&
         <PasswordPanel key={data.activeRole} otp={data.auth.method === 'otp'} hasPassword={data.auth.hasPassword} />}
 
-      <Card title={t('profile.source')}>
-        <View style={styles.sourceRow}>
-          <Text style={[font.body, styles.flex]}>{t('profile.loginVia', { method: data.auth ? t(METHOD[data.auth.method]) : t('profile.session') })}</Text>
-        </View>
-        <View style={styles.sourceRow}>
-          <Text style={[font.body, styles.flex]}>{t('profile.dataFrom')}</Text>
+      <View accessible style={styles.card}
+        accessibilityLabel={[t('profile.source'), t('profile.loginVia', { method: data.auth ? t(METHOD[data.auth.method]) : t('profile.session') }), t('profile.dataFrom'),
+          testStand ? t('profile.testCard') + (data.auth?.sharedAccount ? ` ${t('profile.sharedAccount')}` : '') : ''].filter(Boolean).join('. ')}>
+        <View style={[styles.sourceRow, { flexWrap: 'wrap' }]}>
+          <Text accessibilityRole="header" style={[font.h2, styles.flex]}>{t('profile.source')}</Text>
           <SourceBadge source="live" hideLive={false} />
+          {testStand ? <TestCardBadge /> : null}
         </View>
-        {testStand ? <TestCardBadge /> : null}
-        {testStand ? <Text style={styles.demo}>{t('profile.testCard')}{data.auth?.sharedAccount ? ` ${t('profile.sharedAccount')}` : ''}</Text> : null}
-      </Card>
+        {data.activeRole !== 'patient' && testStand ? <Text style={styles.demo}>{t('profile.testCard')}{data.auth?.sharedAccount ? ` ${t('profile.sharedAccount')}` : ''}</Text> : null}
+      </View>
 
       {error ? (
         <Text style={styles.error} accessibilityRole="alert">
@@ -185,7 +182,7 @@ function formatDate(iso: string): string {
 
 const useStyles = makeStyles(({ colors, elevation }) => StyleSheet.create({
   flex: { flex: 1 },
-  page: { padding: space.xl, gap: space.lg, maxWidth: 560, width: '100%', alignSelf: 'center' },
+  page: { padding: space.xl, gap: space.lg, maxWidth: 560, width: '100%', alignSelf: 'center', paddingBottom: space.huge },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
   avatar: { width: 64, height: 64, borderRadius: 22, backgroundColor: colors.journey, boxShadow: elevation.raised, alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: colors.journeyAccent, fontSize: 22, fontWeight: '700', letterSpacing: -0.3 },

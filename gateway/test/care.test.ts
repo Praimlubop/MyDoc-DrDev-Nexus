@@ -507,21 +507,21 @@ describe('шаги после приёма (C-06/C-07)', () => {
   });
 
   it('смысловая подсказка: только когда правила ничего не нашли, с объяснением; подтверждает врач', async () => {
-    extraServices = [bsvc(9431, 'Денситометрия (рентгеновская остеоденситометрия)', 15000), bsvc(9432, 'Кальций ионизированный', 2000)];
-    seeings[0] = seeing(701, 3001, 'Сдать кровь на кальций через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
+    extraServices = [bsvc(9431, 'Денситометрия (рентгеновская остеоденситометрия)', 15000), bsvc(9432, 'Цинк сывороточный', 2000)];
+    seeings[0] = seeing(701, 3001, 'Сдать кровь на цинк через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
     // Фальшивая модель: «кость» и «денситометрия» — одно направление, всё остальное — другое. Во внешний сервис ничего не уходит.
     let calls = 0;
-    const fake: EmbeddingProvider = { model: 'fake', embed: async (texts) => (calls++, texts.map((x) => (/кальц/iu.test(x) ? [1, 0, 0] : /рентген/iu.test(x) ? [0, 1, 0] : [0, 0, 1]))) };
+    const fake: EmbeddingProvider = { model: 'fake', embed: async (texts) => (calls++, texts.map((x) => (/цинк/iu.test(x) ? [1, 0, 0] : /рентген/iu.test(x) ? [0, 1, 0] : [0, 0, 1]))) };
     const ctx = makeApp(fake);
     // Настоящий протокол: модель не вызывается ни разу, подсказки BGE-M3 нет.
     const realDoc = await ctx.login('doctor', DOCTOR);
     const realSteps = (await ctx.call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', realDoc)).json.data;
     expect(calls).toBe(0);
-    expect(realSteps.find((s: any) => /кальций/u.test(s.quote)).match?.method).not.toBe('ai');
+    expect(realSteps.find((s: any) => /цинк/u.test(s.quote)).match?.method).not.toBe('ai');
     // Синтетический случай с тем же текстом: прежнее поведение.
-    const { doc, id } = await ctx.demoCase('Сдать кровь на кальций через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
+    const { doc, id } = await ctx.demoCase('Сдать кровь на цинк через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
     const steps = (await ctx.call('POST', `/doctor/protocols/${id}/care-steps/suggest`, doc)).json.data;
-    const ca = steps.find((s: any) => /кальций/u.test(s.quote));
+    const ca = steps.find((s: any) => /цинк/u.test(s.quote));
     const xray = steps.find((s: any) => /снимок/u.test(s.quote));
     const lab = steps.find((s: any) => s.kind === 'lab');
     expect(ca.match).toMatchObject({ serviceId: 9432, method: 'ai' });

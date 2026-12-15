@@ -10,7 +10,7 @@ import type { Key } from '../../i18n/ru';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CareStep, CareStepKind, ISODate, NexusStepFlag, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useNexusTrace, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
-import { NexusStepNote, NexusTracePanel } from './NexusTrace';
+import { Glyph, NexusStepNote, NexusTracePanel } from './NexusTrace';
 import { addDays } from '../../ui/format';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
@@ -51,7 +51,7 @@ function Explain({ checks }: { checks: Array<{ label: string; ok: boolean; note?
       {open
         ? checks.map((c) => (
             <View key={c.label} style={styles.explainRow}>
-              <Text style={[styles.explainMark, c.ok ? styles.explainOk : styles.warnSmall]}>{c.ok ? '✓' : '!'}</Text>
+              <View style={styles.explainMark}><Glyph kind={c.ok ? 'check' : 'warn'} color={c.ok ? styles.explainOk.color : styles.warnSmall.color} size={12} /></View>
               <Text style={[styles.explainText, !c.ok && styles.warnSmall]}>
                 {c.label}
                 {c.note ? ` — ${c.note}` : ''}
@@ -550,7 +550,7 @@ function StepEditor({ step, group, flags, draft, protocolDate, onChange }: { ste
           accessibilityLabel={t('review.sendA11y', { title: draft.title })}
           hitSlop={10}
         >
-          <View style={[styles.check, draft.include && styles.checkOn]}>{draft.include ? <Text style={styles.checkMark}>✓</Text> : null}</View>
+          <View style={[styles.check, draft.include && styles.checkOn]}>{draft.include ? <Glyph kind='check' color={styles.checkMark.color} size={14} /> : null}</View>
         </Pressable>
         <Pressable style={styles.flex} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityHint={t('review.expandHint')}>
           <Text style={[styles.title, off && styles.struck]}>{draft.title}</Text>
@@ -647,7 +647,10 @@ function StepEditor({ step, group, flags, draft, protocolDate, onChange }: { ste
                     accessibilityState={{ checked: on }}
                     accessibilityHint={a.incompatible ? t('review.incompatHint', { why: a.incompatible }) : undefined}
                   >
-                    <Text style={[styles.chipText, on && styles.chipTextOn, a.incompatible && !on && styles.chipTextWarn]}>{a.incompatible ? '⚠ ' : ''}{a.serviceName}</Text>
+                    <View style={styles.chipInner}>
+                      {a.incompatible ? <Glyph kind='warn' color={on ? styles.chipTextOn.color : styles.chipTextWarn.color} size={12} /> : null}
+                      <Text style={[styles.chipText, on && styles.chipTextOn, a.incompatible && !on && styles.chipTextWarn]}>{a.serviceName}</Text>
+                    </View>
                   </Pressable>
                 );
               })}
@@ -775,7 +778,8 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   explain: { marginTop: 4, gap: 2 },
   explainToggle: { fontSize: 13, fontWeight: '600', color: colors.primary },
   explainRow: { flexDirection: 'row', gap: 6, alignItems: 'flex-start' },
-  explainMark: { fontSize: 13, width: 12, fontWeight: '700' },
+  explainMark: { width: 14, paddingTop: 2 },
+  chipInner: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   explainOk: { color: colors.success },
   explainText: { fontSize: 13, color: colors.textMuted, flex: 1 },
   chipTextWarn: { color: colors.warning },

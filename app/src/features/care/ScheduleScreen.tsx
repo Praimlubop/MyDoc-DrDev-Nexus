@@ -6,7 +6,7 @@ import type { CareScheduleSkipped, CareScheduleVariant, CareScheduleVisit, CareS
 import { useMe } from '../../api/auth';
 import { useClinics, useServices } from '../../api/public';
 import { BrandPlate } from '../../ui/Brand';
-import { Button, ChoiceChip } from '../../ui/Controls';
+import { Button, ChoiceChip, QuietButton } from '../../ui/Controls';
 import { Press } from '../../ui/Press';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, Loading } from '../../ui/States';
@@ -146,8 +146,7 @@ export function ScheduleScreen({ branchId }: { branchId: number }) {
               accessibilityState={{ selected, checked: selected }} onPress={() => setChosen(v.key)}
               style={[styles.segment, selected && styles.segmentOn]}>
               <Text numberOfLines={2} style={[styles.segmentText, selected && { color: colors.primary }]}>{t(name)}</Text>
-              <Text numberOfLines={1} style={styles.segmentCaption}>{t('schedTripsDays', { n: sum.trips })}</Text>
-              <Text numberOfLines={2} style={styles.segmentCaption}>{span}</Text>
+              <Text numberOfLines={3} style={styles.segmentCaption}>{t('schedDaysN', { n: sum.trips }) + ' · ' + span}</Text>
             </Press>;
           })}
         </View>
@@ -168,14 +167,14 @@ export function ScheduleScreen({ branchId }: { branchId: number }) {
   </ScrollView>;
 }
 
-function Stat({ label, value, wide }: { label: string; value: string; wide?: boolean }) {
-  const { font } = useTheme();
+function Stat({ label, value }: { label: string; value: string }) {
   const styles = useStyles();
-  return <View accessible accessibilityLabel={label + ': ' + value} style={[styles.stat, wide && styles.statWide]}>
-    <Text style={font.small}>{label}</Text>
-    <Text style={{ ...font.h2, flexShrink: 1 }}>{value}</Text>
+  return <View accessible accessibilityLabel={label + ': ' + value} style={styles.stat}>
+    <Text style={styles.statValue}>{value}</Text>
+    <Text style={styles.statLabel}>{label}</Text>
   </View>;
 }
+
 
 function VariantView({ variant, merged, stepById, prices, book, clinicName }: {
   variant: CareScheduleVariant; merged: boolean; stepById: Map<string, CareStep>; prices: Map<number, PriceRange>;
@@ -191,14 +190,13 @@ function VariantView({ variant, merged, stepById, prices, book, clinicName }: {
   const notes = language === 'ru' ? variant.notes : [];
   return <>
     <Text style={font.small}>{t(hint)}</Text>
-    <View style={styles.stats}>
+    <View style={styles.summary}>
       <Stat label={t('schedStatVisits')} value={String(sum.visits)} />
       <Stat label={t('schedTripsTitle')} value={t('schedDaysN', { n: sum.trips })} />
-      <Stat label={t('schedStatPeriod')} value={period} />
       <Stat label={t('schedStatTime')} value={minutes(sum.totalMin, t)} />
+      {sum.price && <Stat label={t('schedStatPrice')}
+        value={t(sum.price.from ? 'schedPriceFrom' : 'schedPrice', { amount: money(sum.price.amount) })} />}
     </View>
-    {sum.price && <Stat wide label={t('schedStatPrice')}
-      value={t(sum.price.from ? 'schedPriceFrom' : 'schedPrice', { amount: money(sum.price.amount) })} />}
     {!!sum.price && <Text style={font.small}>{t('schedPriceNote')}</Text>}
     <Text style={font.small}>{t('schedBookNote')}</Text>
 
@@ -230,7 +228,7 @@ function VariantView({ variant, merged, stepById, prices, book, clinicName }: {
                 <Text style={{ ...font.small, color: colors.text, fontWeight: '600' }}>{t('schedAfter', { titles: after.join('», «') })}</Text>
                 {!!step?.after?.because && <Text style={font.small}>{t('schedAfterBecause', { because: step.after.because })}</Text>}
               </View>}
-              <Button label={t('schedBook')} onPress={() => book(v)} />
+              <QuietButton label={t('schedBook')} onPress={() => book(v)} />
             </View>;
           })}
         </View>
@@ -266,9 +264,8 @@ function Skipped({ items, stepById }: { items: CareScheduleSkipped[]; stepById: 
 
 const useStyles = makeStyles(({ colors, font, elevation }) => StyleSheet.create({
   page: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
-  statWide: { flexBasis: 'auto', alignSelf: 'stretch' },
   segmentNumber: { fontSize: 28, lineHeight: 32, fontWeight: '700', letterSpacing: -0.6, color: colors.text, fontVariant: ['tabular-nums'] },
-  segmentCaption: { ...font.small, fontSize: 12, lineHeight: 16, textAlign: 'center' },
+  segmentCaption: { ...font.small, fontSize: 12, lineHeight: 16, ...{ fontVariant: ['tabular-nums'] as const } },
   hero: { padding: space.lg, gap: space.sm, backgroundColor: colors.journey, borderRadius: radius.lg },
   badges: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: space.sm },
   badgeBox: { backgroundColor: colors.surface, borderRadius: radius.pill },
@@ -276,12 +273,14 @@ const useStyles = makeStyles(({ colors, font, elevation }) => StyleSheet.create(
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   notice: { padding: space.md, gap: space.xs, backgroundColor: colors.tint, borderRadius: radius.md },
   segments: { flexDirection: 'row', gap: space.xs, padding: space.xs, backgroundColor: colors.sunken, borderRadius: radius.lg },
-  segment: { flex: 1, minHeight: 104, paddingHorizontal: space.sm, paddingVertical: space.md, borderRadius: radius.lg - space.xs, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  segment: { flex: 1, paddingHorizontal: space.md, paddingVertical: space.md, borderRadius: radius.lg - space.xs, alignItems: 'flex-start', justifyContent: 'flex-start', gap: space.xs },
   segmentOn: { backgroundColor: colors.surface, boxShadow: elevation.raised },
-  segmentText: { ...font.small, color: colors.textMuted, fontWeight: '700', textAlign: 'center' },
+  segmentText: { ...font.small, color: colors.textMuted, fontWeight: '700', textAlign: 'left' },
   pressed: { opacity: 0.76 },
-  stats: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
-  stat: { flexGrow: 1, flexBasis: '45%', padding: space.md, gap: space.xs, backgroundColor: colors.surface, borderRadius: radius.md, boxShadow: elevation.flat },
+  summary: { flexDirection: 'row', flexWrap: 'wrap', columnGap: space.lg, rowGap: space.md, padding: space.lg, backgroundColor: colors.surface, borderRadius: radius.lg, boxShadow: elevation.raised },
+  stat: { flexGrow: 1, gap: 2 },
+  statValue: { fontSize: 22, lineHeight: 28, fontWeight: '700', letterSpacing: -0.4, color: colors.text, fontVariant: ['tabular-nums'] },
+  statLabel: { fontSize: 12, lineHeight: 16, color: colors.textMuted },
   dayRow: { flexDirection: 'row', gap: space.sm },
   rail: { width: 16, alignItems: 'center' },
   line: { position: 'absolute', width: 2, backgroundColor: colors.border },

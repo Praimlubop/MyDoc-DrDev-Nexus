@@ -17,8 +17,11 @@ import { useClinics } from '../../api/public';
 import { useSession } from '../../auth/session';
 import { Visits } from '../../features/patient/Visits';
 import { FavoriteDoctors, PatientLife, PatientNav, PatientRow, PatientSettings, type LifeView } from '../../features/patient/PatientLife';
+import { upcomingAppointments } from '../../features/patient/lifeRules';
+import { usePatientVisits } from '../../features/patient/patientQueries';
+import type { RecordKey } from '../../features/patient/rules';
 import { PatientPreferencesProvider, usePatientPreferences } from '../../features/patient/PatientPreferences';
-import { BottomBar, Button, ChoiceChip } from '../../ui/Controls';
+import { BottomBar, Button, ChoiceChip, QuietButton } from '../../ui/Controls';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { radius, space, ThemeContext, useTheme } from '../../ui/theme';
 
@@ -35,6 +38,13 @@ function PatientScale() {
     h2: { ...h2, fontSize: 23 }, body: { ...body, fontSize: 20, lineHeight: 28 }, small: { ...small, fontSize: 17, lineHeight: 24 },
   } };
   return <ThemeContext.Provider value={simple ? accessible : theme}><PatientScreen /></ThemeContext.Provider>;
+}
+
+/** Одна главная залитая кнопка: если есть ближайший приём, главная — «Подготовиться», а запись второстепенная. */
+function HomeBook({ owner, label, onPress }: { owner: RecordKey; label: string; onPress: () => void }) {
+  const visits = usePatientVisits(owner, 'upcoming');
+  const hasVisit = upcomingAppointments(visits.data?.data ?? [], owner, Math.max(Date.now(), visits.dataUpdatedAt)).length > 0;
+  return hasVisit ? <QuietButton label={label} onPress={onPress} /> : <Button label={label} onPress={onPress} />;
 }
 
 function PatientScreen() {
@@ -129,15 +139,17 @@ function PatientScreen() {
         {testStand && <TestCardBadge />}
       </View>
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
-        compact || simple ? <View style={{ gap: space.sm }}>{branches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
-          {branches}
+        compact || simple ? <View style={{ gap: space.sm }}>{branches}</View> : <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm, paddingRight: space.xxl }}>
+          {records.map(r => <View key={key(r)} style={{ maxWidth: Math.round(width * 0.78) }}>
+            <ChoiceChip label={label(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />
+          </View>)}
         </ScrollView>}
       <Reveal>
         {tab === 'Маршрут' && <Plan owner={owner} openVisits={() => visits()} openProtocol={id => archive('protocols',id)} />}
         {tab === 'Главная' && (life === 'settings' ? <PatientSettings /> : life === 'favorites' ?
           <FavoriteDoctors key={scope} {...lifeProps} /> : <PatientLife {...lifeProps} life={life} />)}
         {home && <>
-          <Button label={t('book')} onPress={book} />
+          <HomeBook owner={owner} label={t('book')} onPress={book} />
           {!simple
             ? <SearchEntry onPress={() => router.push({ pathname: '/search', params: { branchId: owner.branchId } })} />
             : <PatientRow title={t('search')} onPress={() => router.push({ pathname: '/search', params: { branchId: owner.branchId } })} />}

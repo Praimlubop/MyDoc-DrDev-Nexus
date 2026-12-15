@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Appointment, CareStep } from '../../../../contracts/api';
 import { useDoctors } from '../../api/public';
-import { Button, Card, ChoiceChip } from '../../ui/Controls';
+import { Button, Card, ChoiceChip, QuietButton } from '../../ui/Controls';
 import { Icon, tabs, useReducedMotion } from '../../ui/Identity';
 import { Placeholder } from '../../ui/PatientMotion';
 import { BrandPlate } from '../../ui/Brand';
@@ -128,7 +128,7 @@ export function PatientLife(props: Props & { life: Exclude<LifeView, 'settings' 
       <Text style={type.overline}>{t('nextVisit')}</Text>
       <Text accessibilityRole="header" style={{ ...type.headline, fontSize: simple ? 30 : 28, lineHeight: simple ? 36 : 34, letterSpacing: -0.6 }}>{patientRelativeDay(visit.day, todayAlmaty(), locale)}{visit.day === todayAlmaty() || visit.day === addDays(todayAlmaty(), 1) ? ', ' + visit.timeFrom : ''}</Text>
       <Text style={{ ...type.callout, color: colors.primary, ...type.numeric }}>{visit.day === todayAlmaty() || visit.day === addDays(todayAlmaty(), 1) ? patientDate(visit.day, locale) : visit.timeFrom}</Text>
-      <Text style={font.body}>{visit.services.map(item => item.name).join(', ') || visit.doctorName}</Text>
+      <Text style={{ ...type.callout, flexShrink: 1 }}>{visit.services.map(item => item.name).join(', ') || visit.doctorName}</Text>
       <View style={{ height: space.xs }} />
       <Button label={t('ready')} onPress={openReady} />
       {!simple && <PatientRow title={t('appointments')} onPress={openVisits} />}
@@ -141,7 +141,7 @@ export function PatientLife(props: Props & { life: Exclude<LifeView, 'settings' 
       </Text>}
       <Text style={{ ...font.body, color: colors.onJourney }}>{t(stepNeedsReview(step, owner, todayAlmaty()) ? 'review' : 'approved')}</Text>
       <View style={{ height: space.xs }} />
-      <Button label={t('myRoute')} onPress={openPlan} />
+      <QuietButton onDark label={t('myRoute')} onPress={openPlan} />
     </BrandPlate>}
     {appointments.isSuccess && plan.isSuccess && !visit && !step && <Text style={font.small}>{t('noActions')}</Text>}
   </View>;
