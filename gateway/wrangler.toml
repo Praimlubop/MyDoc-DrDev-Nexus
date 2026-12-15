@@ -17,6 +17,8 @@ MYDOC_MAX_CONCURRENT = "3"
 # все сессии с одного IP вместе не больше 480 (жюри в одной Wi-Fi-сети). Вход /auth/*: 20 в минуту на IP.
 RATE_LIMIT_PER_SESSION_PER_MIN = "120"
 RATE_LIMIT_SESSIONS_PER_IP_PER_MIN = "480"
+# Решение пользователя 15.12 после проверки входа аккаунтами заказчика: входов без пароля нет.
+DEMO_QUICK_LOGIN = "0"
 
 [[durable_objects.bindings]]
 name = "GATEWAY"
