@@ -13,6 +13,10 @@ TRUST_PROXY = "cloudflare"
 MYDOC_MIN_INTERVAL_MS = "700"
 # Сколько запросов к MyDoc ждут ответа одновременно; частота стартов не выше одного в 700 мс.
 MYDOC_MAX_CONCURRENT = "3"
+# Лимит частоты: без входа 120 в минуту на IP (по умолчанию). Вошедший пользователь: 120 на сессию,
+# все сессии с одного IP вместе не больше 480 (жюри в одной Wi-Fi-сети). Вход /auth/*: 20 в минуту на IP.
+RATE_LIMIT_PER_SESSION_PER_MIN = "120"
+RATE_LIMIT_SESSIONS_PER_IP_PER_MIN = "480"
 
 [[durable_objects.bindings]]
 name = "GATEWAY"

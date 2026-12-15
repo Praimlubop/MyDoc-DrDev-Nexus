@@ -155,8 +155,8 @@ function fakeFetch(): typeof fetch {
   };
 }
 
-function makeApp(env: Record<string, string> = {}) {
-  const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, TENANTS, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch(), now: () => clock }));
+function makeApp(env: Record<string, string> = {}, maxConcurrent = 1) {
+  const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, TENANTS, () => new MyDocClient({ token: 'test', minIntervalMs: 0, maxConcurrent, fetchImpl: fakeFetch(), now: () => clock }));
   const store = new Store();
   const app = createApp(
     {
@@ -797,5 +797,38 @@ describe('платежи, документы, бонусы, оплата и ув
     const after = (await call('GET', '/patient/notifications', undefined, token)).json.data;
     expect(after.find((x: any) => x.id === 'remind:md:501')).toBeUndefined();
     expect(after.find((x: any) => x.id === 'cancel:md:501')).toMatchObject({ title: 'Запись отменена', createdAt: new Date(clock).toISOString() });
+  });
+});
+
+describe('объединение одинаковых запросов к MyDoc не смешивает данные пользователей', () => {
+  beforeEach(reset);
+
+  it('два пациента и врач одновременно: каждый видит только своё, роли закрыты', async () => {
+    patients.push({ id: 1999, branch_id: 2, fio: 'Другой Пациент', dob: '01.01.1990', sex: 2, phone: GUEST, iin: null, online_access: 1, last_update_time: '' });
+    const ctx = makeApp({}, 3);
+    const login = async (role: string, phone: string) => (await ctx.call('POST', '/auth/login', { role, phone, password: 'demo-pass' })).json.data.accessToken as string;
+    const [owner, other, doctor] = await Promise.all([login('patient', OWNER), login('patient', GUEST), login('doctor', DOCTOR)]);
+    expect(owner && other && doctor).toBeTruthy();
+    // По несколько одновременных запросов от каждого: одинаковые адреса MyDoc объединяются, разные — нет.
+    const rounds = await Promise.all([
+      ...[1, 2, 3].map(() => ctx.call('GET', '/patient/appointments', undefined, owner)),
+      ...[1, 2, 3].map(() => ctx.call('GET', '/patient/appointments', undefined, other)),
+      ctx.call('GET', '/patient/appointments', undefined, doctor),
+      ctx.call('GET', '/doctor/branches', undefined, owner),
+    ]);
+    const ids = (r: { json: any }) => JSON.stringify(r.json).match(/"id":\s*"?(?:mydoc:)?(\d{3})"?/g)?.map((x) => x.replace(/\D/g, '')) ?? [];
+    for (const r of rounds.slice(0, 3)) {
+      expect(r.status).toBe(200);
+      expect(ids(r)).toContain('501');
+      expect(ids(r)).not.toContain('900');
+    }
+    for (const r of rounds.slice(3, 6)) {
+      expect(r.status).toBe(200);
+      expect(ids(r)).toContain('900');
+      expect(ids(r)).not.toContain('501');
+      expect(ids(r)).not.toContain('502');
+    }
+    expect([401, 403]).toContain(rounds[6].status);
+    expect([401, 403]).toContain(rounds[7].status);
   });
 });

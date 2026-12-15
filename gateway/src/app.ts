@@ -6,7 +6,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { CONTRACT_VERSION } from '../../contracts/api.ts';
 import { GatewayError, envelope, errorBody, fromMyDoc } from './core/http.ts';
 import { randomToken } from './core/crypto.ts';
-import { parsePhoneList, rateLimit } from './core/guard.ts';
+import { parsePhoneList, rateLimit, sessionRateLimit } from './core/guard.ts';
 import { Sessions } from './core/session.ts';
 import { Store } from './core/store.ts';
 import { TenantRegistry, type Env } from './core/tenants.ts';
@@ -79,7 +79,20 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const origins = (env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   if (origins.length) app.use('/v1/*', cors({ origin: origins, allowHeaders: ['Content-Type', 'Authorization'], maxAge: 600 }));
   app.use('/v1/*', bodyLimit({ maxSize: 256 * 1024, onError: () => { throw new GatewayError('VALIDATION', 413, 'Слишком большой запрос.'); } }));
-  app.use('/v1/*', rateLimit({ name: 'all', max: Number(env.RATE_LIMIT_PER_MIN ?? 120), windowMs: 60_000, trustProxy, now: deps.now }));
+  // Без входа: 120 в минуту на IP (как раньше). С подтверждённой сессией: 120 на сессию и общий потолок на IP,
+  // чтобы эксперты в одной Wi-Fi-сети не мешали друг другу. Защита от перебора паролей — отдельный лимит /auth/* и блокировка номера.
+  app.use(
+    '/v1/*',
+    sessionRateLimit({
+      anonPerIp: Number(env.RATE_LIMIT_PER_MIN ?? 120),
+      perSession: Number(env.RATE_LIMIT_PER_SESSION_PER_MIN ?? env.RATE_LIMIT_PER_MIN ?? 120),
+      sessionsPerIp: Number(env.RATE_LIMIT_SESSIONS_PER_IP_PER_MIN ?? env.RATE_LIMIT_PER_MIN ?? 120),
+      windowMs: 60_000,
+      trustProxy,
+      now: deps.now,
+      sessionId: async (token) => (await sessions.fromAccessToken(token)).sid,
+    }),
+  );
   app.use('/v1/auth/*', rateLimit({ name: 'auth', max: Number(env.AUTH_RATE_LIMIT_PER_MIN ?? 20), windowMs: 60_000, trustProxy, now: deps.now }));
 
   app.get('/v1/health', (c) =>
