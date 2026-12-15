@@ -11,6 +11,7 @@
 import { Hono } from 'hono';
 import type { ClinicIntelPeriod, ClinicIntelligence } from '../../../contracts/api.ts';
 import { PERIOD_DAYS, aggregateSteps, horizonDays, periodWindow, scheduleLoad, type WorkRow } from '../analytics/clinic-intelligence.ts';
+import { buildSyntheticClinic, isSyntheticBranch } from '../analytics/synthetic-clinic.ts';
 import { assertManagerAccess } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { badRequest, envelope, notFound } from '../core/http.ts';
@@ -28,6 +29,8 @@ interface Deps {
   sessions: Sessions;
   store: Store;
   now?: () => number;
+  /** MANAGER_REAL_DATA=1: расчёт по MyDoc и шагам шлюза. По умолчанию выключено — только синтетический сценарий (решение 15.12). */
+  realData?: boolean;
 }
 
 /** Результат живёт 2 минуты: переключение периода и филиала не должно каждый раз обходить MyDoc. */
@@ -43,6 +46,7 @@ export function managerRoutes(deps: Deps) {
   const r = new Hono<AuthVars>();
   const { registry, sessions, store } = deps;
   const now = deps.now ?? Date.now;
+  const realData = deps.realData === true;
   const cache = new Map<string, { at: number; data: ClinicIntelligence }>();
   const flights = new Map<string, Promise<ClinicIntelligence>>();
   const scheduleCache = new Map<string, { at: number; rows: RawJournal[]; worktime: WorkRow[] | null; failed: boolean; truncated: boolean }>();
@@ -122,6 +126,8 @@ export function managerRoutes(deps: Deps) {
     const limits: string[] = [];
     if (patientsTruncated) limits.push('patients_truncated');
     const sched = await loadSchedule(tenant);
+    // Шаги и протоколы созданы в приложении (в том числе экспертами): не эквивалентны исходным данным МИС (решение 15.12).
+    limits.push('app_steps_not_mis');
     if (sched.failed) limits.push('schedule_unavailable');
     else {
       if (sched.worktime === null) limits.push('worktime_unavailable');
@@ -130,7 +136,7 @@ export function managerRoutes(deps: Deps) {
     const schedule = sched.failed ? [] : scheduleLoad({ branches: scope, journal: sched.rows, worktime: sched.worktime, days: horizonDays(now()) });
 
     return {
-      contour: { testStand: true },
+      contour: { testStand: true, mode: 'real' as const },
       clinic: { tenantId: tenant.config.id, name: tenant.config.name },
       branches: branchList,
       branchId,
@@ -139,6 +145,7 @@ export function managerRoutes(deps: Deps) {
       ...agg,
       schedule,
       limits,
+      origin: { funnel: 'app' as const, lostVisits: 'app' as const, openSteps: 'app' as const, returning: 'app' as const, potential: 'app' as const, schedule: 'mydoc' as const },
     };
   };
 
@@ -152,7 +159,13 @@ export function managerRoutes(deps: Deps) {
     if (branchRaw !== undefined && branchRaw !== '') {
       branchId = Number(branchRaw);
       // Чужой и несуществующий филиал — одинаковый 404.
-      if (!Number.isInteger(branchId) || !(await new Catalog(tenant).hasBranch(branchId))) throw notFound('Филиал не найден.');
+      const known = Number.isInteger(branchId) && (realData ? await new Catalog(tenant).hasBranch(branchId) : isSyntheticBranch(branchId));
+      if (!known) throw notFound('Филиал не найден.');
+    }
+    if (!realData) {
+      // Синтетический сценарий: MyDoc и хранилище шлюза не читаются.
+      const data = buildSyntheticClinic({ period, branchId, nowMs: now(), tenantId: tenant.config.id });
+      return c.json(envelope(data, { source: 'mock', tenantId: tenant.config.id, ...(branchId !== null ? { branchId } : {}) }));
     }
     const key = `${tenant.config.id}:${branchId ?? 'all'}:${period}`;
     const hit = cache.get(key);

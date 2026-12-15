@@ -1,4 +1,3 @@
-import { EditorialTitle } from '../ui/CareEditorial';
 import { PasswordPanel } from '../ui/PasswordPanel';
 import { AppearanceLink } from '../ui/AppearanceLink';
 /**
@@ -10,7 +9,6 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Role } from '../../../contracts/api';
 import { logout, switchRole, useHealth, useMe } from '../api/auth';
-import { ApiError } from '../api/client';
 import { useClinics } from '../api/public';
 import { useSession } from '../auth/session';
 import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
@@ -24,7 +22,7 @@ const METHOD = { password: 'profile.method.password', otp: 'profile.method.otp',
 
 export default function ProfileScreen() {
   const { colors, font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const styles = useStyles();
   const session = useSession((s) => s.session);
   const ready = useSession((s) => s.ready);
@@ -50,7 +48,7 @@ export default function ProfileScreen() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t('profile.failed'));
+      setError(errorText(e, t('profile.failed')));
     } finally {
       setBusy(false);
     }
@@ -59,14 +57,13 @@ export default function ProfileScreen() {
   return (
     <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
       <Stack.Screen options={{ title: t('profile.title') }} />
-      <AppearanceLink />
       <View style={styles.head}>
         <View style={styles.avatar}>
           <Text style={styles.avatarText}>{initials(name)}</Text>
         </View>
         <View style={styles.flex}>
-          <EditorialTitle>{name ?? t('profile.title')}</EditorialTitle>
-          <Text style={font.small}>{t(ROLE[data.activeRole])}</Text>
+          <Text accessibilityRole="header" style={{ ...font.title, fontSize: 28, lineHeight: 34, fontWeight: '700', color: colors.text }}>{name ?? t('profile.title')}</Text>
+          <Text style={{ ...font.small, marginTop: 4 }}>{t(ROLE[data.activeRole])}</Text>
         </View>
       </View>
 
@@ -107,9 +104,11 @@ export default function ProfileScreen() {
         </Card>
       ) : null}
 
+      <AppearanceLink />
+
       {data.activeRole === 'patient' && <Pressable accessibilityRole="button" onPress={() => router.push('/patient')}
-        style={({ pressed }) => ({ backgroundColor: colors.primary, padding: 16, borderRadius: radius.lg, opacity: pressed ? 0.75 : 1 })}>
-        <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>{t('home.toVisits')}</Text>
+        style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', alignItems: 'center', opacity: pressed ? 0.6 : 1 })}>
+        <Text style={{ ...font.body, color: colors.primary, fontWeight: '600', textAlign: 'center' }}>{t('home.toVisits')} →</Text>
       </Pressable>}
 
       {data.auth && !data.auth.demo && !data.auth.sharedAccount && data.auth.method !== 'demo' && !busy &&
@@ -184,23 +183,23 @@ function formatDate(iso: string): string {
   return `${d}.${m}.${y}`;
 }
 
-const useStyles = makeStyles(({ colors }) => StyleSheet.create({
+const useStyles = makeStyles(({ colors, elevation }) => StyleSheet.create({
   flex: { flex: 1 },
   page: { padding: space.xl, gap: space.lg, maxWidth: 560, width: '100%', alignSelf: 'center' },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
-  avatar: { width: 56, height: 56, borderRadius: 28, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: colors.primaryText, fontSize: 20, fontWeight: '700' },
-  segment: { flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.md, padding: 3 },
+  avatar: { width: 64, height: 64, borderRadius: 22, backgroundColor: colors.journey, boxShadow: elevation.raised, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: colors.journeyAccent, fontSize: 22, fontWeight: '700', letterSpacing: -0.3 },
+  segment: { flexDirection: 'row', backgroundColor: colors.sunken, borderRadius: radius.md, padding: 3 },
   segmentItem: { flex: 1, paddingVertical: space.sm + 2, borderRadius: radius.sm + 2, alignItems: 'center' },
-  segmentActive: { backgroundColor: colors.surface },
+  segmentActive: { backgroundColor: colors.surface, boxShadow: elevation.raised },
   segmentText: { fontSize: 15, fontWeight: '600', color: colors.textMuted },
   segmentTextActive: { color: colors.text },
-  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border, padding: space.lg, gap: space.md },
+  card: { backgroundColor: colors.surface, borderRadius: radius.lg, boxShadow: elevation.raised, padding: space.lg, gap: space.md },
   row: { flexDirection: 'row', justifyContent: 'space-between', gap: space.lg },
   rowLabel: { fontSize: 15, color: colors.textMuted, flexShrink: 0 },
   rowValue: { fontSize: 15, color: colors.text, fontWeight: '500', flex: 1, textAlign: 'right' },
   sourceRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  demo: { fontSize: 13, color: colors.local, fontWeight: '600' },
+  demo: { fontSize: 14, lineHeight: 20, color: colors.textMuted, fontWeight: '400' },
   error: { color: colors.danger, fontSize: 15, textAlign: 'center' },
   logout: { borderWidth: 1, borderColor: colors.danger, borderRadius: radius.md, paddingVertical: space.md, alignItems: 'center', minHeight: 48, justifyContent: 'center' },
   logoutText: { color: colors.danger, fontSize: 16, fontWeight: '600' },

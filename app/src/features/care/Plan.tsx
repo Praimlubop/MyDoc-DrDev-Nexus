@@ -1,4 +1,4 @@
-import { NexusThreads } from '../../ui/CareEditorial';
+import { BrandPlate } from '../../ui/Brand';
 import { Placeholder, Progress } from '../../ui/PatientMotion';
 import { router } from 'expo-router';
 import { useState } from 'react';
@@ -17,7 +17,7 @@ import { matchedService, patientSteps, validRange, type RecordKey } from '../pat
 import { bookedStep, optionalStep, stepNeedsReview } from '../patient/lifeRules';
 import { usePatientPlan, useReportCondition } from '../patient/patientQueries';
 import { usePatientPreferences } from '../patient/PatientPreferences';
-import { patientDate } from '../patient/patientLanguage';
+import { patientDate, patientDateRange } from '../patient/patientLanguage';
 
 type Props = {
   owner: RecordKey;
@@ -30,6 +30,7 @@ function useDeadline(s: CareStep) {
   if (!validRange(s)) return t('invalidDue');
   const from = s.dueFrom && patientDate(s.dueFrom, locale);
   const to = s.dueTo && patientDate(s.dueTo, locale);
+  if (s.dueFrom && s.dueTo) return patientDateRange(s.dueFrom, s.dueTo, locale);
   if (from && to) return from === to ? from : from + ' — ' + to;
   if (from) return t('startsOn') + ' ' + from;
   return to ? t('dueBy') + ' ' + to : t('noDue');
@@ -124,14 +125,15 @@ function Milestone({ step, owner, openVisits, openProtocol }: Props & { step: Ca
       </Pressable>}
     </View>
     {(booked || done || overdue) && step.match?.branchId === owner.branchId && <Text style={font.small}>{step.match.serviceName}</Text>}
-    {lost && <Text accessibilityRole="alert" style={{ ...font.body, color: colors.warning }}>
+    {lost && <Text accessibilityRole="alert" style={styles.lostNote}>
       {t(doctorDecides ? 'lostConditionDoctor' : conditional ? 'lostCondition' : overdue ? 'lostLate' : step.lostVisit!.kind === 'no_show' ? 'lostNoShow' : 'lostCancelled',
         { day: patientDate(step.lostVisit!.day, locale) })}
     </Text>}
     {conditional && (step.status === 'overdue' || expired) ? <Text style={font.body}>{t('conditionExpired')}</Text> :
       overdue ? (lost ? null : <Text style={font.body}>{t('expired')}</Text>) :
       booked ? <ChoiceChip label={t('appointments')} selected={false} onPress={openVisits} /> :
-      clarify ? <Text style={font.body}>{step.noMatchReason || t('review')}</Text> :
+      // noMatchReason написан для врача (о пациенте в третьем лице, по-русски) — пациенту свой текст.
+      clarify ? <Text style={font.body}>{t('clarifyHint')}</Text> :
       !done && (doctorDecides ? <ConditionReport step={step} owner={owner} /> : <StepAction step={step} owner={owner} />)}
   </Card>;
 }
@@ -157,28 +159,26 @@ export function Plan(props: Props) {
     (s.status === 'confirmed' && s.appointmentId == null && needsReview(s, owner))).length;
   const actionable = pending.length - scheduled - review;
   return <>
-    <View style={styles.summary}>
-      <NexusThreads />
+    <BrandPlate>
       <View style={styles.row}>
         <Text accessibilityRole="header" style={{ ...font.h2, color: colors.onJourney,flexShrink:1 }}>{steps.length ? t('done') + ' ' + completed + ' / ' + steps.length : t('afterVisit')}</Text>
         <View style={{backgroundColor:colors.surface,borderRadius:16}}><SourceBadge source={plan.data.meta.source} /></View>
       </View>
       {!!steps.length && <Progress completed={completed} total={steps.length} />}
-      {!!pending.length && <Text style={[font.body, { color: colors.onJourney }]}>
-        {[actionable && t('chooseTime') + ' · ' + actionable, scheduled && t('booked') + ' · ' + scheduled,
-          review && t('review') + ' · ' + review].filter(Boolean).join('   /   ')}
-      </Text>}
+      {!!pending.length && <View style={{ flexDirection: 'row', gap: space.md }}>
+        {([[actionable, 'chooseTime'], [scheduled, 'booked'], [review, 'review']] as const).filter(([n]) => n > 0).map(([n, key]) =>
+          <View key={key} style={{ flex: 1, gap: 2 }}>
+            <Text style={{ ...font.title, fontSize: 22, lineHeight: 28, fontWeight: '700', color: colors.onJourney }}>{n}</Text>
+            <Text numberOfLines={2} style={{ ...font.small, fontSize: 13, lineHeight: 17, color: colors.onJourney }}>{t(key)}</Text>
+          </View>)}
+      </View>}
       {!!steps.length && <Text style={[font.small, { color: colors.journeyAccent }]}>{t('progressNote')}</Text>}
-    </View>
-    {actionable > 0 && <Pressable accessibilityRole="button" accessibilityLabel={t('schedOpenAria')}
-      onPress={() => router.push({ pathname: '/schedule', params: { branchId: owner.branchId } })}
-      style={({ pressed }) => [styles.schedule, pressed && styles.pressed]}>
-      <View style={{ flex: 1, gap: space.xs }}>
-        <Text style={font.h2}>{t('schedCardTitle')}</Text>
-        <Text style={font.small}>{t('schedCardText')}</Text>
-      </View>
-      <Text style={styles.linkText}>{t('schedCardAction')} →</Text>
-    </Pressable>}
+    </BrandPlate>
+    {actionable > 0 && <View style={styles.schedule}>
+      <Text style={font.h2}>{t('schedCardTitle')}</Text>
+      <Text style={font.small}>{t('schedCardText')}</Text>
+      <Button label={t('schedCardAction')} onPress={() => router.push({ pathname: '/schedule', params: { branchId: owner.branchId } })} />
+    </View>}
     <View style={styles.row}>
       <Text style={font.h2}>{t(pending.length ? 'nextSteps' : 'recommended')}</Text>
       <Pressable accessibilityRole="button" disabled={plan.isFetching} style={styles.link} onPress={() => plan.refetch()}>
@@ -202,11 +202,12 @@ export function Plan(props: Props) {
   </>;
 }
 
-const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
+const useStyles = makeStyles(({ colors, font, elevation }) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', justifyContent: 'space-between' },
   summary: { padding: space.lg, gap: space.sm, backgroundColor: colors.journey, borderRadius: radius.lg },
   tag: { paddingHorizontal: space.md, paddingVertical: space.xs, backgroundColor: colors.tint, borderRadius: radius.pill },
   late: { backgroundColor: colors.warningSurface },
+  lostNote: { backgroundColor: colors.warningSurface, borderRadius: radius.md, padding: 12, fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.warning, overflow: 'hidden' },
   status: { ...font.small, fontWeight: '700', color: colors.primary },
   quote: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.xs, backgroundColor: colors.bg, borderRadius: radius.md, gap: space.xs },
   label: { ...font.small, fontWeight: '600' },
@@ -214,5 +215,5 @@ const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   link: { minHeight: 44, justifyContent: 'center' },
   linkText: { ...font.body, color: colors.primary, fontWeight: '600' },
   pressed: { opacity: 0.7 },
-  schedule: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.lg, minHeight: 64, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 2, borderColor: colors.primary },
+  schedule: { gap: space.sm, padding: space.lg, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1.5, borderColor: colors.primary, boxShadow: elevation.floating },
 }));

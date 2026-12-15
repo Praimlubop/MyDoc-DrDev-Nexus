@@ -9,6 +9,7 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import type { CareGapRow, ClinicMetric, DoctorMemoryEntry } from '../../../../contracts/api';
 import { useCareGaps, useClinicMetrics, useConfirmSteps, useDoctorMemory, useForgetMemory } from '../../api/doctor';
 import { RoleGate } from '../../auth/RoleGate';
+import { DoctorShell } from '../../features/doctor/DoctorDock';
 import { dueText } from '../../features/doctor/CareStepsReview';
 import { useI18n } from '../../i18n';
 import { dayMonthL, pluralForm } from '../../i18n/dates';
@@ -21,7 +22,9 @@ export default function CareScreenScreen() {
   const { branchId } = useLocalSearchParams<{ branchId: string }>();
   return (
     <RoleGate role="doctor">
-      <CareScreen key={branchId} branchId={Number(branchId)} />
+      <DoctorShell active="steps" branchId={Number(branchId) || null}>
+        <CareScreen key={branchId} branchId={Number(branchId)} />
+      </DoctorShell>
     </RoleGate>
   );
 }

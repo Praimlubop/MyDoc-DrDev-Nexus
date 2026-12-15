@@ -15,18 +15,20 @@
 import { selectionAsync } from 'expo-haptics';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { AccessibilityInfo, Keyboard, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, useReducedMotion, type IconName } from './Identity';
-import { useTheme } from './theme';
+import { alpha, motion, useTheme } from './theme';
 
 export type DockItem = { key: string; label: string; icon: IconName };
 
 const HEIGHT = 64;
 const INSET = 4;
-const SPRING = { damping: 18, stiffness: 220, mass: 0.7 };
+const SPRING = motion.spring;
+/** Максимальная ширина панели: на планшетах и в вебе она не растягивается на весь экран. */
+const MAX_WIDTH = 460;
 /** Высота, которую панель занимает над нижним краем: столько отступа нужно прокрутке, чтобы последний блок не прятался. */
 export const DOCK_SPACE = HEIGHT + 28;
 
@@ -42,12 +44,28 @@ function nativeGlass() {
   return glassChecked;
 }
 
-/** «#RRGGBB» → rgba с прозрачностью: полупрозрачная поверхность темы. */
-function alpha(hex: string, a: number) {
-  const m = /^#([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return hex;
-  const n = parseInt(m[1], 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+/** Клавиатура открыта: панель прячется, иначе она закрывает поля ввода и кнопки под ними. */
+function useKeyboardOpen() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setOpen(true));
+    const hide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setOpen(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  return open;
+}
+
+/** «Уменьшить прозрачность» (iOS): стекло заменяется плотной поверхностью темы. */
+function useReduceTransparency() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    let alive = true;
+    void AccessibilityInfo.isReduceTransparencyEnabled().then(v => { if (alive) setOn(v); }).catch(() => {});
+    const sub = AccessibilityInfo.addEventListener('reduceTransparencyChanged', setOn);
+    return () => { alive = false; sub.remove(); };
+  }, []);
+  return on;
 }
 
 export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; active: string; onSelect: (key: string) => void }) {
@@ -61,6 +79,13 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
   const stretch = useSharedValue(1);
   const lift = useSharedValue(1);
   const [hover, setHover] = useState<number | null>(null);
+  const keyboard = useKeyboardOpen();
+  const opaque = useReduceTransparency();
+  const away = useSharedValue(0);
+  useEffect(() => {
+    away.value = reduced ? withTiming(keyboard ? 1 : 0, { duration: 0 }) : withTiming(keyboard ? 1 : 0, { duration: motion.base });
+  }, [keyboard, reduced, away]);
+  const hideStyle = useAnimatedStyle(() => ({ opacity: 1 - away.value, transform: [{ translateY: away.value * 24 }] }));
   const last = useRef({ x: 0, t: 0, idx: index });
 
   // Индикатор едет к активному разделу при смене раздела извне (кнопки на экране, «Назад»).
@@ -117,12 +142,13 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
   }));
 
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
-  const glass = nativeGlass();
+  const glass = nativeGlass() && !opaque;
   const shell: ViewStyle = {
-    position: 'absolute', left: 16, right: 16, bottom: Math.max(bottom, 10) + 6, height: HEIGHT, borderRadius: HEIGHT / 2,
-    overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: alpha('#FFFFFF', 0.75),
-    boxShadow: `0 10px 30px ${alpha(colors.ink, 0.16)}, 0 2px 6px ${alpha(colors.ink, 0.08)}`,
-    ...(glass ? {} : { backgroundColor: alpha(colors.surface, Platform.OS === 'web' ? 0.72 : 0.9) }),
+    width: '100%', maxWidth: MAX_WIDTH, height: HEIGHT, borderRadius: HEIGHT / 2,
+    overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.glassStroke,
+    // Три слоя: контактная тень, средняя и длинная мягкая — панель «парит» над контентом.
+    boxShadow: `0 1px 2px ${alpha(colors.ink, 0.1)}, 0 8px 20px ${alpha(colors.ink, 0.12)}, 0 22px 44px ${alpha(colors.ink, 0.1)}`,
+    ...(glass ? {} : { backgroundColor: alpha(colors.surface, opaque ? 1 : Platform.OS === 'web' ? 0.74 : 0.92) }),
     ...(Platform.OS === 'web' ? ({ backdropFilter: 'blur(22px) saturate(170%)', WebkitBackdropFilter: 'blur(22px) saturate(170%)' } as object) : {}),
   };
   const shown = hover ?? index;
@@ -130,9 +156,11 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
   const content = (
     <View style={styles.row} onLayout={onLayout} role="tablist">
       {/* Блик по верхней кромке — признак материала, не декоративный градиент. */}
-      {!glass && <View pointerEvents="none" style={[styles.sheen, { backgroundColor: alpha('#FFFFFF', 0.55) }]} />}
+      {!glass && <View pointerEvents="none" style={[styles.sheen, { backgroundColor: alpha('#FFFFFF', 0.9) }]} />}
+      {!glass && <View pointerEvents="none" style={[styles.floor, { backgroundColor: alpha(colors.ink, 0.05) }]} />}
       {cell > 0 && (
-        <Animated.View pointerEvents="none" style={[styles.indicator, { width: cell, backgroundColor: alpha(colors.tint, glass ? 0.7 : 0.95) }, indicator]}>
+        <Animated.View pointerEvents="none" style={[styles.indicator, { width: cell, backgroundColor: alpha(colors.tint, glass ? 0.7 : 0.96),
+          boxShadow: `0 1px 2px ${alpha(colors.ink, 0.12)}, inset 0 1px 0 ${alpha('#FFFFFF', 0.85)}` }, indicator]}>
           <View style={[styles.indicatorEdge, { borderColor: alpha('#FFFFFF', 0.8) }]} />
         </Animated.View>
       )}
@@ -145,12 +173,13 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
             role="tab"
             aria-label={item.label}
             aria-selected={item.key === active}
+            accessibilityState={{ selected: item.key === active }}
             onPress={() => {
               if (item.key === active) return;
               tick();
               onSelect(item.key);
             }}
-            style={styles.cell}
+            style={({ pressed }) => [styles.cell, pressed && { opacity: 0.6 }]}
           >
             <Icon name={item.icon} color={color} />
             <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[styles.label, { color, fontWeight: selected ? '700' : '500' }]}>
@@ -163,23 +192,28 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
   );
 
   return (
-    <GestureDetector gesture={pan}>
-      {glass ? (
-        <GlassView style={shell} glassEffectStyle="regular" tintColor={alpha(colors.surface, 0.35)} isInteractive>
-          {content}
-        </GlassView>
-      ) : (
-        <View style={shell}>{content}</View>
-      )}
-    </GestureDetector>
+    <Animated.View pointerEvents={keyboard ? 'none' : 'box-none'}
+      style={[styles.dock, { bottom: Math.max(bottom, 10) + 6 }, hideStyle]}>
+      <GestureDetector gesture={pan}>
+        {glass ? (
+          <GlassView style={shell} glassEffectStyle="regular" tintColor={alpha(colors.surface, 0.35)} isInteractive>
+            {content}
+          </GlassView>
+        ) : (
+          <View style={shell}>{content}</View>
+        )}
+      </GestureDetector>
+    </Animated.View>
   );
 }
 
 const styles = StyleSheet.create({
+  dock: { position: 'absolute', left: 0, right: 0, alignItems: 'center', paddingHorizontal: 16 },
+  floor: { position: 'absolute', bottom: 0, left: 24, right: 24, height: 1 },
   row: { flex: 1, flexDirection: 'row', paddingHorizontal: INSET, alignItems: 'center' },
   sheen: { position: 'absolute', top: 0, left: 24, right: 24, height: 1 },
   indicator: { position: 'absolute', left: INSET, top: INSET, bottom: INSET, borderRadius: (HEIGHT - INSET * 2) / 2 },
   indicatorEdge: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0, borderRadius: (HEIGHT - INSET * 2) / 2, borderTopWidth: StyleSheet.hairlineWidth },
   cell: { flex: 1, height: HEIGHT - INSET * 2, alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: 2 },
-  label: { fontSize: 11, letterSpacing: -0.1, textAlign: 'center' },
+  label: { fontSize: 11, letterSpacing: -0.05, textAlign: 'center' },
 });

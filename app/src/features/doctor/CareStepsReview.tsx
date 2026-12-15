@@ -9,7 +9,6 @@ import { dayMonthL, pluralForm } from '../../i18n/dates';
 import type { Key } from '../../i18n/ru';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CareStep, CareStepKind, ISODate, NexusStepFlag, Protocol, SkippedFragment } from '../../../../contracts/api';
-import { ApiError } from '../../api/client';
 import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useNexusTrace, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
 import { NexusStepNote, NexusTracePanel } from './NexusTrace';
 import { addDays } from '../../ui/format';
@@ -139,7 +138,7 @@ export function dueText(t: TFn, locale: Locale, from: ISODate | null, to: ISODat
 }
 
 export function CareStepsReview({ protocol }: { protocol: Protocol }) {
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   const steps = useProtocolSteps(protocol.id);
@@ -204,7 +203,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
     return (
       <View style={styles.box}>
         <Header />
-        <Text style={styles.error}>{loadError instanceof ApiError ? loadError.message : t('review.loadFail')}</Text>
+        <Text style={styles.error}>{errorText(loadError, t('review.loadFail'))}</Text>
         <Pressable onPress={() => (steps.isError ? steps.refetch() : suggest.mutate())} accessibilityRole="button">
           <Text style={styles.link}>{t('common.retry')}</Text>
         </Pressable>
@@ -224,7 +223,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
   }
 
   const included = pending.filter((s) => drafts[s.id]?.include ?? true).length;
-  const sendError = confirm.error instanceof ApiError ? confirm.error.message : confirm.error ? t('review.sendFail') : '';
+  const sendError = confirm.error ? errorText(confirm.error, t('review.sendFail')) : '';
 
   return (
     <View style={styles.box}>
@@ -361,7 +360,7 @@ function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
 
 /** Врач добавляет шаг, который разбор не нашёл. Шаг попадает в список и уходит пациенту вместе с остальными. */
 function AddStep({ protocol }: { protocol: Protocol }) {
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   const add = useAddStep(protocol.id);
@@ -390,7 +389,7 @@ function AddStep({ protocol }: { protocol: Protocol }) {
       </Pressable>
     );
   }
-  const error = add.error instanceof ApiError ? add.error.message : add.error ? t('review.addFail') : '';
+  const error = add.error ? errorText(add.error, t('review.addFail')) : '';
   return (
     <View style={styles.step}>
       <Text style={styles.subTitle}>{t('review.newStep')}</Text>

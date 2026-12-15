@@ -99,6 +99,20 @@ export function dateTimeAlmatyL(isoStamp: string, lang: Lang): string {
   return lang === 'kk' ? `${d.getUTCFullYear()} жылғы ${dm}, ${time}` : `${dm} ${d.getUTCFullYear()}, ${time}`;
 }
 
+/** Метка времени по Алматы: сегодня «Сегодня, 09:09», вчера «Вчера, 22:25», этот год «14 декабря, 22:25», иначе с годом. */
+export function stampAlmatyL(isoStamp: string, lang: Lang, now: number = Date.now()): string {
+  const at = (ms: number) => new Date(ms + 5 * 3600_000);
+  const d = at(new Date(isoStamp).getTime());
+  const day = d.toISOString().slice(0, 10);
+  const time = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+  const today = at(now).toISOString().slice(0, 10);
+  const prev = at(now - 86400_000).toISOString().slice(0, 10);
+  if (day === today) return `${RELATIVE[lang].today}, ${time}`;
+  if (day === prev) return `${RELATIVE[lang].yesterday}, ${time}`;
+  if (d.getUTCFullYear() === at(now).getUTCFullYear()) return `${dayMonthL(day, lang)}, ${time}`;
+  return dateTimeAlmatyL(isoStamp, lang);
+}
+
 /** Часы и минуты локального времени устройства: «14:05». Не зависит от языка и ICU. */
 export function clockHm(d: Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;

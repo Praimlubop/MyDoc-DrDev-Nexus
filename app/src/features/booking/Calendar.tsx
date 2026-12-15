@@ -130,15 +130,15 @@ function Month({ monthKey, days, current, select }: {
   </View>;
 }
 
-const useStyles = makeStyles(({ colors }) => StyleSheet.create({
+const useStyles = makeStyles(({ colors, elevation }) => StyleSheet.create({
   cell: {flex:1,minHeight:46,alignItems:'center',justifyContent:'center',borderRadius:14},
   list: { gap:space.sm },
   allDates: { flexDirection: 'row', alignItems: 'center', minHeight: 44, justifyContent: 'space-between', gap: space.sm },
   row: { flexDirection:'row', gap:space.sm },
-  day: { minWidth:64, padding:10, borderRadius:radius.lg, backgroundColor:colors.surface, alignItems:'center',
-    borderWidth:1, borderColor:colors.border },
-  slot: { minHeight:48, minWidth:72, padding:10, borderRadius:radius.md, backgroundColor:colors.tint,
+  day: { minWidth:68, paddingHorizontal:10, paddingVertical:12, borderRadius:radius.lg, backgroundColor:colors.surface, alignItems:'center',
+    boxShadow: elevation.raised },
+  slot: { minHeight:48, minWidth:76, padding:10, borderRadius:radius.pill, backgroundColor:colors.tint,
     justifyContent:'center', alignItems:'center', borderWidth:1, borderColor:colors.tint },
-  selected: { backgroundColor: colors.primary, borderColor:colors.primary },
+  selected: { backgroundColor: colors.primary, borderColor:colors.primary, boxShadow: 'none' },
   pressed: { opacity:0.65 },
 }));

@@ -32,8 +32,27 @@ export function translate(locale: Locale, key: Key, vars?: Record<string, string
   return format(dict[key] ?? ru[key], vars);
 }
 
-type Ctx = { locale: Locale; setLocale: (l: Locale) => void; t: (key: Key, vars?: Record<string, string | number>) => string };
-const I18n = createContext<Ctx>({ locale: 'ru', setLocale: () => {}, t: (k, v) => translate('ru', k, v) });
+/**
+ * Текст ошибки шлюза. Шлюз пишет сообщения по-русски и точнее, чем общий текст, поэтому в RU показываем его как есть.
+ * В KK русский текст в казахском интерфейсе выглядел бы как ошибка перевода: берём казахский текст по коду ошибки.
+ */
+export function apiErrorText(locale: Locale, e: { code: string; message: string }, fallback: string): string {
+  if (locale === 'ru') return e.message || fallback;
+  const key = ('apiErr.' + e.code) as Key;
+  return key in kk ? (kk as Partial<Record<Key, string>>)[key]! : fallback;
+}
+
+type Ctx = {
+  locale: Locale;
+  setLocale: (l: Locale) => void;
+  t: (key: Key, vars?: Record<string, string | number>) => string;
+  /** Ошибка шлюза на языке интерфейса; fallback — для ошибок не из шлюза и неизвестных кодов. */
+  errorText: (e: unknown, fallback: string) => string;
+};
+const isApiError = (e: unknown): e is { code: string; message: string } =>
+  e instanceof Error && typeof (e as { code?: unknown }).code === 'string';
+const errorTextFor = (locale: Locale) => (e: unknown, fallback: string) => (isApiError(e) ? apiErrorText(locale, e, fallback) : fallback);
+const I18n = createContext<Ctx>({ locale: 'ru', setLocale: () => {}, t: (k, v) => translate('ru', k, v), errorText: errorTextFor('ru') });
 export const useI18n = () => useContext(I18n);
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
@@ -52,6 +71,6 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     set(l);
     write(l).catch(() => undefined);
   }, []);
-  const value = useMemo<Ctx>(() => ({ locale, setLocale, t: (k, v) => translate(locale, k, v) }), [locale, setLocale]);
+  const value = useMemo<Ctx>(() => ({ locale, setLocale, t: (k, v) => translate(locale, k, v), errorText: errorTextFor(locale) }), [locale, setLocale]);
   return <I18n.Provider value={value}>{children}</I18n.Provider>;
 }

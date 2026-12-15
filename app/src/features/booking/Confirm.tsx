@@ -20,7 +20,7 @@ type Props = { slot: Omit<CreateAppointmentRequest, 'idempotencyKey'>; summary: 
 
 export function Confirm({ slot, summary, close, demo }: Props) {
   const { colors, font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const reduced = useReducedMotion();
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
@@ -118,7 +118,7 @@ export function Confirm({ slot, summary, close, demo }: Props) {
       } else if (writing && (!(e instanceof ApiError) || !e.status || e.status >= 500 || e.code === 'CONFLICT' || e.code === 'INTERNAL')) {
         setUnknown(true);
         setError(t('booking.unknownResult'));
-      } else setError(e instanceof ApiError ? e.message : t('booking.continueFailed'));
+      } else setError(errorText(e, t('booking.continueFailed')));
     } finally {
       lock.current = false;
       setBusy(false);

@@ -7,7 +7,6 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Protocol } from '../../../../../contracts/api';
 import { useDoctorPatient, usePatientHistory, useSchedule, useSetVisitState, useVisitProtocol, type VisitState } from '../../../api/doctor';
-import { ApiError } from '../../../api/client';
 import { ProtocolView } from '../../../ui/ProtocolView';
 import { SourceBadge, SyntheticBadge } from '../../../ui/SourceBadge';
 import { ErrorState, Loading } from '../../../ui/States';
@@ -30,7 +29,7 @@ export default function VisitScreenScreen() {
 
 function VisitScreen() {
   const { colors, font } = useTheme();
-  const { t, locale } = useI18n();
+  const { t, locale, errorText } = useI18n();
   const styles = useStyles();
   const STATUS_COLOR = statusColors(colors);
   const p = useLocalSearchParams<{ id: string; branchId: string; patientId: string; date: string }>();
@@ -54,7 +53,7 @@ function VisitScreen() {
   const cancelled = appt.status === 'cancelled';
   const own = visitProtocol.data?.data ?? null;
   const change = (state: VisitState) => setState.mutate({ id, state });
-  const stateError = setState.error instanceof ApiError ? setState.error.message : setState.error ? t('doctor.visit.stateFailed') : '';
+  const stateError = setState.error ? errorText(setState.error, t('doctor.visit.stateFailed')) : '';
 
   return (
     <ScrollView contentContainerStyle={styles.page}>

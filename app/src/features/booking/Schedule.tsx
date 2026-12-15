@@ -1,15 +1,17 @@
 import { withinStep } from '../patient/rules';
 import { Calendar } from './Calendar';
-import { Placeholder } from '../../ui/PatientMotion';
 import { Confirm } from './Confirm';
 import { useState } from 'react';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { dayLabelL } from '../../i18n/dates';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 import type { CareStep, DataSource, Doctor, Service } from '../../../../contracts/api';
 import { useDoctors, useSlots } from '../../api/public';
 import { Empty, ErrorState } from '../../ui/States';
 import { SourceBadge } from '../../ui/SourceBadge';
+import { Monogram } from '../../ui/Brand';
+import { Icon } from '../../ui/Identity';
+import { Press } from '../../ui/Press';
 import { radius, space, makeStyles, useTheme } from '../../ui/theme';
 
 export function priceLabel(service: Service, doctor?: Doctor, locale: Locale = 'ru') {
@@ -28,16 +30,26 @@ export function Portrait({ doctor }: { doctor: Doctor }) {
   if (doctor.photoUrl?.startsWith('https://') && !failed) {
     return <Image source={{ uri: doctor.photoUrl }} style={styles.photo} onError={() => setFailed(true)} />;
   }
-  const initials = doctor.fullName.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('');
-  return <View style={styles.photo}><Text style={styles.accent}>{initials}</Text></View>;
+  return <Monogram name={doctor.fullName} size={58} />;
+}
+
+/** Поиск врачей и окон: одна строка вместо скелетонов — внутри карточки шага скелетоны выглядели как зависшая загрузка. */
+function Searching() {
+  const { font, colors } = useTheme();
+  const { t } = useI18n();
+  return <View accessibilityRole="progressbar" accessibilityLabel={t('patient.searching')}
+    style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.md }}>
+    <ActivityIndicator color={colors.primary} />
+    <Text style={[font.small, { color: colors.textMuted }]}>{t('patient.searching')}</Text>
+  </View>;
 }
 
 export function Doctors({ service, choose, sources, preferredId }: { sources: DataSource[]; service: Service; choose: (doctor: Doctor) => void; preferredId?: number }) {
-  const { font } = useTheme();
+  const { font, type, colors } = useTheme();
   const { t, locale } = useI18n();
   const styles = useStyles();
   const query = useDoctors(service.branchId, [service.id]);
-  if (query.isPending) return <Placeholder />;
+  if (query.isPending) return <Searching />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   const available = [...query.data.data].sort((a, b) => Number(b.id === preferredId) - Number(a.id === preferredId));
   const missing = Number.isFinite(preferredId) && !available.some(d => d.id === preferredId);
@@ -47,17 +59,19 @@ export function Doctors({ service, choose, sources, preferredId }: { sources: Da
       {!sources.includes(query.data.meta.source) && <SourceBadge source={query.data.meta.source} />}
       {!query.data.data.length && <Empty text={t('booking.noDoctors')} />}
       {available.map(doctor => (
-        <Pressable accessibilityRole="button" key={doctor.id} onPress={() => choose(doctor)}
-          style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+        <Press accessibilityRole="button" key={doctor.id} onPress={() => choose(doctor)} style={styles.row}>
           <Portrait doctor={doctor} />
           <View style={styles.details}>
-            <Text style={font.h2}>{doctor.fullName}</Text>
-            {!!doctor.position && <Text style={font.small}>{doctor.position}</Text>}
+            {!!doctor.position && <Text numberOfLines={2} style={type.overline}>{doctor.position}</Text>}
+            <Text style={type.callout}>{doctor.fullName}</Text>
             <Text style={font.small}>{doctor.id === preferredId ? t('booking.pickedInCatalog') : ''}{t('booking.cardSchedule')}</Text>
-            <Text style={styles.accent}>{priceLabel(service, doctor, locale)} · {t('common.minutes', { n: doctor.durationMin ?? service.durationMin })}</Text>
+            <View style={styles.facts}>
+              <View style={styles.fact}><Text style={styles.factText}>{priceLabel(service, doctor, locale)}</Text></View>
+              <View style={styles.fact}><Text style={styles.factText}>{t('common.minutes', { n: doctor.durationMin ?? service.durationMin })}</Text></View>
+            </View>
           </View>
-
-        </Pressable>
+          <Icon name="Далее" color={colors.textMuted} />
+        </Press>
       ))}
     </>
   );
@@ -72,7 +86,7 @@ export function Schedule({ service, doctor, sources, step, plan }: { step?: Care
   const [date, setDate] = useState<string | undefined>(plan?.day);
   const [time, setTime] = useState<string>();
   const query = useSlots(service.branchId, [service.id], doctor.id, date);
-  if (query.isPending) return <Placeholder />;
+  if (query.isPending) return <Searching />;
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   const slots = query.data.data;
   const within = (d: string) => !step || withinStep(d, step);
@@ -98,11 +112,14 @@ export function Schedule({ service, doctor, sources, step, plan }: { step?: Care
   );
 }
 
-const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
+const useStyles = makeStyles(({ colors, font, elevation }) => StyleSheet.create({
   row: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface,
-    padding: space.lg, gap: space.md, borderRadius: radius.lg, borderColor: colors.border, borderWidth: 1,
+    flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface, boxShadow: elevation.raised,
+    padding: space.lg, gap: space.md, borderRadius: radius.lg,
   },
+  facts: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.xs },
+  fact: { backgroundColor: colors.sunken, borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: space.xs },
+  factText: { ...font.small, color: colors.text, fontWeight: '600' },
   pressed: { opacity: 0.75 },
   photo: { width: 58, height: 58, backgroundColor: colors.tint, borderTopLeftRadius: 28, borderTopRightRadius: 9, borderBottomLeftRadius: 9, borderBottomRightRadius: 9, justifyContent: 'center', alignItems: 'center' },
   details: { flex: 1, gap: space.xs },

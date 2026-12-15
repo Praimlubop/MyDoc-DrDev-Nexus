@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { CareStep, NexusTrace, ProtocolSection, Service } from '../../contracts/api.ts';
 import { createApp } from '../src/app.ts';
-import type { EmbeddingProvider } from '../src/care/semantic.ts';
+import { SemanticSearch, type EmbeddingProvider } from '../src/care/semantic.ts';
 import { Store } from '../src/core/store.ts';
 import { TENANTS, TenantRegistry } from '../src/core/tenants.ts';
 import { MyDocClient } from '../src/mydoc/client.ts';
 import type { SuggestIO } from '../src/nexus/agents.ts';
 import { Orchestrator, planOrder, type NexusAgent } from '../src/nexus/orchestrator.ts';
+import { safetyVerdict } from '../src/nexus/arbiter.ts';
 import { redactDeep } from '../src/nexus/privacy.ts';
 import { nexusSuggest } from '../src/nexus/suggest.ts';
 
@@ -63,7 +64,7 @@ function fakeFetch(): typeof fetch {
 function makeApp(embeddings: EmbeddingProvider | null = null) {
   const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, TENANTS, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch(), now: () => nowMs }));
   const app = createApp(
-    { SESSION_SECRET: SECRET, DEMO_MODE: '1', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: [OWNER, DOCTOR].join(',') },
+    { SESSION_SECRET: SECRET, DEMO_MODE: '1', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: [OWNER, DOCTOR].join(','), DEMO_PATIENT_PHONE: OWNER, DEMO_DOCTOR_PHONE: DOCTOR },
     { registry, store: new Store(), now: () => nowMs, embeddings },
   );
   const call = async (method: string, path: string, token?: string, body?: unknown) => {
@@ -76,15 +77,33 @@ function makeApp(embeddings: EmbeddingProvider | null = null) {
     const r = await app.request('/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, phone, password: 'demo-pass' }) });
     return ((await r.json()) as any).data.accessToken as string;
   };
-  return { call, login };
+  /** Синтетический демо-случай (local:demo-…): единственный протокол, чей текст может уходить в BGE-M3. */
+  const demoCase = async (recommendations: string) => {
+    const r = await app.request('/v1/auth/demo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'doctor' }) });
+    const doc = ((await r.json()) as any).data.accessToken as string;
+    const created = await call('POST', '/doctor/demo-case', doc, { branchId: 2, recommendations });
+    expect(created.status).toBe(200);
+    return { doc, id: encodeURIComponent(created.json.data.id as string) };
+  };
+  return { call, login, demoCase };
 }
 
-async function suggest(embeddings: EmbeddingProvider | null = null) {
+/** Настоящий протокол (mydoc:701) или, по умолчанию, синтетический демо-случай с тем же текстом (только он может уходить в BGE-M3). */
+async function suggest(embeddings: EmbeddingProvider | null = null, real = false) {
   const ctx = makeApp(embeddings);
-  const doc = await ctx.login('doctor', DOCTOR);
-  const res = await ctx.call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', doc);
+  let doc: string;
+  let pid: string;
+  if (real) {
+    doc = await ctx.login('doctor', DOCTOR);
+    pid = 'mydoc:701';
+  } else {
+    const d = await ctx.demoCase(rec);
+    doc = d.doc;
+    pid = d.id;
+  }
+  const res = await ctx.call('POST', `/doctor/protocols/${pid}/care-steps/suggest`, doc);
   expect(res.status).toBe(200);
-  return { ...ctx, doc, steps: res.json.data as CareStep[], trace: res.json.nexusTrace as NexusTrace };
+  return { ...ctx, doc, pid, steps: res.json.data as CareStep[], trace: res.json.nexusTrace as NexusTrace };
 }
 
 /** Фальшивая модель (во внешний сервис ничего не уходит): «сдать …» и «глюкоза» — одно направление, остальное — другое. */
@@ -113,7 +132,7 @@ describe('Nexus Orchestrator: граф и трасса', () => {
   });
 
   it('разбор возвращает трассу девяти агентов в порядке графа; пациенту трасса не уходит', async () => {
-    const { trace, call, login, steps, doc } = await suggest();
+    const { trace, call, login, steps, doc } = await suggest(null, true);
     expect(trace.agents.map((x) => x.id)).toEqual(ORDER);
     expect(trace.summary.agents).toBe(9);
     for (const run of trace.agents) {
@@ -139,7 +158,7 @@ describe('Nexus Orchestrator: граф и трасса', () => {
 
   it('в трассе нет персональных данных: ни ФИО, ни телефона, ни ИИН', async () => {
     rec = 'Повторный приём через 2 недели, связаться: Иванов Пётр +7 700 000 00 22, ИИН 000000000000. Анализ: Иванов Пётр 000000000000. ОАК через 2 недели.';
-    const { trace } = await suggest();
+    const { trace } = await suggest(null, true);
     const text = JSON.stringify(trace);
     expect(text).not.toMatch(/Иванов|Пётр/u);
     expect(text).not.toMatch(/700\s?000\s?00\s?22|000000000000/u);
@@ -179,7 +198,7 @@ describe('Nexus Orchestrator: граф и трасса', () => {
   it('Safety не пропускает несовместимый вариант: «УЗИ почек» без допплера на «УЗИ почек с допплерографией»', async () => {
     rec = 'УЗИ почек с допплерографией сосудов почек в течение 10 дней.';
     price = [...price, bsvc(9501, 'УЗИ почек')];
-    const { steps, trace, call, doc } = await suggest();
+    const { steps, trace, call, doc } = await suggest(null, true);
     const us = steps.find((s) => /почек/u.test(s.quote))!;
     expect(us.match).toBeNull();
     const safety = agentOf(trace, 'safety');
@@ -194,7 +213,7 @@ describe('Nexus Orchestrator: граф и трасса', () => {
 
   it('медицинское условие — решение врача (Safety), бытовое — нет', async () => {
     rec = 'Если боли в правом подреберье сохранятся, консультация кардиолога. ОАК через 2 недели.';
-    const { steps, trace } = await suggest();
+    const { steps, trace } = await suggest(null, true);
     const cond = steps.find((s) => s.condition)!;
     expect(cond).toBeTruthy();
     expect(trace.flags.some((f) => f.agent === 'safety' && f.stepId === cond.id && /решает врач/u.test(f.reason))).toBe(true);
@@ -206,7 +225,7 @@ describe('Nexus Orchestrator: граф и трасса', () => {
     expect(steps.length).toBeGreaterThan(0);
     const sem = agentOf(trace, 'semantic');
     expect(sem.decision).toBe('skipped');
-    expect(sem.reason).toMatch(/недоступна/u);
+    expect(sem.reason).toMatch(/недоступна/u); // синтетический случай: модель вызвана и недоступна
     // Без модели Review работает на правилах и памяти и не падает.
     expect(agentOf(trace, 'review').decision).not.toBe('skipped');
   });
@@ -215,6 +234,23 @@ describe('Nexus Orchestrator: граф и трасса', () => {
     const { trace } = await suggest(null);
     expect(agentOf(trace, 'semantic').decision).toBe('skipped');
     expect(agentOf(trace, 'semantic').reason).toMatch(/не подключена/u);
+  });
+
+  it('настоящий протокол: BGE-M3 не вызывается ни разу, Semantic Agent skipped с причиной REAL_PROTOCOL_OFF', async () => {
+    let calls = 0;
+    const spy: EmbeddingProvider = { model: 'fake', embed: async (texts) => (calls++, texts.map(() => [1, 0, 0])) };
+    rec = 'Анализ на глюкозу через неделю. ОАК через 2 недели. Консультация кардиолога.';
+    const real = await suggest(spy, true);
+    expect(calls).toBe(0);
+    const sem = agentOf(real.trace, 'semantic');
+    expect(sem.decision).toBe('skipped');
+    expect(sem.reason).toContain(SemanticSearch.REAL_PROTOCOL_OFF);
+    expect(real.steps.every((x) => !x.match || x.match.method !== 'ai')).toBe(true);
+    expect(agentOf(real.trace, 'review').decision).not.toBe('skipped');
+    // Тот же текст в синтетическом случае — модель работает.
+    const demo = await suggest(spy);
+    expect(calls).toBeGreaterThan(0);
+    expect(agentOf(demo.trace, 'semantic').decision).not.toBe('skipped');
   });
 
   it('результат разбора не зависит от агентов проверки: с моделью-«спорщиком», со сломанной моделью и без модели — одно и то же', async () => {
@@ -227,10 +263,86 @@ describe('Nexus Orchestrator: граф и трасса', () => {
     expect(a.steps.map(shape)).toEqual(c.steps.map(shape));
     expect(b.steps.map(shape)).toEqual(c.steps.map(shape));
     // Ответ разбора — ровно то, что сохранено (GET повторного открытия).
-    const again = (await a.call('GET', '/doctor/protocols/mydoc:701/care-steps', a.doc)).json.data as CareStep[];
+    const again = (await a.call('GET', `/doctor/protocols/${a.pid}/care-steps`, a.doc)).json.data as CareStep[];
     expect(again.map(shape)).toEqual(a.steps.map(shape));
     // Continuity Agent видит порядок, который написал врач.
     expect(agentOf(a.trace, 'continuity').counts.links).toBe(1);
+  });
+});
+
+describe('Nexus Orchestrator: решения оркестратора и метки методов', () => {
+  const decisionsOf = (t: NexusTrace, code: string) => (t.orchestrator?.decisions ?? []).filter((d) => d.code === code);
+
+  it('расхождение Review → оркестратор запускает Safety по каждому варианту и пишет решение; выбор разбора прежний', async () => {
+    const withModel = await suggest(disagreeing());
+    const without = await suggest(null);
+    const cbc = withModel.steps.find((s) => /ОАК/u.test(s.quote))!;
+    const flag = withModel.trace.flags.find((f) => f.agent === 'review' && f.stepId === cbc.id)!;
+    expect(flag.variants!.length).toBe(2);
+    for (const v of flag.variants!) expect(typeof v.safe).toBe('boolean');
+    const dec = decisionsOf(withModel.trace, 'review-safety').concat(decisionsOf(withModel.trace, 'all-unsafe')).find((d) => d.stepId === cbc.id)!;
+    expect(dec).toBeTruthy();
+    expect(dec.from).toEqual(['review', 'safety']);
+    expect(dec.saw.length).toBeGreaterThan(0);
+    expect(dec.did.length).toBeGreaterThan(0);
+    expect(dec.why.length).toBeGreaterThan(0);
+    // Объяснение построено на фактах шага: метод выбора, проверки совместимости, мнение BGE-M3.
+    expect(flag.explain).toMatch(/правила/u);
+    expect(flag.explain).toMatch(/проверки совместимости: \d+ из \d+/u);
+    expect(flag.explain).toMatch(/BGE-M3/u);
+    expect(flag.method).toBe('bge-m3');
+    // С моделью и без неё разбор одинаков, а решений «semantic-unavailable» с моделью нет.
+    expect(withModel.steps.map(shape)).toEqual(without.steps.map(shape));
+    expect(decisionsOf(withModel.trace, 'semantic-unavailable')).toHaveLength(0);
+    expect(agentOf(withModel.trace, 'review').mode).toBe('rules_memory_semantic');
+  });
+
+  it('модель недоступна, не подключена или протокол настоящий → решение «semantic-unavailable», Review в режиме «правила и память»', async () => {
+    for (const t of [(await suggest(broken)).trace, (await suggest(null)).trace, (await suggest(disagreeing(), true)).trace]) {
+      const d = decisionsOf(t, 'semantic-unavailable');
+      expect(d).toHaveLength(1);
+      expect(d[0].did).toMatch(/правила и память/u);
+      expect(agentOf(t, 'review').mode).toBe('rules_memory');
+      expect(agentOf(t, 'review').methods).toEqual(['rules', 'memory']);
+      expect(agentOf(t, 'semantic').methods).toEqual([]);
+    }
+    const real = (await suggest(disagreeing(), true)).trace;
+    expect(decisionsOf(real, 'semantic-unavailable')[0].saw).toContain(SemanticSearch.REAL_PROTOCOL_OFF);
+  });
+
+  it('медицинское условие → оркестратор направляет в «нужно решение врача» и пишет решение', async () => {
+    rec = 'Если боли в правом подреберье сохранятся, консультация кардиолога. ОАК через 2 недели.';
+    const { steps, trace } = await suggest(null, true);
+    const cond = steps.find((s) => s.condition)!;
+    const f = trace.flags.find((x) => x.agent === 'safety' && x.stepId === cond.id && /решает врач/u.test(x.reason))!;
+    expect(f.route).toBe('doctor_decision');
+    expect(f.method).toBe('safety');
+    const d = decisionsOf(trace, 'clinical-route').find((x) => x.stepId === cond.id)!;
+    expect(d.from).toEqual(['safety']);
+    expect(d.why).toMatch(/врач/u);
+  });
+
+  it('у каждого агента — метка фактически отработавших методов; BGE-M3 только в агентах, где модель работала', async () => {
+    const { trace } = await suggest(disagreeing());
+    expect(agentOf(trace, 'rules').methods).toEqual(['rules']);
+    expect(agentOf(trace, 'semantic').methods).toEqual(['bge-m3']);
+    expect(agentOf(trace, 'safety').methods).toEqual(['safety']);
+    expect(agentOf(trace, 'review').methods).toEqual(['rules', 'memory', 'bge-m3']);
+    expect(agentOf(trace, 'memory').methods).toContain('memory');
+    // Решения оркестратора не содержат персональных данных и лишних служебных полей.
+    expect(JSON.stringify(trace.orchestrator)).not.toMatch(/3001|Пациентова/u);
+    const real = await suggest(disagreeing(), true);
+    expect(agentOf(real.trace, 'memory').methods).not.toContain('bge-m3');
+  });
+
+  it('Safety-вердикт варианта: допплер в рекомендации, услуга без допплера — небезопасна; обычная — безопасна', () => {
+    const svc = (id: number, name: string) => ({ id, name, branchId: 2 }) as Service;
+    const bad = safetyVerdict('УЗИ почек с допплерографией сосудов почек', svc(9501, 'УЗИ почек'));
+    expect(bad.safe).toBe(false);
+    expect(bad.note).toBeTruthy();
+    const good = safetyVerdict('ОАК через 2 недели', svc(9419, 'ОАК'));
+    expect(good.safe).toBe(true);
+    expect(good.passed).toBe(good.total);
   });
 });
 

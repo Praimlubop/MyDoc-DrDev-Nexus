@@ -9,12 +9,15 @@
  *   Критичные агенты (их работа — сам разбор) пробрасывают ошибку дальше: поведение как без оркестратора;
  * - перед выдачей очищает трассу от персональных данных (`privacy.ts`).
  *
- * Новой «магии» здесь нет: оркестратор ничего не решает сам, он только координирует и записывает.
+ * Координация: после агентов проверки оркестратор читает их результаты и принимает решения (arbiter.ts):
+ * запускает Safety-проверку обоих вариантов при расхождении, отмечает режим «правила и память» без BGE-M3,
+ * направляет медицинские условия врачу. Каждое решение — запись в трассе (что увидел, что сделал, почему).
+ * Решения касаются только пометок для врача; предложение разбора оркестратор не меняет.
  */
-import type { NexusAgentId, NexusAgentRun, NexusDecision, NexusStepFlag, NexusTrace } from '../../../contracts/api.ts';
+import type { NexusAgentId, NexusAgentRun, NexusDecision, NexusMethod, NexusOrchestratorDecision, NexusStepFlag, NexusTrace } from '../../../contracts/api.ts';
 import { redactDeep } from './privacy.ts';
 
-export const ORCHESTRATOR_VERSION = 'nexus-orchestrator-1';
+export const ORCHESTRATOR_VERSION = 'nexus-orchestrator-2';
 
 /** Итог работы агента: всё, кроме служебных полей, которые заполняет оркестратор. */
 export interface AgentResult {
@@ -24,6 +27,10 @@ export interface AgentResult {
   checks?: NexusAgentRun['checks'];
   decision: NexusDecision;
   reason: string;
+  /** Какие методы фактически отработали. */
+  methods?: NexusMethod[];
+  /** Режим работы, если зависит от доступности методов. */
+  mode?: string;
   /** Шаги, по которым агент просит решения врача. */
   flags?: NexusStepFlag[];
 }
@@ -57,6 +64,7 @@ export function planOrder<B>(agents: NexusAgent<B>[], done: ReadonlySet<NexusAge
 export class Orchestrator<B> {
   private readonly runs: NexusAgentRun[] = [];
   private readonly flags: NexusStepFlag[] = [];
+  private readonly decisions: NexusOrchestratorDecision[] = [];
   private readonly started: number;
   private readonly startedAt: string;
 
@@ -98,6 +106,8 @@ export class Orchestrator<B> {
       checks: res.checks ?? [],
       decision: res.decision,
       reason: res.reason,
+      ...(res.methods ? { methods: res.methods } : {}),
+      ...(res.mode ? { mode: res.mode } : {}),
       ms,
     });
     for (const f of res.flags ?? []) this.flags.push(f);
@@ -106,11 +116,25 @@ export class Orchestrator<B> {
 
   /** Строки трассы на текущий момент — для проверки Quality Agent (нет ли персональных данных). */
   snapshotText(): string {
-    return JSON.stringify({ runs: this.runs.map(({ input, did, checks, reason }) => ({ input, did, checks, reason })), flags: this.flags.map(({ title, reason, variants }) => ({ title, reason, variants })) });
+    return JSON.stringify({ runs: this.runs.map(({ input, did, checks, reason }) => ({ input, did, checks, reason })), flags: this.flags.map(({ title, reason, variants, explain }) => ({ title, reason, variants, explain })), decisions: this.decisions });
   }
 
   flagsSoFar(): readonly NexusStepFlag[] {
     return this.flags;
+  }
+
+  /** Уже записанные запуски агентов (оркестратор читает результаты, чтобы принять решение). */
+  runsSoFar(): readonly NexusAgentRun[] {
+    return this.runs;
+  }
+
+  /** Решение оркестратора: попадает в трассу. */
+  decide(d: NexusOrchestratorDecision): void {
+    this.decisions.push(d);
+  }
+
+  decisionsSoFar(): readonly NexusOrchestratorDecision[] {
+    return this.decisions;
   }
 
   /** Итоговая трасса: сводка и очистка от персональных данных. */
@@ -122,6 +146,7 @@ export class Orchestrator<B> {
       totalMs: Math.max(0, Math.round((this.tick() - this.started) * 10) / 10),
       agents: this.runs,
       flags: this.flags,
+      orchestrator: { decisions: this.decisions },
       summary: {
         agents: totalAgents,
         ran: this.runs.filter((r) => r.decision !== 'skipped').length,

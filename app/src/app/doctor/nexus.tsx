@@ -9,10 +9,10 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Protocol } from '../../../../contracts/api';
 import { demoLogin, useMe } from '../../api/auth';
-import { ApiError } from '../../api/client';
 import { useDemoCase, useDoctorBranches, useProtocolSteps } from '../../api/doctor';
 import { RoleGate } from '../../auth/RoleGate';
 import { useI18n } from '../../i18n';
+import { DoctorShell } from '../../features/doctor/DoctorDock';
 import { CareStepsReview } from '../../features/doctor/CareStepsReview';
 import { Button, ChoiceChip } from '../../ui/Controls';
 import { ProtocolView } from '../../ui/ProtocolView';
@@ -21,9 +21,12 @@ import { Loading } from '../../ui/States';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
 
 export default function NexusScreen() {
+  const { branchId } = useLocalSearchParams<{ branchId?: string }>();
   return (
     <RoleGate role="doctor">
-      <Nexus />
+      <DoctorShell active="nexus" branchId={Number(branchId) || null}>
+        <Nexus />
+      </DoctorShell>
     </RoleGate>
   );
 }
@@ -32,7 +35,7 @@ const LAYERS = ['rules', 'memory', 'meaning', 'doctor'] as const;
 
 function Nexus() {
   const { font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const styles = useStyles();
   const params = useLocalSearchParams<{ branchId?: string }>();
   const me = useMe();
@@ -51,7 +54,7 @@ function Nexus() {
     const own = text.trim() && text.trim() !== DEMO_TEXT ? text.trim() : undefined;
     create.mutate({ branchId, recommendations: own }, { onSuccess: (res) => setProtocol(res.data) });
   };
-  const error = create.error instanceof ApiError ? create.error.message : create.error ? t('nx.createFailed') : '';
+  const error = create.error ? errorText(create.error, t('nx.createFailed')) : '';
 
   return (
     <ScrollView contentContainerStyle={styles.page} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled">
@@ -134,7 +137,7 @@ function Nexus() {
 
 function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }) {
   const { font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const styles = useStyles();
   const steps = useProtocolSteps(protocol.id);
   const sent = (steps.data?.data ?? []).some((s) => s.status === 'confirmed');
@@ -152,7 +155,7 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
       router.replace('/');
       setTimeout(() => router.push('/patient'), 400);
     } catch (e) {
-      setFailed(e instanceof ApiError ? e.message : t('nx.loginFailed'));
+      setFailed(errorText(e, t('nx.loginFailed')));
       setBusy(false);
     }
   };

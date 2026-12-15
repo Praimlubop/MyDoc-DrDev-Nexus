@@ -132,7 +132,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const semantic = new SemanticSearch({ store, vectorStore: new Store(), provider: env.SEMANTIC_SEARCH === '0' ? null : (deps.embeddings ?? null), now: deps.now ?? Date.now });
   app.route('/v1', careRoutes({ registry, sessions, store, semantic, now: deps.now, demoPatientPhone: demoMode ? demoAccounts.patient : undefined }));
   app.route('/v1', scheduleRoutes({ registry, sessions, store, now: deps.now }));
-  app.route('/v1', managerRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', managerRoutes({ registry, sessions, store, now: deps.now, realData: env.MANAGER_REAL_DATA === '1' }));
   app.route('/v1', financeRoutes({ registry, sessions, store, secret, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));

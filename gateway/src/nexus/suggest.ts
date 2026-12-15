@@ -22,6 +22,7 @@ import {
   type SuggestBoard,
   type SuggestIO,
 } from './agents.ts';
+import { arbitrate } from './arbiter.ts';
 import { ORCHESTRATOR_VERSION, Orchestrator } from './orchestrator.ts';
 
 export async function nexusSuggest(io: SuggestIO, opts: { now: () => number; clock?: () => number }): Promise<{ trace?: NexusTrace; fresh: CareStep[] }> {
@@ -48,7 +49,10 @@ export async function nexusSuggest(io: SuggestIO, opts: { now: () => number; clo
     board.proposals = structuredClone(board.proposals);
     board.fresh = structuredClone(fresh);
     board.semantic = board.open.map(() => null);
-    await orc.runGraph([semanticAgent, reviewAgent, safetyAgent, continuityAgent, schedulingAgent, qualityAgent], board);
+    await orc.runGraph([semanticAgent, reviewAgent, safetyAgent, continuityAgent, schedulingAgent], board);
+    // Оркестратор читает результаты агентов и принимает решения (запись в трассе); затем итоговая проверка качества.
+    arbitrate(orc, board);
+    await orc.runGraph([qualityAgent], board);
     return { trace: orc.finish(SUGGEST_AGENTS.length), fresh };
   } catch {
     return { fresh };

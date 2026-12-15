@@ -1,20 +1,22 @@
 import { router } from 'expo-router';
 import { selectionAsync } from 'expo-haptics';
 import { useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Appointment, CareStep } from '../../../../contracts/api';
 import { useDoctors } from '../../api/public';
 import { Button, Card, ChoiceChip } from '../../ui/Controls';
 import { Icon, tabs, useReducedMotion } from '../../ui/Identity';
 import { Placeholder } from '../../ui/PatientMotion';
+import { BrandPlate } from '../../ui/Brand';
+import { Press } from '../../ui/Press';
 import { Empty } from '../../ui/States';
-import { space, useTheme } from '../../ui/theme';
+import { radius, space, useTheme } from '../../ui/theme';
 import { bookedStep, nextRequiredStep, optionalStep, readIds, readyItems, stepNeedsReview, upcomingAppointments, type ReadyItem } from './lifeRules';
 import { usePatientLocalList, usePatientPreferences } from './PatientPreferences';
 import { usePatientPlan, usePatientVisits } from './patientQueries';
-import { patientDate } from './patientLanguage';
+import { patientDate, patientRelativeDay } from './patientLanguage';
 import { patientSteps, validRange, type RecordKey } from './rules';
-import { todayAlmaty } from '../../ui/format';
+import { addDays, todayAlmaty } from '../../ui/format';
 
 type Props = { owner: RecordKey; address?: string | null; scope: string; persist: boolean; openVisits: () => void; openPlan: () => void };
 export type LifeView = 'home' | 'settings' | 'ready' | 'calendar' | 'favorites';
@@ -53,10 +55,10 @@ export function PatientNav({ active, select }: { active: string; select: (tab: s
 export function PatientRow({ title, onPress }: { title: string; onPress: () => void }) {
   const { colors, font } = useTheme();
   return <Pressable accessibilityRole="button" onPress={onPress}
-    style={({ pressed }) => ({ minHeight: 54, paddingVertical: space.sm, paddingHorizontal: space.md,
-      borderBottomWidth: 1, borderColor: colors.border, flexDirection: 'row', alignItems: 'center',
+    style={({ pressed }) => ({ minHeight: 56, paddingVertical: space.sm, paddingHorizontal: space.lg,
+      borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border, flexDirection: 'row', alignItems: 'center',
       gap: space.md, backgroundColor: pressed ? colors.tint : colors.surface })}>
-    <Text style={{ ...font.body, flex: 1 }}>{title}</Text><Icon name="Далее" />
+    <Text style={{ ...font.body, flex: 1 }}>{title}</Text><Icon name="Далее" color={colors.textMuted} />
   </Pressable>;
 }
 
@@ -88,7 +90,7 @@ function Retry({ retry }: { retry: () => void }) {
 export function PatientLife(props: Props & { life: Exclude<LifeView, 'settings' | 'favorites'>; openReady: () => void }) {
   const { owner, life, openVisits, openPlan, openReady } = props;
   const { t, locale, simple } = usePatientPreferences();
-  const { font, colors } = useTheme();
+  const { font, colors, type, elevation } = useTheme();
   const appointments = usePatientVisits(owner, 'upcoming');
   const plan = usePatientPlan(owner);
   const [now, setNow] = useState(Date.now);
@@ -122,22 +124,25 @@ export function PatientLife(props: Props & { life: Exclude<LifeView, 'settings' 
     {appointments.isPending || plan.isPending ? <Placeholder /> : null}
     {appointments.isError && <Retry retry={() => void appointments.refetch()} />}
     {plan.isError && <Retry retry={() => void plan.refetch()} />}
-    {ownCurrentVisits && visit && <Card>
-      <Text style={font.small}>{t('nextVisit')}</Text>
-      <Text accessibilityRole="header" style={font.title}>{patientDate(visit.day, locale)} · {visit.timeFrom}</Text>
+    {ownCurrentVisits && visit && <View style={{ backgroundColor: colors.surface, borderRadius: radius.xl, padding: space.xl, gap: space.sm, boxShadow: elevation.floating }}>
+      <Text style={type.overline}>{t('nextVisit')}</Text>
+      <Text accessibilityRole="header" style={{ ...type.headline, fontSize: simple ? 30 : 28, lineHeight: simple ? 36 : 34, letterSpacing: -0.6 }}>{patientRelativeDay(visit.day, todayAlmaty(), locale)}{visit.day === todayAlmaty() || visit.day === addDays(todayAlmaty(), 1) ? ', ' + visit.timeFrom : ''}</Text>
+      <Text style={{ ...type.callout, color: colors.primary, ...type.numeric }}>{visit.day === todayAlmaty() || visit.day === addDays(todayAlmaty(), 1) ? patientDate(visit.day, locale) : visit.timeFrom}</Text>
       <Text style={font.body}>{visit.services.map(item => item.name).join(', ') || visit.doctorName}</Text>
+      <View style={{ height: space.xs }} />
       <Button label={t('ready')} onPress={openReady} />
       {!simple && <PatientRow title={t('appointments')} onPress={openVisits} />}
-    </Card>}
-    {ownCurrentPlan && step && <View style={{ backgroundColor: colors.journey, padding: space.lg, borderRadius: 18, gap: space.sm }}>
-      <Text style={{ ...font.small, color: colors.journeyAccent }}>{t('nextStep')} · Nexus</Text>
+    </View>}
+    {ownCurrentPlan && step && <BrandPlate>
+      <Text style={{ ...type.overline, color: colors.journeyAccent }}>{t('nextStep')} · Nexus</Text>
       <Text accessibilityRole="header" style={{ ...font.title, color: colors.onJourney }}>{step.title}</Text>
       {step.dueTo && validRange(step) && <Text style={{ ...font.body, color: colors.onJourney }}>
         {patientDate(step.dueTo, locale)}
       </Text>}
       <Text style={{ ...font.body, color: colors.onJourney }}>{t(stepNeedsReview(step, owner, todayAlmaty()) ? 'review' : 'approved')}</Text>
+      <View style={{ height: space.xs }} />
       <Button label={t('myRoute')} onPress={openPlan} />
-    </View>}
+    </BrandPlate>}
     {appointments.isSuccess && plan.isSuccess && !visit && !step && <Text style={font.small}>{t('noActions')}</Text>}
   </View>;
 }

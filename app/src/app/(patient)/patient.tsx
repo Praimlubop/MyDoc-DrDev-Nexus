@@ -20,7 +20,7 @@ import { FavoriteDoctors, PatientLife, PatientNav, PatientRow, PatientSettings, 
 import { PatientPreferencesProvider, usePatientPreferences } from '../../features/patient/PatientPreferences';
 import { BottomBar, Button, ChoiceChip } from '../../ui/Controls';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { space, ThemeContext, useTheme } from '../../ui/theme';
+import { radius, space, ThemeContext, useTheme } from '../../ui/theme';
 
 export default function Patient() {
   return <PatientPreferencesProvider><PatientScale /></PatientPreferencesProvider>;
@@ -31,15 +31,15 @@ function PatientScale() {
   const { simple } = usePatientPreferences();
   const { large, title, h2, body, small } = theme.font;
   const accessible = { ...theme, font: {
-    large: { ...large, fontSize: 36 }, title: { ...title, fontSize: 30 },
-    h2: { ...h2, fontSize: 23 }, body: { ...body, fontSize: 20 }, small: { ...small, fontSize: 17 },
+    large: { ...large, fontSize: 38 }, title: { ...title, fontSize: 31 },
+    h2: { ...h2, fontSize: 23 }, body: { ...body, fontSize: 20, lineHeight: 28 }, small: { ...small, fontSize: 17, lineHeight: 24 },
   } };
   return <ThemeContext.Provider value={simple ? accessible : theme}><PatientScreen /></ThemeContext.Provider>;
 }
 
 function PatientScreen() {
-  const { colors, font } = useTheme();
-  const { t, simple, language } = usePatientPreferences();
+  const { colors, font, elevation } = useTheme();
+  const { t, simple } = usePatientPreferences();
   const { width, fontScale } = useWindowDimensions();
   const compact = width / fontScale < 360;
   const session = useSession(s => s.session);
@@ -100,7 +100,9 @@ function PatientScreen() {
     setTab(t);
   };
   const branches = records.map(r => <ChoiceChip key={key(r)} label={label(r)} selected={r === owner} onPress={() => { setProtocol(undefined); setSelected(key(r)); }} />);
-  const nameLabel = me.data.data.patient?.fullName.trim();
+  const fullName = me.data.data.patient?.fullName.trim().replace(/\s+/g, ' ');
+  const nameWords = fullName ? fullName.split(' ') : [];
+  const nameLabel = nameWords.length >= 2 ? nameWords[1] : fullName;
   const openLife = (view: LifeView) => { setTab('Главная'); setLife(view); };
   const lifeTitles = { home: t('home'), ready: t('ready'), favorites: t('favorites'), calendar: t('calendar'), settings: t('settings') };
   const title = tab === 'Маршрут' ? t('myRoute') : tab === 'Записи' ? t('visits') :
@@ -113,7 +115,7 @@ function PatientScreen() {
   const lifeProps = { owner, address: clinic?.address, scope, persist: persistent, openVisits: () => visits(),
     openPlan: () => select('Маршрут'), openReady: () => openLife('ready') };
   return <View style={{ flex: 1 }}>
-    <Stack.Screen options={{ title, headerRight: home && !compact && !simple ? () =>
+    <Stack.Screen options={{ title, headerBackVisible: !home, ...(home ? { headerLeft: () => null } : {}), headerRight: home && !compact && !simple ? () =>
       <Pressable accessibilityRole="button" onPress={() => openLife('settings')}
         style={{ minHeight:44, justifyContent:'center', paddingHorizontal:space.sm }}>
         <Text style={{ ...font.small, color:colors.primary, fontWeight:'600' }}>{t('settings')}</Text>
@@ -123,7 +125,7 @@ function PatientScreen() {
       {tab === 'Главная' && !home && <PatientRow title={t('home')} onPress={() => openLife('home')} />}
       {home && <EditorialTitle>{t('hello')}{nameLabel ? ', ' + nameLabel : ''}</EditorialTitle>}
       <View style={{flexDirection:'row',alignItems:'center',gap:space.sm,flexWrap:'wrap'}}>
-        {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: clinic.accentColor, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
+        {!!clinic && <Text style={{ ...font.small, borderLeftWidth: 4, borderLeftColor: colors.primary, paddingLeft: space.sm }}>{clinic.tenantName}</Text>}
         {testStand && <TestCardBadge />}
       </View>
       {records.length === 1 ? <Text style={font.h2}>{name(owner)}</Text> :
@@ -136,14 +138,14 @@ function PatientScreen() {
           <FavoriteDoctors key={scope} {...lifeProps} /> : <PatientLife {...lifeProps} life={life} />)}
         {home && <>
           <Button label={t('book')} onPress={book} />
-          {language === 'ru' && !simple
+          {!simple
             ? <SearchEntry onPress={() => router.push({ pathname: '/search', params: { branchId: owner.branchId } })} />
             : <PatientRow title={t('search')} onPress={() => router.push({ pathname: '/search', params: { branchId: owner.branchId } })} />}
-          {!simple && language === 'ru' && <>
+          {!simple && <>
             <Text accessibilityRole="header" style={font.h2}>{t('findHelp')}</Text>
             <CareCategories onChoose={index => index === 2 ? router.push('/') : router.push({ pathname: '/search', params: { branchId: owner.branchId, mode: index === 0 ? 'doctors' : 'services' } })} />
           </>}
-          <View>
+          <View style={{ borderRadius: radius.lg, overflow: 'hidden', backgroundColor: colors.surface, boxShadow: elevation.raised }}>
             <PatientRow title={t('calendar')} onPress={() => openLife('calendar')} />
             <PatientRow title={t('favorites')} onPress={() => openLife('favorites')} />
             <PatientRow title={t('notices')} onPress={() => archive('notifications')} />
@@ -156,7 +158,7 @@ function PatientScreen() {
             owner={owner} home={false} openPlan={() => select('Маршрут')} />
         </View>
         {home && <Pressable accessibilityRole="button" onPress={() => archive('documents')}
-          style={({pressed}) => ({ backgroundColor:pressed ? colors.tint : colors.surface, borderRadius:18,
+          style={({pressed}) => ({ backgroundColor:pressed ? colors.tint : colors.surface, borderRadius:radius.lg, overflow:'hidden', boxShadow:elevation.raised,
             padding:space.lg, gap:space.md, flexDirection:'row', alignItems:'center' })}>
           <Icon name="Медкарта" /><Text style={{...font.body, flex:1}}>{t('documents')}</Text><Icon name="Далее" />
         </Pressable>}

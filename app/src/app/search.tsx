@@ -4,7 +4,8 @@ import { ScrollView, Text, View } from 'react-native';
 import type { Clinic } from '../../../contracts/api';
 import { useClinics, useDoctors, useServices } from '../api/public';
 import { EditorialTitle } from '../ui/CareEditorial';
-import { Button, ChoiceChip, Field } from '../ui/Controls';
+import { Monogram } from '../ui/Brand';
+import { Button, ChoiceChip, Field, ListRow } from '../ui/Controls';
 import { Empty, ErrorState, Loading } from '../ui/States';
 import { space, useTheme } from '../ui/theme';
 import { useI18n } from '../i18n';
@@ -61,7 +62,7 @@ function ServiceResults({ clinic, q }: { clinic: Clinic; q: string }) {
   const results = services.data.data.services.filter(s => s.branchId === clinic.branchId && s.online && normalize(s.name + ' ' + (categoryNames.get(s.categoryId) ?? '')).includes(q));
   return results.length ? <>
     <Text style={font.small}>{results.length} · {clinic.name}</Text>
-    {results.slice(0, 25).map(s => <ChoiceChip key={s.id} label={s.name} selected={false} onPress={() => link(clinic, s.id)} />)}
+    {results.slice(0, 25).map(s => <ListRow key={s.id} title={s.name} overline={categoryNames.get(s.categoryId)} onPress={() => link(clinic, s.id)} />)}
     {results.length > 25 && <Button label={t('search.openAll')} onPress={() => link(clinic)} />}
   </> : <Empty text={t('search.noService')} />;
 }
@@ -74,6 +75,6 @@ function DoctorResults({ clinic, q }: { clinic: Clinic; q: string }) {
   const results = doctors.data.data.filter(d => normalize(d.fullName + ' ' + d.position).includes(q));
   return results.length ? <>
     <Text style={font.small}>{t('search.pickDoctor')}</Text>
-    {results.map(d => <ChoiceChip key={d.id} label={d.fullName + (d.position ? ' · ' + d.position : '')} selected={false} onPress={() => link(clinic, undefined, d.id)} />)}
+    {results.map(d => <ListRow key={d.id} title={d.fullName} overline={d.position || undefined} lead={<Monogram name={d.fullName} size={48} accent={clinic.accentColor} />} onPress={() => link(clinic, undefined, d.id)} />)}
   </> : <Empty text={t('search.noDoctor')} />;
 }

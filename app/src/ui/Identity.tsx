@@ -1,6 +1,7 @@
 import { selectionAsync } from 'expo-haptics';
 import { useWindowDimensions, AccessibilityInfo, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useEffect, useState, type ReactNode } from 'react';
+import { BrandMark, BrandPlate } from './Brand';
 import { space, makeStyles, useTheme } from './theme';
 
 export function useReducedMotion() {
@@ -41,14 +42,13 @@ export function Icon({ name, color: supplied }: { name: IconName; color?: string
 export function Hero({ children }: { children: ReactNode }) {
   const { colors, font } = useTheme();
   const styles = useStyles();
-  return <View style={styles.hero}>
-    {[0,1,2].map(i => <View pointerEvents="none" key={i} style={[styles.orbit, { right: -96 + i * 13 }]} />)}
+  return <BrandPlate>
     <View style={styles.brand}>
-      <View style={styles.logo}><Icon name="Плюс" color={colors.ink} /></View>
-      <Text style={{ ...font.body, color: colors.mint, fontWeight: '700', flexShrink: 1 }}>MyDoc Care</Text>
+      <BrandMark />
+      <Text style={{ ...font.body, color: colors.mint, fontWeight: '700', flexShrink: 1, letterSpacing: 0.2 }}>MyDoc Care</Text>
     </View>
     {children}
-  </View>;
+  </BrandPlate>;
 }
 
 export function TabBar({ active, select }: { active: string; select: (tab: string) => void }) {

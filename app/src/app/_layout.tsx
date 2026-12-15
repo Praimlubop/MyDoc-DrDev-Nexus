@@ -9,7 +9,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useSession } from '../auth/session';
-import { useTheme } from '../ui/theme';
+import { space, useTheme } from '../ui/theme';
 
 export default function RootLayout() {
   // Корень жестов: перетаскивание по Liquid Dock и другие нативные жесты.
@@ -73,7 +73,7 @@ function AccountButton() {
   const session = useSession((s) => s.session);
   const { t } = useI18n();
   return (
-    <View style={{flexDirection:'row',alignItems:'center',gap:4}}>
+    <View style={{flexDirection:'row',alignItems:'center',gap:4,marginRight:space.lg}}>
       <ThemeSwitch />
       <Link href={session ? '/profile' : '/login'} asChild>
         <Pressable accessibilityRole="button" hitSlop={{top:4,bottom:4}} style={{ paddingHorizontal: 8, minHeight:44, justifyContent: 'center' }}>

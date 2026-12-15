@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Animated, View } from 'react-native';
 import { useI18n } from '../i18n';
 import { useReducedMotion } from './Identity';
+import { SkeletonBlock } from './Skeleton';
 import { space, useTheme } from './theme';
 
 function useTransition(target: number, native: boolean) {
@@ -43,9 +44,9 @@ export function Reveal({ children }: { children: ReactNode }) {
 
 export function Placeholder() {
   const { t } = useI18n();
-  const { colors } = useTheme();
+  const { colors, elevation } = useTheme();
   return <View accessible accessibilityLabel={t('common.loadingA11y')} accessibilityState={{busy:true}}
-    style={{backgroundColor:colors.surface,padding:space.lg,gap:space.md,borderRadius:20}}>
-    {([48,88,65] as const).map(w => <View key={w} style={{width: `${w}%`, height:16, borderRadius:8, backgroundColor:colors.border}} />)}
+    style={{backgroundColor:colors.surface,padding:space.lg,gap:space.md,borderRadius:20,boxShadow:elevation.raised}}>
+    {([48,88,65] as const).map(w => <SkeletonBlock key={w} width={`${w}%`} height={16} />)}
   </View>;
 }

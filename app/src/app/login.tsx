@@ -1,4 +1,6 @@
-import { EditorialTitle, NexusThreads } from '../ui/CareEditorial';
+import { EditorialTitle } from '../ui/CareEditorial';
+import { BrandMark, BrandPlate } from '../ui/Brand';
+import { Press } from '../ui/Press';
 /**
  * Вход пациента и врача: телефон + пароль или код в WhatsApp.
  * На демо-стенде — кнопки быстрого входа в тестовые аккаунты стенда MyDoc для жюри.
@@ -9,7 +11,6 @@ import { useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Role } from '../../../contracts/api';
 import { demoLogin, formatPhone, loginWithPassword, normalizePhone, requestCode, useHealth, verifyCode } from '../api/auth';
-import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
 import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
@@ -18,7 +19,7 @@ type Mode = 'password' | 'code';
 
 export default function LoginScreen() {
   const { colors, font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const styles = useStyles();
   const health = useHealth();
   const demo = health.data?.data.demo;
@@ -30,7 +31,7 @@ export default function LoginScreen() {
   const [code, setCode] = useState('');
   const [otp, setOtp] = useState<{ id: string; demoCode?: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   const digits = normalizePhone(phone);
@@ -42,7 +43,7 @@ export default function LoginScreen() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t('login.failed'));
+      setError(e ?? new Error('login'));
     } finally {
       setBusy(null);
     }
@@ -57,12 +58,15 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-        <View style={{ backgroundColor: colors.journey, borderRadius: 16, padding: space.lg, gap: space.xs }}>
-          <NexusThreads />
-          <Text style={{ ...font.small, color: colors.journeyAccent }}>MyDoc Care</Text>
+        <BrandPlate>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.lg }}>
+            <BrandMark />
+            <Text style={{ ...font.body, color: colors.journeyAccent, fontWeight: '700', letterSpacing: 0.2 }}>MyDoc Care</Text>
+          </View>
           <EditorialTitle inverse>{t('login.title')}</EditorialTitle>
-        </View>
-        <Text style={font.small}>{t('login.lead')}</Text>
+          <Text style={{ ...font.body, color: colors.onJourney, opacity: 0.86 }}>{t('login.lead')}</Text>
+        </BrandPlate>
+        <View style={styles.sheet}>
 
         <View style={styles.segment} accessibilityRole="tablist">
           {(['patient', 'doctor', 'manager'] as const).map((r) => (
@@ -191,9 +195,10 @@ export default function LoginScreen() {
         {mode === 'code' && <Text style={font.small}>{t('login.afterCode')}</Text>}
         {error ? (
           <Text style={styles.error} accessibilityRole="alert">
-            {error}
+            {errorText(error, t('login.failed'))}
           </Text>
         ) : null}
+        </View>
 
         {demo && (demo.patientLogin || demo.doctorLogin) ? (
           <View style={styles.demoCard}>
@@ -223,15 +228,15 @@ function PrimaryButton({ title, onPress, disabled, busy }: { title: string; onPr
   const { colors } = useTheme();
   const styles = useStyles();
   return (
-    <Pressable
+    <Press
       onPress={onPress}
       disabled={disabled}
-      style={({ pressed }) => [styles.primary, disabled && styles.disabled, pressed && styles.pressed]}
+      style={[styles.primary, disabled && styles.disabled]}
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled, busy: !!busy }}
     >
-      {busy ? <ActivityIndicator color={colors.primaryText} /> : <Text style={styles.primaryText}>{title}</Text>}
-    </Pressable>
+      {busy ? <ActivityIndicator color={colors.primaryText} /> : <Text style={[styles.primaryText, disabled && styles.disabledText]}>{title}</Text>}
+    </Press>
   );
 }
 
@@ -239,31 +244,32 @@ function SecondaryButton({ title, onPress, disabled, busy }: { title: string; on
   const { colors } = useTheme();
   const styles = useStyles();
   return (
-    <Pressable
+    <Press
       onPress={onPress}
       disabled={disabled}
-      style={({ pressed }) => [styles.secondary, pressed && styles.pressed]}
+      style={styles.secondary}
       accessibilityRole="button"
       accessibilityState={{ disabled: !!disabled, busy: !!busy }}
     >
       {busy ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.secondaryText}>{title}</Text>}
-    </Pressable>
+    </Press>
   );
 }
 
-const useStyles = makeStyles(({ colors }) => StyleSheet.create({
+const useStyles = makeStyles(({ colors, elevation }) => StyleSheet.create({
   flex: { flex: 1 },
+  sheet: { backgroundColor: colors.surface, borderRadius: radius.xl, padding: space.xl, gap: space.lg, boxShadow: elevation.raised, marginTop: -space.sm },
   page: { padding: space.xl, gap: space.lg, maxWidth: 480, width: '100%', alignSelf: 'center' },
-  segment: { flexDirection: 'row', backgroundColor: colors.border, borderRadius: radius.md, padding: 3 },
+  segment: { flexDirection: 'row', backgroundColor: colors.sunken, borderRadius: radius.md, padding: 3 },
   segmentItem: { flex: 1, paddingVertical: space.sm + 2, borderRadius: radius.sm + 2, alignItems: 'center' },
-  segmentActive: { backgroundColor: colors.surface, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-  segmentText: { fontSize: 15, fontWeight: '600', color: colors.textMuted },
+  segmentActive: { backgroundColor: colors.surface, boxShadow: elevation.raised },
+  segmentText: { fontSize: 14, fontWeight: '600', color: colors.textMuted },
   segmentTextActive: { color: colors.text },
   field: { gap: space.xs + 2 },
   label: { fontSize: 14, fontWeight: '600', color: colors.text },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
   input: {
-    backgroundColor: colors.surface,
+    backgroundColor: colors.bg,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.md,
@@ -274,11 +280,13 @@ const useStyles = makeStyles(({ colors }) => StyleSheet.create({
   },
   code: { letterSpacing: 8, fontSize: 22, textAlign: 'center' },
   demoNote: { fontSize: 13, color: colors.mock, fontWeight: '600' },
-  primary: { backgroundColor: colors.primary, borderRadius: radius.md, paddingVertical: space.lg, alignItems: 'center', minHeight: 52, justifyContent: 'center' },
+  primary: { backgroundColor: colors.primary, borderRadius: 27, paddingVertical: space.lg, alignItems: 'center', minHeight: 54, boxShadow: elevation.raised, justifyContent: 'center' },
   primaryText: { color: colors.primaryText, fontSize: 17, fontWeight: '600' },
-  secondary: { borderWidth: 1, borderColor: colors.primary, borderRadius: radius.md, paddingVertical: space.md, alignItems: 'center', minHeight: 48, justifyContent: 'center' },
+  secondary: { borderWidth: 1, borderColor: colors.primary, borderRadius: 24, paddingVertical: space.md, alignItems: 'center', minHeight: 48, justifyContent: 'center' },
   secondaryText: { color: colors.primary, fontSize: 16, fontWeight: '600' },
-  disabled: { opacity: 0.45 },
+  // Неактивная: приглушённая поверхность и серый текст (AA), не похожая на активную кнопку.
+  disabled: { backgroundColor: colors.sunken, borderWidth: 1, borderColor: colors.border, boxShadow: 'none' },
+  disabledText: { color: colors.textMuted },
   pressed: { opacity: 0.8 },
   link: { alignSelf: 'center', padding: space.sm },
   linkText: { color: colors.primary, fontSize: 15, fontWeight: '500' },

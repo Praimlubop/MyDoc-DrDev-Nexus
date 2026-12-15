@@ -1,15 +1,21 @@
 import type { ReactNode } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import { Icon } from './Identity';
-import { makeStyles, space, useTheme } from './theme';
+import { Press } from './Press';
+import { makeStyles, radius, space, useTheme } from './theme';
 import { useI18n } from '../i18n';
 
-const serif = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia, serif' });
+/** Editorial-заголовок: serif крупно, как в журнале; остальной текст приложения — системный. */
 export function EditorialTitle({ children, inverse }: { children: ReactNode; inverse?: boolean }) {
-  const { colors } = useTheme();
-  return <Text accessibilityRole="header" style={{
-    color: inverse ? colors.onJourney : colors.text, fontFamily: serif, fontSize: 32, letterSpacing: -0.8,
-  }}>{children}</Text>;
+  const { colors, type } = useTheme();
+  return <Text accessibilityRole="header" style={{ ...type.display, color: inverse ? colors.onJourney : colors.text }}>{children}</Text>;
+}
+/** Лупа, нарисованная View: отдельной иконки поиска в наборе нет. */
+function SearchGlyph({ color }: { color: string }) {
+  return <View accessible={false} importantForAccessibility="no-hide-descendants" style={{ width: 22, height: 22 }}>
+    <View style={{ position: 'absolute', left: 1, top: 1, width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: color }} />
+    <View style={{ position: 'absolute', left: 13, top: 17, width: 8, height: 2, borderRadius: 1, backgroundColor: color, transform: [{ rotate: '45deg' }] }} />
+  </View>;
 }
 export function NexusThreads() {
   const { colors } = useTheme();
@@ -21,13 +27,13 @@ export function NexusThreads() {
   </View>;
 }
 export function SearchEntry({ onPress }: { onPress: () => void }) {
-  const { font } = useTheme();
+  const { font, colors } = useTheme();
   const { t } = useI18n();
   const styled = useStyles();
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styled.search, pressed && styled.pressed]}>
-    <Text style={[font.body, { flex: 1 }]}>{t('search.field')}</Text>
-    <Icon name="Далее" />
-  </Pressable>;
+  return <Press accessibilityRole="button" onPress={onPress} scale={0.985} style={styled.search}>
+    <SearchGlyph color={colors.textMuted} />
+    <Text style={[font.body, { flex: 1, color: colors.textMuted }]}>{t('search.field')}</Text>
+  </Press>;
 }
 export function WelcomePhoto() {
   return <Image accessible={false} source={require('../../assets/care/consultation.jpg')} resizeMode="cover" style={styles.photo} />;
@@ -43,23 +49,23 @@ export function CareCategories({ onChoose }: { onChoose: (index: number) => void
   const styled = useStyles();
   const labels = [t('patient.doctors'), t('patient.services'), t('patient.clinics')];
   return <View style={styles.categories}>
-    {labels.map((label, index) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
-      onPress={() => onChoose(index)} style={({ pressed }) => [styled.category, pressed && styled.pressed]}>
+    {labels.map((label, index) => <Press key={label} accessibilityRole="button" accessibilityLabel={label}
+      onPress={() => onChoose(index)} style={styled.category}>
       <Image accessible={false} source={pictures[index]} style={styles.tileImage} />
-      <Text style={font.small}>{label}</Text>
-    </Pressable>)}
+      <Text numberOfLines={2} style={[font.small, { color: styled.labelColor.color, fontWeight: '600', paddingHorizontal: space.xs, fontSize: 13, lineHeight: 17, textAlign: 'center' }]}>{label}</Text>
+    </Press>)}
   </View>;
 }
 const styles = StyleSheet.create({
   photo: { width: '100%', height: 152, borderTopLeftRadius: 48, borderTopRightRadius: 12, borderBottomLeftRadius: 12, borderBottomRightRadius: 12 },
   categories: { flexDirection: 'row', gap: space.sm },
-  tileImage: { width: '100%', height: 60, borderRadius: 9 },
+  tileImage: { width: '100%', height: 64, borderRadius: radius.md },
   threads: { position: 'absolute', right: 0, top: 0, width: 180, height: 97, overflow: 'hidden', opacity: 0.33 },
   thread: { position: 'absolute', right: -15, width: 155, height: 20, borderTopWidth: 1, borderTopLeftRadius: 45 },
   point: { position: 'absolute', width: 8, height: 8, borderRadius: 4, borderWidth: 1 },
 });
-const useStyles = makeStyles(({ colors }) => StyleSheet.create({
-  search: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: space.md, minHeight: 48, gap: space.sm },
-  category: { flex: 1, minWidth: 0, gap: space.xs, borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: space.sm },
-  pressed: { opacity: 0.75 },
+const useStyles = makeStyles(({ colors, elevation }) => ({
+  search: { flexDirection: 'row' as const, alignItems: 'center' as const, backgroundColor: colors.surface, boxShadow: elevation.raised, borderRadius: radius.pill, paddingHorizontal: space.lg, minHeight: 52, gap: space.md },
+  category: { flex: 1, minWidth: 0, gap: space.sm, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.sm, paddingBottom: space.md, boxShadow: elevation.raised },
+  labelColor: { color: colors.text },
 }));

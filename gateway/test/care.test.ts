@@ -3,7 +3,7 @@ import { createApp } from '../src/app.ts';
 import { Store } from '../src/core/store.ts';
 import { TENANTS, TenantRegistry } from '../src/core/tenants.ts';
 import { MyDocClient } from '../src/mydoc/client.ts';
-import type { EmbeddingProvider } from '../src/care/semantic.ts';
+import { SemanticSearch, type EmbeddingProvider } from '../src/care/semantic.ts';
 
 // Синтетические данные: телефоны, имена и тексты протоколов выдуманы.
 const SECRET = 'z'.repeat(32);
@@ -78,7 +78,7 @@ function fakeFetch(): typeof fetch {
 function makeApp(embeddings: EmbeddingProvider | null = null) {
   const registry = new TenantRegistry({ MYDOC_TOKEN_MD: 'test' }, TENANTS, () => new MyDocClient({ token: 'test', minIntervalMs: 0, fetchImpl: fakeFetch(), now: () => nowMs }));
   const app = createApp(
-    { SESSION_SECRET: SECRET, DEMO_MODE: '1', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: [OWNER, OTHER, DOCTOR].join(',') },
+    { SESSION_SECRET: SECRET, DEMO_MODE: '1', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: [OWNER, OTHER, DOCTOR].join(','), DEMO_PATIENT_PHONE: OWNER, DEMO_DOCTOR_PHONE: DOCTOR },
     { registry, store: new Store(), now: () => nowMs, embeddings },
   );
   const call = async (method: string, path: string, token?: string, body?: unknown) => {
@@ -91,7 +91,15 @@ function makeApp(embeddings: EmbeddingProvider | null = null) {
     const r = await app.request('/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, phone, password: 'demo-pass' }) });
     return ((await r.json()) as any).data.accessToken as string;
   };
-  return { call, login };
+  /** Синтетический демо-случай (local:demo-…): единственный протокол, чей текст может уходить в BGE-M3. */
+  const demoCase = async (recommendations: string) => {
+    const r = await app.request('/v1/auth/demo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role: 'doctor' }) });
+    const doc = ((await r.json()) as any).data.accessToken as string;
+    const created = await call('POST', '/doctor/demo-case', doc, { branchId: 2, recommendations });
+    expect(created.status).toBe(200);
+    return { doc, id: encodeURIComponent(created.json.data.id as string) };
+  };
+  return { call, login, demoCase };
 }
 
 beforeEach(() => {
@@ -252,6 +260,9 @@ describe('шаги после приёма (C-06/C-07)', () => {
     let list = (await call('GET', '/doctor/notifications?branchId=2', ctx.doc)).json.data;
     expect(list.map((n: any) => [n.id, n.title])).toEqual([[`step-booked:${lab.id}`, 'Пациент записался по вашему шагу']]);
     expect(list[0].body).toMatch(/^Пациент Один · визит 18\.01 в \d\d:\d\d$/);
+    // Структура для текста на языке интерфейса совпадает с русским текстом.
+    expect(list[0].event).toMatchObject({ type: 'step_booked', patientName: 'Пациент Один', date: '18.01' });
+    expect(list[0].event.time).toMatch(/^\d\d:\d\d$/);
     expect(JSON.stringify(list)).not.toContain(lab.title);
 
     // Запись отменили, срок прошёл — одно уведомление об отмене (не два: отмена + просрочка), срок — в тексте.
@@ -261,6 +272,7 @@ describe('шаги после приёма (C-06/C-07)', () => {
     list = (await call('GET', '/doctor/notifications?branchId=2', doc)).json.data;
     expect(list.map((n: any) => [n.id, n.title])).toEqual([[`step-lost:${lab.id}:805`, 'Запись по вашему шагу отменена']]);
     expect(list[0].body).toBe('Пациент Один · запись на 18.01. Новой записи нет, срок прошёл.');
+    expect(list[0].event).toEqual({ type: 'step_cancelled', patientName: 'Пациент Один', date: '18.01', late: true });
     // Повторный запрос не плодит дубли: тот же id.
     expect((await call('GET', '/doctor/notifications?branchId=2', doc)).json.data.map((n: any) => n.id)).toEqual([`step-lost:${lab.id}:805`]);
     // Без отмены, просто прошедший срок — прежнее уведомление о просрочке.
@@ -440,12 +452,39 @@ describe('шаги после приёма (C-06/C-07)', () => {
     const r = await call('GET', '/doctor/services/search?branchId=2&q=' + encodeURIComponent('анализ крови') + '&stepId=' + encodeURIComponent(res.json.data[0].id), doc);
     expect(r.status).toBe(200);
     expect(r.json.data.mode).toBe('lexical');
-    expect(r.json.data.fallbackReason).toMatch(/модель не подключена/);
+    // Шаг настоящего протокола: модель выключена по решению 15.12, даже если бы была подключена.
+    expect(r.json.data.fallbackReason).toBe(SemanticSearch.REAL_PROTOCOL_OFF);
     expect(r.json.data.items[0].serviceId).toBe(9419);
+    // Шаг синтетического случая без подключённой модели: причина — «модель не подключена».
+    const ctx = makeApp();
+    const d = await ctx.demoCase('ОАК через 2 недели.');
+    const ds = (await ctx.call('POST', `/doctor/protocols/${d.id}/care-steps/suggest`, d.doc)).json.data[0];
+    const rd = await ctx.call('GET', '/doctor/services/search?branchId=2&q=' + encodeURIComponent('анализ крови') + '&stepId=' + encodeURIComponent(ds.id), d.doc);
+    expect(rd.json.data.mode).toBe('lexical');
+    expect(rd.json.data.fallbackReason).toMatch(/модель не подключена/);
     expect((await call('GET', '/doctor/services/search?branchId=2&q=', doc)).status).toBe(400);
     expect((await call('GET', '/doctor/services/search?branchId=2&q=x&stepId=step:nope', doc)).status).toBe(404);
     const pat = await login('patient', OWNER);
     expect((await call('GET', '/doctor/services/search?branchId=2&q=x', pat)).status).toBe(403);
+  });
+
+  it('поиск услуги со stepId настоящего шага не вызывает модель; синтетический шаг и свободный запрос — вызывают', async () => {
+    let calls = 0;
+    const fake: EmbeddingProvider = { model: 'fake', embed: async (texts) => (calls++, texts.map(() => [1, 0, 0])) };
+    const ctx = makeApp(fake);
+    const doc = await ctx.login('doctor', DOCTOR);
+    const real = (await ctx.call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', doc)).json.data[0];
+    const q = '&q=' + encodeURIComponent('анализ крови');
+    const r = await ctx.call('GET', '/doctor/services/search?branchId=2' + q + '&stepId=' + encodeURIComponent(real.id), doc);
+    expect(r.json.data.mode).toBe('lexical');
+    expect(r.json.data.fallbackReason).toBe(SemanticSearch.REAL_PROTOCOL_OFF);
+    expect(calls).toBe(0);
+    const d = await ctx.demoCase('ОАК через 2 недели.');
+    const ds = (await ctx.call('POST', `/doctor/protocols/${d.id}/care-steps/suggest`, d.doc)).json.data[0];
+    const before = calls; // разбор синтетического случая сам сверяет шаги моделью (Semantic Agent)
+    const sem = await ctx.call('GET', '/doctor/services/search?branchId=2' + q + '&stepId=' + encodeURIComponent(ds.id), d.doc);
+    expect(sem.json.data.mode).toBe('semantic');
+    expect(calls).toBeGreaterThan(before);
   });
 
   it('свободный поиск: «УЗИ сердца» без эхокардиографии в прайсе — явное «нет услуги», УЗИ почек помечено несовместимым', async () => {
@@ -474,8 +513,14 @@ describe('шаги после приёма (C-06/C-07)', () => {
     let calls = 0;
     const fake: EmbeddingProvider = { model: 'fake', embed: async (texts) => (calls++, texts.map((x) => (/кальц/iu.test(x) ? [1, 0, 0] : /рентген/iu.test(x) ? [0, 1, 0] : [0, 0, 1]))) };
     const ctx = makeApp(fake);
-    const doc = await ctx.login('doctor', DOCTOR);
-    const steps = (await ctx.call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', doc)).json.data;
+    // Настоящий протокол: модель не вызывается ни разу, подсказки BGE-M3 нет.
+    const realDoc = await ctx.login('doctor', DOCTOR);
+    const realSteps = (await ctx.call('POST', '/doctor/protocols/mydoc:701/care-steps/suggest', realDoc)).json.data;
+    expect(calls).toBe(0);
+    expect(realSteps.find((s: any) => /кальций/u.test(s.quote)).match?.method).not.toBe('ai');
+    // Синтетический случай с тем же текстом: прежнее поведение.
+    const { doc, id } = await ctx.demoCase('Сдать кровь на кальций через неделю. ОАК через 2 недели. Рентгеновский снимок лёгких.');
+    const steps = (await ctx.call('POST', `/doctor/protocols/${id}/care-steps/suggest`, doc)).json.data;
     const ca = steps.find((s: any) => /кальций/u.test(s.quote));
     const xray = steps.find((s: any) => /снимок/u.test(s.quote));
     const lab = steps.find((s: any) => s.kind === 'lab');

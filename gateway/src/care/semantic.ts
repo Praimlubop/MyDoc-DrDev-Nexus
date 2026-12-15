@@ -194,6 +194,9 @@ export class SemanticSearch {
   constructor(private readonly deps: SemanticDeps) {}
 
   /** Можно ли звать модель для этой клиники: только тестовый стенд (синтетика) и только если провайдер подключён. */
+  /** Решение пользователя 15.12: в BGE-M3 уходят только синтетические протоколы, даже на тестовом стенде. */
+  static readonly REAL_PROTOCOL_OFF = 'Модель BGE-M3 работает только с синтетическими протоколами: настоящие протоколы во внешнюю модель не передаём. Работают правила и память.';
+
   allowed(tenant: { testStand: boolean }): string | null {
     if (!this.deps.provider) return 'Семантический поиск выключен: модель не подключена.';
     if (!tenant.testStand) return 'Семантический поиск включается только на тестовом стенде: реальные данные во внешнюю модель не передаём.';
@@ -330,7 +333,7 @@ export class SemanticSearch {
     branchId: number,
     query: string,
     services: Service[],
-    opts: { limit?: number; guard?: (s: Service) => string | null; /** сессия или врач — для лимита на пользователя */ actor?: string } = {},
+    opts: { limit?: number; guard?: (s: Service) => string | null; /** сессия или врач — для лимита на пользователя */ actor?: string; /** причина не звать модель (например, протокол не синтетический) */ off?: string | null } = {},
   ): Promise<SearchResult> {
     const limit = opts.limit ?? 8;
     // Очистка до нормализации: после перевода в нижний регистр ФИО уже не распознаётся.
@@ -353,7 +356,7 @@ export class SemanticSearch {
         reason ? { fallbackReason: reason } : {},
       );
     if (!q || services.length === 0) return lexical();
-    const off = this.allowed(tenant);
+    const off = opts.off ?? this.allowed(tenant);
     if (off) return lexical(off);
     const mine = this.actorBudget(opts.actor, estTokens([q]));
     if (mine) return lexical(mine);

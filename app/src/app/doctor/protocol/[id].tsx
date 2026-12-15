@@ -7,7 +7,6 @@ import { Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Protocol, ProtocolField, ProtocolTemplate } from '../../../../../contracts/api';
-import { ApiError } from '../../../api/client';
 import { toSections, useSaveProtocol, useTemplates, useVisitProtocol } from '../../../api/doctor';
 import { CareStepsReview } from '../../../features/doctor/CareStepsReview';
 import { ProtocolView } from '../../../ui/ProtocolView';
@@ -66,7 +65,7 @@ function draftOf(list: ProtocolTemplate[], own: Protocol | null) {
 
 function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[]; own: Protocol | null }) {
   const { colors, font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const styles = useStyles();
   const save = useSaveProtocol(id);
   const [draft] = useState(() => draftOf(list, own));
@@ -96,7 +95,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
       { onSuccess: (res) => setSavedAt(res.data.final ? null : clockHm(new Date())) },
     );
   };
-  const error = save.error instanceof ApiError ? save.error.message : save.error ? t('doctor.protocol.saveFailed') : '';
+  const error = save.error ? errorText(save.error, t('doctor.protocol.saveFailed')) : '';
   const fieldsCount = (n: number) => t(`doctor.protocol.fields.${pluralForm(n)}`, { n });
 
   return (

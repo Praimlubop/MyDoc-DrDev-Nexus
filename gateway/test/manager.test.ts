@@ -63,8 +63,10 @@ const STEPS: StoredStep[] = [
   step('I', { service: null }),
 ];
 
+let fetchCalls = 0;
 function fakeFetch(): typeof fetch {
   return async (input) => {
+    fetchCalls++;
     const url = new URL(String(input));
     const path = url.pathname.replace('/api/', '');
     const q = url.searchParams;
@@ -82,7 +84,7 @@ async function makeApp(env: Record<string, string> = {}, testStand = true) {
   const store = new Store();
   for (const s of STEPS) store.set(CARE_STEPS, s.id, s);
   const managers = JSON.stringify([{ phone: MANAGER_PHONE, tenantId: 'md', hash: await hashPassword(MANAGER_PASSWORD) }, { phone: DOCTOR_PHONE, tenantId: 'md', hash: await hashPassword(MANAGER_PASSWORD) }]);
-  const app = createApp({ SESSION_SECRET: 'x'.repeat(32), DEMO_MODE: testStand ? '1' : '0', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: `${PATIENT_PHONE},${DOCTOR_PHONE}`, MANAGER_ACCOUNTS: managers, ...env }, { registry, store, now: () => NOW });
+  const app = createApp({ SESSION_SECRET: 'x'.repeat(32), DEMO_MODE: testStand ? '1' : '0', DEMO_PASSWORD: 'demo-pass', DEMO_PHONES: `${PATIENT_PHONE},${DOCTOR_PHONE}`, MANAGER_ACCOUNTS: managers, MANAGER_REAL_DATA: '1', ...env }, { registry, store, now: () => NOW });
   const call = async (method: string, path: string, body?: unknown, token?: string) => {
     const res = await app.request(`/v1${path}`, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, json: (await res.json()) as any };
@@ -176,7 +178,9 @@ describe('Nexus Clinic Intelligence: роль manager', () => {
     expect(r.status).toBe(200);
     expect(r.json.meta.source).toBe('local');
     const d = r.json.data;
-    expect(d.contour).toEqual({ testStand: true });
+    expect(d.contour).toEqual({ testStand: true, mode: 'real' });
+    expect(d.origin).toMatchObject({ funnel: 'app', schedule: 'mydoc' });
+    expect(d.limits).toContain('app_steps_not_mis');
     expect(d.period).toMatchObject({ key: '7d', from: '2026-12-08', to: '2026-12-14' });
     // Воронка: A…I созданы 12.12; F, G не подтверждены; запись есть у A (предстоящая) и E (состоялась).
     expect(d.funnel.recommended.value).toBe(9);
@@ -231,6 +235,79 @@ describe('Nexus Clinic Intelligence: роль manager', () => {
     expect(b19.json.data.schedule.map((x: any) => x.branchId)).toEqual([19]);
     expect(b19.json.data.funnel.recommended.value).toBe(0);
     expect(b19.json.data.potential.value).toBe(0);
+  });
+});
+
+describe('Кабинет руководителя: синтетический сценарий по умолчанию', () => {
+  const synth = async (query: string) => {
+    const { call, login } = await makeApp({ MANAGER_REAL_DATA: '0' });
+    const t = (await login('manager', MANAGER_PHONE, MANAGER_PASSWORD)).json.data.accessToken as string;
+    const before = fetchCalls;
+    const r = await call('GET', `/manager/clinic-intelligence${query}`, undefined, t);
+    return { r, calls: fetchCalls - before, call, t };
+  };
+
+  it('MyDoc не вызывается, ответ помечен как синтетика, шаги шлюза не читаются', async () => {
+    const { r, calls } = await synth('?period=30d');
+    expect(r.status).toBe(200);
+    expect(calls).toBe(0);
+    expect(r.json.meta.source).toBe('mock');
+    expect(r.json.data.contour).toEqual({ testStand: true, mode: 'synthetic' });
+    expect(r.json.data.limits).toContain('synthetic_only');
+    expect(r.json.data.synthetic.kind).toBe('synthetic_scenario');
+    expect(r.json.data.branches.map((b: { branchId: number }) => b.branchId)).toEqual([101, 102, 103]);
+    // Реальные шаги из хранилища (A…I, 17000 тг потенциала) в синтетику не попадают.
+    expect(r.json.data.potential.source).toBe('mock');
+    expect(r.json.data.potential.kind).toBe('estimate_not_revenue');
+    expect(r.json.data.synthetic.lossEstimate.kind).toBe('estimate_not_revenue');
+  });
+
+  it('детерминирован, воронка монотонна, сумма по филиалам равна «Все филиалы»', async () => {
+    const a = (await synth('?period=7d')).r.json.data;
+    const b = (await synth('?period=7d')).r.json.data;
+    expect({ ...a, generatedAt: 0 }).toEqual({ ...b, generatedAt: 0 });
+    const f = a.funnel;
+    expect(f.recommended.value).toBeGreaterThan(f.confirmed.value);
+    expect(f.confirmed.value).toBeGreaterThan(f.booked.value);
+    expect(f.booked.value).toBeGreaterThan(f.attended.value);
+    expect(a.lostVisits.recovered.value).toBeLessThanOrEqual(a.lostVisits.cancelled.value + a.lostVisits.noShow.value);
+    expect(a.returning.returned.value).toBeLessThanOrEqual(a.returning.patients.value);
+    const parts = await Promise.all([101, 102, 103].map(async (id) => (await synth(`?period=7d&branchId=${id}`)).r.json.data));
+    const total = (pick: (d: any) => number) => parts.reduce((s, d) => s + pick(d), 0);
+    expect(total((d) => d.funnel.booked.value)).toBe(f.booked.value);
+    expect(total((d) => d.lostVisits.noShow.value)).toBe(a.lostVisits.noShow.value);
+    expect(total((d) => d.synthetic.lossEstimate.value)).toBe(a.synthetic.lossEstimate.value);
+    expect(a.synthetic.routes.reduce((s: number, x: any) => s + x.booked, 0)).toBe(f.booked.value);
+    expect(a.synthetic.services.reduce((s: number, x: any) => s + x.bookings, 0)).toBe(f.booked.value);
+    expect(a.synthetic.trend.days).toHaveLength(7);
+    expect(a.synthetic.trend.booked.reduce((s: number, x: number) => s + x, 0)).toBe(f.booked.value);
+    expect(a.synthetic.freeWindows).toHaveLength(7);
+    const free = a.synthetic.specialists.reduce((s: number, x: any) => s + x.freeHours, 0);
+    expect(Math.abs(free - a.schedule.reduce((s: number, x: any) => s + x.freeHours.value, 0))).toBeLessThan(0.5);
+    expect(parts[0].branchId).toBe(101);
+    expect(parts[0].schedule).toHaveLength(1);
+  });
+
+  it('периоды различаются; настоящий и чужой филиал MyDoc — 404; права прежние', async () => {
+    const d7 = (await synth('?period=7d')).r.json.data;
+    const d30 = (await synth('?period=30d')).r.json.data;
+    expect(d30.synthetic.trend.days).toHaveLength(30);
+    expect(d30.funnel.booked.value).toBeGreaterThan(d7.funnel.booked.value);
+    expect((await synth('?branchId=2')).r.status).toBe(404);
+    expect((await synth('?period=90d')).r.status).toBe(400);
+    const { call } = await makeApp({ MANAGER_REAL_DATA: '0' });
+    expect((await call('GET', '/manager/clinic-intelligence')).status).toBe(401);
+  });
+
+  it('без персональных данных; реальный режим включается только MANAGER_REAL_DATA=1', async () => {
+    const text = JSON.stringify((await synth('?period=30d')).r.json);
+    for (const bad of ['Пациентова', PATIENT_PHONE, DOCTOR_PHONE, MANAGER_PHONE, '123456789012', 'patientId', 'stepId', 'local:p1']) expect(text, bad).not.toContain(bad);
+    const { call, login } = await makeApp({ MANAGER_REAL_DATA: '0' });
+    const tok = (await login('manager', MANAGER_PHONE, MANAGER_PASSWORD)).json.data.accessToken as string;
+    expect((await call('GET', '/manager/clinic-intelligence', undefined, tok)).json.data.contour.mode).toBe('synthetic');
+    const real = await makeApp();
+    const t2 = (await real.login('manager', MANAGER_PHONE, MANAGER_PASSWORD)).json.data.accessToken as string;
+    expect((await real.call('GET', '/manager/clinic-intelligence', undefined, t2)).json.data.contour.mode).toBe('real');
   });
 });
 

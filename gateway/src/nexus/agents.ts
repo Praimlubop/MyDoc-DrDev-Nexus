@@ -96,7 +96,7 @@ const steps = (x: number) => n(x, 'шаг', 'шага', 'шагов');
 /** «для 1 шага», «для 4 шагов». */
 const stepsGen = (x: number) => n(x, 'шага', 'шагов', 'шагов');
 const q = (s: string) => `«${s}»`;
-const svcOf = (b: SuggestBoard, id: number, name: string): Service =>
+export const svcOf = (b: SuggestBoard, id: number, name: string): Service =>
   b.bookable.find((x) => x.id === id) ?? b.io.ctx.services.find((x) => x.id === id) ?? ({ id, name, branchId: 0 } as Service);
 const noSteps = (input: string): AgentResult => ({ input, did: 'Новых предложений нет — проверять нечего.', decision: 'skipped', reason: 'Все шаги протокола уже решены вами или рекомендаций для записи нет.' });
 
@@ -126,6 +126,7 @@ export const protocolAgent: NexusAgent<SuggestBoard> = {
         { label: 'Отменённое, выполненное и анамнез — не шаги, с причиной', ok: true, note: `фрагментов: ${analysis.skipped.length}` },
         { label: 'Условные назначения сохранили условие', ok: true, note: `условных шагов: ${conditional}` },
       ],
+      methods: ['rules'],
       decision: 'passed',
       reason: analysis.steps.length ? 'Рекомендации разобраны движком правил.' : 'В рекомендациях нет обследований, анализов или приёмов для записи.',
     };
@@ -155,6 +156,7 @@ export const rulesAgent: NexusAgent<SuggestBoard> = {
         { label: 'Без уточнения в тексте правила не выбирают за врача', ok: true, note: `выбор за врачом: ${ambiguous}` },
         { label: 'Только точные правила (без «похожего названия»)', ok: fuzzy === 0, ...(fuzzy ? { note: `приблизительных: ${fuzzy}` } : {}) },
       ],
+      methods: ['rules'],
       decision: ambiguous || fuzzy ? 'flagged_for_doctor' : 'passed',
       reason: ambiguous ? 'Есть шаги, где в рекомендации нет уточнения, — выбирает врач.' : 'Правила выбрали услугу или честно сообщили, что её нет.',
     };
@@ -191,6 +193,7 @@ export const memoryAgent: NexusAgent<SuggestBoard> = {
         { label: 'Услуга из памяти есть в текущем прайсе', ok: notInPrice === 0 },
         { label: 'Память не применена там, где не прошла проверки', ok: true, ...(why ? { note: why } : { note: `таких шагов: ${notApplied}` }) },
       ],
+      methods: ['memory', ...(b.proposals.some((p) => p.match?.method === 'ai') ? (['bge-m3'] as const) : [])],
       decision: unsafe || notInPrice ? 'blocked' : conflicts ? 'flagged_for_doctor' : 'passed',
       reason: learned.length ? 'Ваши прошлые решения подставлены и помечены «как вы выбирали раньше».' : 'Подходящих решений в памяти нет — работают правила.',
     };
@@ -206,7 +209,7 @@ export const semanticAgent: NexusAgent<SuggestBoard> = {
   async run(b) {
     const proposed = b.proposals.filter((p) => p.match?.method === 'ai').length;
     const input = `Цитат рекомендаций: ${b.open.length} (до ${SEMANTIC_POLICY.queryMaxChars} символов) и названия услуг прайса; данных пациента нет.`;
-    const skip = (reason: string): AgentResult => ({ input, did: 'Сверка по смыслу не выполнялась.', counts: { checked: 0, confident: 0, proposed }, decision: 'skipped', reason });
+    const skip = (reason: string): AgentResult => ({ input, did: 'Сверка по смыслу не выполнялась.', counts: { checked: 0, confident: 0, proposed }, methods: [], decision: 'skipped', reason });
     if (!b.open.length) return noSteps(input);
     if (!b.io.semantic) return skip('Модель BGE-M3 не подключена — работают правила и память.');
     if (b.io.semantic.off) return skip(b.io.semantic.off);
@@ -252,6 +255,7 @@ export const semanticAgent: NexusAgent<SuggestBoard> = {
         { label: 'Несовместимые по проверкам движка кандидаты отсеяны', ok: true, note: `отсеяно: ${incompatible}` },
         { label: 'Лимит модели соблюдён', ok: limited === 0 && !fallback, ...(limited || fallback ? { note: [limited ? `не сверено из-за лимита: ${limited}` : '', fallback ?? ''].filter(Boolean).join('; ') } : {}) },
       ],
+      methods: ['bge-m3'],
       decision: 'passed',
       reason: 'Модель только ранжирует услуги; выбор разбора она не меняет.',
     };
@@ -261,9 +265,12 @@ export const semanticAgent: NexusAgent<SuggestBoard> = {
 /* ───────────── Review Agent ───────────── */
 
 /** Чей это выбор в новом предложении разбора: exact/rules/fuzzy — правила движка (врач ещё ничего не менял). */
-const sourceOf = (method: string | undefined): 'rules' | 'memory' | 'semantic' =>
+export const sourceOf = (method: string | undefined): 'rules' | 'memory' | 'semantic' =>
   method === 'learned' ? 'memory' : method === 'ai' ? 'semantic' : 'rules';
 const SOURCE_RU = { rules: 'правила', memory: 'ваша память', semantic: 'поиск по смыслу' } as const;
+
+/** Режим Review: с BGE-M3 или только правила против памяти (модель недоступна, выключена или протокол не синтетический). */
+export const REVIEW_MODE = { full: 'rules_memory_semantic', noSemantic: 'rules_memory' } as const;
 
 export const reviewAgent: NexusAgent<SuggestBoard> = {
   id: 'review',
@@ -272,6 +279,7 @@ export const reviewAgent: NexusAgent<SuggestBoard> = {
   run(b) {
     const input = `Мнений об услуге: правила ${b.open.length}, память ${b.lookups.filter((l) => l.suggestion || l.conflict?.length).length}, смысл ${b.semantic.filter(Boolean).length}.`;
     if (!b.fresh.length) return noSteps(input);
+    const hasSemantic = b.semantic.some(Boolean);
     const flags: NexusStepFlag[] = [];
     let compared = 0, agreed = 0, consistent = 0, disagreements = 0, ambiguous = 0, single = 0;
     b.fresh.forEach((st, i) => {
@@ -346,6 +354,8 @@ export const reviewAgent: NexusAgent<SuggestBoard> = {
         { label: 'Неоднозначное — на решение врача', ok: true, note: `шагов: ${ambiguous}` },
         { label: 'Выбор разбора не изменён', ok: true },
       ],
+      methods: hasSemantic ? ['rules', 'memory', 'bge-m3'] : ['rules', 'memory'],
+      mode: hasSemantic ? REVIEW_MODE.full : REVIEW_MODE.noSemantic,
       decision: flags.length ? 'flagged_for_doctor' : 'passed',
       reason: flags.length ? 'Есть шаги, где методы разошлись или не уверены, — нужен ваш взгляд.' : compared ? 'Правила, память и смысл согласны.' : 'Сверять было не с чем: работало одно мнение (правила).',
       flags,
@@ -413,6 +423,7 @@ export const safetyAgent: NexusAgent<SuggestBoard> = {
         { label: 'Лишних уточнений в названии услуги нет', ok: strict === 0, ...(strict ? { note: `шагов: ${strict}` } : {}) },
         { label: 'Медицинские условия решает врач, бытовые — пациент', ok: true, note: `медицинских: ${clinical}, бытовых: ${everyday}` },
       ],
+      methods: ['safety'],
       decision: proposalBlocked ? 'blocked' : flags.length ? 'flagged_for_doctor' : 'passed',
       reason: proposalBlocked
         ? 'Предложенная услуга не прошла защитную проверку — нужен ваш выбор.'
@@ -468,6 +479,7 @@ export const continuityAgent: NexusAgent<SuggestBoard> = {
         { label: 'Условные шаги не задерживают другие', ok: true, note: `условных: ${conditional}` },
         { label: 'Nexus Radar (потерянные визиты)', ok: true, note: 'включится после подтверждения: отмена или неявка без новой записи снова откроет шаг' },
       ],
+      methods: ['rules'],
       decision: orderIssues ? 'flagged_for_doctor' : 'passed',
       reason: orderIssues ? 'Срок шага не оставляет времени на предшествующие шаги.' : links ? 'Порядок шагов из протокола сохранён, сроки не мешают ему.' : 'Зависимостей между шагами в тексте нет.',
       flags,
@@ -500,6 +512,7 @@ export const schedulingAgent: NexusAgent<SuggestBoard> = {
         { label: 'Шаги с условием не планируются автоматически', ok: true, note: `таких: ${conditional}` },
         { label: 'Без услуги онлайн-записи — через администратора', ok: true, note: `без услуги: ${noService}, вне онлайн-записи: ${offline}` },
       ],
+      methods: ['rules'],
       decision: 'passed',
       reason: 'Только сообщает о возможности: запись делает сам пациент, назначения не меняются.',
     };
@@ -569,6 +582,7 @@ export const qualityAgent: NexusAgent<SuggestBoard> = {
       did: `Проверено шагов: ${b.fresh.length}; нарушений: ${hard + quoteDrift + unexplained}.`,
       counts: { checked: b.fresh.length, violations: hard + quoteDrift + unexplained, ambiguous },
       checks,
+      methods: ['rules'],
       decision: worst([...flags.map((f): NexusDecision => f.decision), 'passed']),
       reason: hard ? 'Есть шаги, которые нельзя отправлять без вашего решения.' : flags.length ? 'Есть шаги для вашей проверки.' : 'Каждый шаг с цитатой, услугой или честным «нет услуги»; лечения Nexus не предлагает.',
       flags,

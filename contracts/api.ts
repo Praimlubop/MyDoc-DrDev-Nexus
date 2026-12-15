@@ -625,6 +625,13 @@ export type NexusAgentId = 'protocol' | 'rules' | 'memory' | 'semantic' | 'revie
 /** passed — проверки пройдены; flagged_for_doctor — нужно решение врача; blocked — вариант не пройдёт без явного решения врача; skipped — агент не работал (причина в reason). */
 export type NexusDecision = 'passed' | 'flagged_for_doctor' | 'blocked' | 'skipped';
 
+/**
+ * Чем получен результат проверки (для честной подписи в интерфейсе):
+ * rules — детерминированные правила движка; memory — память выбора врача; bge-m3 — модель смыслового поиска
+ * (только синтетические протоколы); safety — медицинская валидация (защитные проверки совместимости и условий).
+ */
+export type NexusMethod = 'rules' | 'memory' | 'bge-m3' | 'safety';
+
 /** Что фактически сделал один агент. Тексты — по-русски, без персональных данных: только счётчики, названия услуг и причины. */
 export interface NexusAgentRun {
   id: NexusAgentId;
@@ -640,6 +647,10 @@ export interface NexusAgentRun {
   checks: Array<{ label: string; ok: boolean; note?: string }>;
   decision: NexusDecision;
   reason: string;
+  /** Какие методы фактически отработали у агента (в порядке значимости). Нет поля — старая трасса. */
+  methods?: NexusMethod[];
+  /** Режим Review: 'rules_memory' (правила против памяти, модель не работала) или 'rules_memory_semantic'. */
+  mode?: string;
   /** Время работы агента, мс (в Cloudflare Workers таймеры огрублены: у быстрых агентов бывает 0). */
   ms: number;
 }
@@ -652,7 +663,37 @@ export interface NexusStepFlag {
   decision: 'flagged_for_doctor' | 'blocked';
   reason: string;
   /** Мнения разных методов об услуге — чтобы врач видел оба варианта. */
-  variants?: Array<{ source: 'rules' | 'memory' | 'semantic' | 'proposal'; serviceId: number; serviceName: string; score?: number }>;
+  variants?: Array<{
+    source: 'rules' | 'memory' | 'semantic' | 'proposal';
+    serviceId: number;
+    serviceName: string;
+    score?: number;
+    /** Вердикт Safety, который оркестратор запросил для этого варианта при расхождении методов (нет поля — не запрашивался). */
+    safe?: boolean;
+    /** Почему вариант не прошёл проверку (если safe === false). */
+    safetyNote?: string;
+  }>;
+  /** Короткое «почему так» по фактическим данным шага: метод, совпадение, проверки. Без выдуманных причин. */
+  explain?: string;
+  /** Куда оркестратор направил флаг: нужно решение врача (медицинское условие или несовместимый вариант). */
+  route?: 'doctor_decision';
+  /** Метод, которым получен флаг. */
+  method?: NexusMethod;
+}
+
+/** Решение самого оркестратора по результатам агентов: что увидел, что сделал, почему. */
+export interface NexusOrchestratorDecision {
+  /** Короткий код правила: 'review-safety' | 'semantic-unavailable' | 'clinical-route' | 'all-unsafe'. */
+  code: 'review-safety' | 'semantic-unavailable' | 'clinical-route' | 'all-unsafe';
+  /** Результаты каких агентов были основанием. */
+  from: NexusAgentId[];
+  /** Какого агента или проверку оркестратор запустил или перенастроил (если запускал). */
+  action: string;
+  saw: string;
+  did: string;
+  why: string;
+  stepId?: string;
+  stepTitle?: string;
 }
 
 export interface NexusTrace {
@@ -662,6 +703,8 @@ export interface NexusTrace {
   totalMs: number;
   agents: NexusAgentRun[];
   flags: NexusStepFlag[];
+  /** Решения оркестратора по результатам агентов. Нет поля — старая трасса. */
+  orchestrator?: { decisions: NexusOrchestratorDecision[] };
   summary: {
     agents: number;
     ran: number;
@@ -748,6 +791,22 @@ export interface AppNotification {
   read: boolean;
   /** Внутренняя ссылка: mydoc://appointment/123 */
   link?: string;
+  /**
+   * Структура события для текста на языке интерфейса (title/body шлюз пишет по-русски).
+   * Есть только у уведомлений врача, которые собирает шлюз; клиент без него показывает title/body как есть.
+   */
+  event?: AppNotificationEvent;
+}
+
+export interface AppNotificationEvent {
+  type: 'step_cancelled' | 'step_no_show' | 'step_condition' | 'step_booked' | 'step_overdue' | 'draft_unsigned';
+  patientName: string;
+  /** ДД.ММ: дата записи, срока или черновика. */
+  date?: string;
+  /** ЧЧ:ММ — время визита (step_booked). */
+  time?: HHMM;
+  /** Срок шага уже прошёл (step_cancelled, step_no_show). */
+  late?: boolean;
 }
 
 /* ───────────────────────── Маршруты шлюза ───────────────────────── */
@@ -931,7 +990,7 @@ export interface ClinicIntelMetric {
 /** Агрегаты клиники для руководителя. Ни ФИО, ни телефонов, ни ИИН, ни номеров пациентов, записей и шагов. */
 export interface ClinicIntelligence {
   /** Контур: кабинет руководителя работает только на тестовом стенде MyDoc с синтетическими данными. */
-  contour: { testStand: true };
+  contour: { testStand: true; /** synthetic — вымышленные агрегаты (по умолчанию); real — расчёт по MyDoc и шагам шлюза (MANAGER_REAL_DATA=1). */ mode?: 'synthetic' | 'real' };
   clinic: { tenantId: string; name: string };
   branches: Array<{ branchId: number; name: string }>;
   /** Выбранный филиал; null — все филиалы клиники. */
@@ -958,6 +1017,44 @@ export interface ClinicIntelligence {
     freeHours: ClinicIntelMetric | null;
     loadPct: ClinicIntelMetric | null;
   }>;
-  /** Ограничения расчёта: schedule_unavailable, journal_truncated. */
+  /** Ограничения расчёта: schedule_unavailable, journal_truncated, app_steps_not_mis; в синтетике — synthetic_only. */
   limits: string[];
+  /** Только mode=real: происхождение разделов. app — шаги и протоколы, созданные в приложении (не эквивалентны исходным данным МИС); mydoc — чтение MyDoc. */
+  origin?: { funnel: 'app'; lostVisits: 'app'; openSteps: 'app'; returning: 'app'; potential: 'app'; schedule: 'mydoc' };
+  /** Только mode=synthetic: расширенные вымышленные показатели управленческого кабинета. */
+  synthetic?: ClinicIntelSynthetic;
+}
+
+/** Ключи специальностей и услуг синтетического сценария; подписи — в словарях приложения (mgr.spec.*, mgr.svc.*). */
+export type ClinicIntelSpecialty = 'therapist' | 'cardio' | 'neuro' | 'ent' | 'ultrasound' | 'lab';
+export type ClinicIntelService = 'first_visit' | 'followup' | 'ecg' | 'uzi' | 'blood_panel' | 'mri';
+
+/**
+ * Синтетический сценарий руководителя: всё вымышлено, детерминировано по периоду и филиалу, MyDoc не вызывается.
+ * Прогнозы и потенциальные потери — оценка, не выручка. Сумма по филиалам равна показателю «Все филиалы».
+ */
+export interface ClinicIntelSynthetic {
+  kind: 'synthetic_scenario';
+  /** Динамика по дням периода. */
+  trend: { days: ISODate[]; booked: number[]; attended: number[]; lost: number[]; recovered: number[] };
+  /** Итоги предыдущего периода такой же длины — база для процентов изменения. */
+  previous: { booked: number; attended: number; lost: number; recovered: number };
+  /** Маршруты по видам шагов: воронка внутри каждого. */
+  routes: Array<{ kind: 'diagnostic' | 'followup' | 'procedure' | 'consult'; recommended: number; confirmed: number; booked: number; attended: number }>;
+  /** Сравнение филиалов (при выборе одного филиала — одна строка). */
+  branchCompare: Array<{ branchId: number; name: string; booked: number; attended: number; lost: number; recovered: number; attendedPct: number; loadPct: number; freeHours: number }>;
+  /** Загрузка специалистов по специальностям на 7 дней вперёд. */
+  specialists: Array<{ specialty: ClinicIntelSpecialty; doctors: number; capacityHours: number; bookedHours: number; freeHours: number; loadPct: number }>;
+  /** Свободные окна по дням на 7 дней вперёд (окно — 30 минут). */
+  freeWindows: Array<{ day: ISODate; windows: number; hours: number }>;
+  /** Востребованность услуг за период. */
+  services: Array<{ service: ClinicIntelService; bookings: number; sharePct: number; trendPct: number; price: number }>;
+  /** Эффективность сопровождения: напоминания и сроки записи. */
+  care: { remindersSent: number; remindersToBooking: number; avgDaysToBook: number; closedStepsPct: number };
+  /** Потенциальные потери по причинам, тенге: оценка по прайсу, не выручка. */
+  lossEstimate: { value: number; currency: 'KZT'; kind: 'estimate_not_revenue'; byReason: { cancelled: number; noShow: number; overdue: number } };
+  /** Эффект Nexus: пациенты с сопровождением и без него. Наблюдательное сравнение, не доказательство причины. */
+  nexusEffect: { withCare: { patients: number; attendedPct: number }; withoutCare: { patients: number; attendedPct: number }; liftPp: number; recoveredVisits: number; method: 'cohort_comparison_illustrative' };
+  /** Качество обслуживания. */
+  quality: { avgWaitMin: number; onTimeStartPct: number; ratingAvg: number; ratingCount: number };
 }

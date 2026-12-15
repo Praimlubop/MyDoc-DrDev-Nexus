@@ -1,6 +1,7 @@
 import { ChoiceChip } from '../../ui/Controls';
 import { useHealth } from '../../api/auth';
 import { Icon } from '../../ui/Identity';
+import { Press } from '../../ui/Press';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -113,15 +114,15 @@ function Booking({ branchId, clinicSource, initialServiceId, initialDoctorId, pl
           </Pressable>}
           {!results.length && <Empty text={available.length ? t('booking.tryOther') : t('booking.noOnline')} />}
           {results.map(item => (
-            <Pressable key={item.id} accessibilityRole="button" onPress={() => setChosenServiceId(item.id)}
-              style={({ pressed }) => [styles.card, pressed && styles.pressed]}>
+            <Press key={item.id} accessibilityRole="button" onPress={() => setChosenServiceId(item.id)}
+              style={styles.card}>
               <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center' }}>
                 <Text style={{ ...font.h2, flex: 1 }}>{item.name}</Text>
                 <Icon name="Далее" />
               </View>
               <Text style={font.body}>{priceLabel(item, undefined, locale)} · {t('common.minutes', { n: item.durationMin })}</Text>
               {!!item.firstDate && <View style={styles.next}><Text style={styles.action}>{t('booking.nearest', { day: dayLabelL(item.firstDate, locale) })}</Text></View>}
-            </Pressable>
+            </Press>
           ))}
         </>
       ) : doctor ? <Schedule sources={sources} service={service} doctor={doctor} plan={plan} /> : <Doctors sources={sources} service={service} choose={setDoctor} preferredId={initialDoctorId} />}
@@ -129,14 +130,14 @@ function Booking({ branchId, clinicSource, initialServiceId, initialDoctorId, pl
   );
 }
 
-const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
+const useStyles = makeStyles(({ colors, font, elevation }) => StyleSheet.create({
   page: { flex: 1 },
-  branch: { margin: space.lg, paddingLeft: space.md, borderLeftWidth: 4, gap: space.xs },
+  branch: { margin: space.lg, paddingLeft: space.md, borderLeftWidth: 3, borderRadius: 2, gap: space.xs },
   list: { paddingHorizontal: space.lg, paddingBottom: space.xl, gap: space.md },
   change: { minHeight: 48, gap: space.xs, justifyContent: 'center' },
   action: { ...font.small, fontWeight: '600', color: colors.primary },
-  input: { ...font.body, minHeight: 50, backgroundColor: colors.surface, borderRadius: radius.md, padding: space.md },
+  input: { ...font.body, minHeight: 52, backgroundColor: colors.surface, borderRadius: radius.md, padding: space.md, boxShadow: elevation.flat },
   next: { backgroundColor: colors.tint, padding: space.sm, borderRadius: radius.md, alignSelf: 'flex-start' },
-  card: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.sm },
+  card: { boxShadow: elevation.raised, backgroundColor: colors.surface, borderRadius: radius.lg, padding: space.lg, gap: space.sm },
   pressed: { opacity: 0.75 },
 }));

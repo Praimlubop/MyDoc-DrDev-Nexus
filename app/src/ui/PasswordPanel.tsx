@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Text } from 'react-native';
 import type { SetPasswordRequest } from '../../../contracts/api';
-import { api, ApiError } from '../api/client';
+import { api } from '../api/client';
 import { Button, Card, ChoiceChip, Field } from './Controls';
 import { useTheme } from './theme';
 import { passwordHint } from '../features/auth/password';
@@ -10,7 +10,7 @@ import { useI18n } from '../i18n';
 
 export function PasswordPanel({ otp, hasPassword }: { otp: boolean; hasPassword?: boolean }) {
   const { colors, font } = useTheme();
-  const { t } = useI18n();
+  const { t, errorText } = useI18n();
   const cache = useQueryClient();
   const lock = useRef(false);
   const [state, setState] = useState<'closed' | 'editing' | 'saving' | 'saved'>('closed');
@@ -36,7 +36,7 @@ export function PasswordPanel({ otp, hasPassword }: { otp: boolean; hasPassword?
       clear(); setState('saved');
       void cache.invalidateQueries({ queryKey: ['me'] });
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t('password.failed'));
+      setError(errorText(e, t('password.failed')));
       setState('editing');
     } finally { lock.current = false; }
   }

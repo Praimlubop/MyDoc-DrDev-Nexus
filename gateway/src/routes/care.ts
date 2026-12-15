@@ -319,7 +319,7 @@ export function careRoutes(deps: CareDeps) {
    *    с порогом, отрывом от второго варианта и строгой проверкой уточнений. Иначе — только варианты для выбора врачом.
    * Всё это — предложение: шаг уходит пациенту только после подтверждения врачом.
    */
-  const enrich = async (d: StepDraft, tenant: Tenant, branchId: number, services: Service[], actor: MemoryActor) => {
+  const enrich = async (d: StepDraft, tenant: Tenant, branchId: number, services: Service[], actor: MemoryActor, synthetic: boolean) => {
     const bookable = services.filter((x) => x.online !== false);
     const memKey = memoryKey(d.kind, d.concept, d.quote);
     const out: StepDraft & { engineServiceId: number | null; memKey: string } = { ...d, engineServiceId: d.match?.serviceId ?? null, memKey };
@@ -345,7 +345,7 @@ export function careRoutes(deps: CareDeps) {
       return out;
     }
     const engineRefusedAmbiguity = !d.match && (d.alternatives?.length ?? 0) > 1;
-    if (d.match || engineRefusedAmbiguity || !deps.semantic || deps.semantic.allowed(tenant.config)) return out;
+    if (d.match || engineRefusedAmbiguity || !synthetic || !deps.semantic || deps.semantic.allowed(tenant.config)) return out;
     const res = await deps.semantic.search(tenant.config, branchId, d.quote, bookable, { limit: 5, actor: actor.sandbox ?? `${actor.tenantId}:${actor.doctorId}`, guard: (svc) => serviceGuard(d.quote, svc, false) });
     if (res.mode !== 'semantic') return out;
     // Вид распознан, а услуги такого вида нет — модель только перечисляет варианты, сама не предлагает.
@@ -398,7 +398,7 @@ export function careRoutes(deps: CareDeps) {
         ctx: { date: protocolDate, title: protocol.title, specialty, services },
         isDecided: (d) => decided.some((x) => same(d, x)),
         decided: decided.map(publicStep),
-        enrich: (d) => enrich(d, tenant, protocol.branchId, services, actor),
+        enrich: (d) => enrich(d, tenant, protocol.branchId, services, actor, isDemoProtocolId(protocol.id)),
         memory: (d) =>
           lookupMemory(store, actor, memoryKey(d.kind, d.concept, d.quote), bookable, (svc) => serviceGuard(d.quote, svc, false), now(), {
             quote: d.quote,
@@ -415,7 +415,7 @@ export function careRoutes(deps: CareDeps) {
         // Независимая сверка по смыслу — отдельным лимитом, чтобы не занимать лимит поиска врача в «Другой услуге».
         semantic: deps.semantic
           ? {
-              off: deps.semantic.allowed(tenant.config),
+              off: isDemoProtocolId(protocol.id) ? deps.semantic.allowed(tenant.config) : SemanticSearch.REAL_PROTOCOL_OFF,
               search: (quote, guard) =>
                 deps.semantic!.search(tenant.config, protocol.branchId, quote, bookable, { limit: 5, guard, actor: `nexus:${actor.sandbox ?? `${actor.tenantId}:${actor.doctorId}`}` }),
             }
@@ -656,10 +656,12 @@ export function careRoutes(deps: CareDeps) {
     const { doctor, tenant } = doctorInBranch(s, branchId);
     const stepId = c.req.query('stepId');
     let quote: string | null = null;
+    let synthetic = false;
     if (stepId) {
       const st = store.get<StoredStep>(CARE_STEPS, stepId);
       if (!st || st.tenantId !== tenant.config.id || st.doctorId !== doctor.userId || st.branchId !== branchId) throw notFound('Шаг не найден.');
       quote = st.manual ? null : st.quote;
+      synthetic = isDemoProtocolId(st.protocolId);
     }
     const services = (await branchServices(tenant, branchId)).filter((x) => x.online !== false);
     // Проверки движка — и для цитаты шага, и для свободного запроса: «УЗИ сердца» не должен выдать «УЗИ почек» первым.
@@ -669,7 +671,7 @@ export function careRoutes(deps: CareDeps) {
       serviceGuard(text, svc, false) ?? (concept && !concept.service.test(normalize(svc.name)) ? `другое исследование (нужно: ${concept.title.toLowerCase()}).` : null);
     const missing = concept && !services.some((x) => concept.service.test(normalize(x.name))) ? concept.title : null;
     // Без модели тот же поиск работает по словам и честно говорит почему.
-    const res = await (deps.semantic ?? new SemanticSearch({ store, provider: null, now })).search(tenant.config, branchId, q, services, { limit: 8, guard, actor: s.sid });
+    const res = await (deps.semantic ?? new SemanticSearch({ store, provider: null, now })).search(tenant.config, branchId, q, services, { limit: 8, guard, actor: s.sid, off: stepId && !synthetic ? SemanticSearch.REAL_PROTOCOL_OFF : null });
     // Услуги, которые движок узнаёт как то же исследование, — первыми, даже если по словам не похожи («УЗИ сердца» → «ЭхоКГ»).
     const same = concept ? services.filter((x) => concept.service.test(normalize(x.name)) && !guard(x)) : [];
     const ranked = [
@@ -787,6 +789,7 @@ export function careRoutes(deps: CareDeps) {
       if (lost && !step.condition) {
         list.push({
           id: `step-lost:${step.id}:${lost.rowId}`, kind: 'care_step',
+          event: { type: lost.kind === 'cancelled' ? 'step_cancelled' : 'step_no_show', patientName: await nameOf(step.patientId), date: ddmm(lost.day), late: live.status === 'overdue' },
           title: lost.kind === 'cancelled' ? 'Запись по вашему шагу отменена' : 'Пациент не пришёл по вашему шагу',
           body: `${await nameOf(step.patientId)} · запись на ${ddmm(lost.day)}. Новой записи нет${live.status === 'overdue' ? ', срок прошёл' : ''}.`,
           createdAt: new Date(Math.min(now(), Date.parse(`${lost.day}T00:00:00Z`) - ALMATY_OFFSET_SEC * 1000)).toISOString(), read: false, link: 'mydoc://doctor/care',
@@ -794,6 +797,7 @@ export function careRoutes(deps: CareDeps) {
       } else if (step.condition && step.conditionReport?.status === 'pending' && live.status === 'confirmed') {
         list.push({
           id: `step-condition:${step.id}:${step.conditionReport.at}`, kind: 'care_step', title: 'Пациент сообщает: условие шага наступило',
+          event: { type: 'step_condition', patientName: await nameOf(step.patientId) },
           body: `${await nameOf(step.patientId)} · решите, снять ли условие. Пока условие не снято, запись по шагу закрыта.`,
           createdAt: step.conditionReport.at, read: false, link: 'mydoc://doctor/care',
         });
@@ -802,12 +806,14 @@ export function careRoutes(deps: CareDeps) {
         const mm = String(Math.floor((row.timefrom % 3600) / 60)).padStart(2, '0');
         list.push({
           id: `step-booked:${step.id}`, kind: 'care_step', title: 'Пациент записался по вашему шагу',
+          event: { type: 'step_booked', patientName: await nameOf(step.patientId), date: ddmm(dayTsToISO(row.day)), time: `${hh}:${mm}` },
           body: `${await nameOf(step.patientId)} · визит ${ddmm(dayTsToISO(row.day))} в ${hh}:${mm}`,
           createdAt: new Date((row.dateadd || Math.floor(now() / 1000)) * 1000).toISOString(), read: false, link: 'mydoc://doctor/care',
         });
       } else if (live.status === 'overdue' && !step.condition && step.dueTo) {
         list.push({
           id: `step-overdue:${step.id}`, kind: 'care_step', title: 'Шаг пациента просрочен без записи',
+          event: { type: 'step_overdue', patientName: await nameOf(step.patientId), date: ddmm(step.dueTo) },
           body: `${await nameOf(step.patientId)} · срок до ${ddmm(step.dueTo)}`,
           createdAt: new Date(Date.parse(step.dueTo) + 86400_000 - ALMATY_OFFSET_SEC * 1000).toISOString(), read: false, link: 'mydoc://doctor/care',
         });
@@ -817,6 +823,7 @@ export function careRoutes(deps: CareDeps) {
       if (p.tenantId !== tenant.config.id || p.branchId !== branchId || p.doctorId !== doctor.userId || p.final) continue;
       list.push({
         id: `draft:${p.id}`, kind: 'system', title: 'Протокол не подписан',
+        event: { type: 'draft_unsigned', patientName: await nameOf(p.patientId), date: ddmm(p.updatedAt) },
         body: `${await nameOf(p.patientId)} · черновик от ${ddmm(p.updatedAt)}. Пациент увидит протокол после подписи.`,
         createdAt: p.updatedAt, read: false, link: p.appointmentId ? `mydoc://doctor/protocol/${p.appointmentId}` : 'mydoc://doctor',
       });
