@@ -16,7 +16,6 @@ import { selectionAsync } from 'expo-haptics';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Keyboard, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon, useReducedMotion, type IconName } from './Identity';
@@ -95,51 +94,10 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
     x.value = reduced ? withTiming(index * cell, { duration: 0 }) : withSpring(index * cell, SPRING);
   }, [index, cell, reduced, hover, x]);
 
-  const indexAt = (px: number) => Math.max(0, Math.min(items.length - 1, Math.floor((px - INSET) / (cell || 1))));
   const tick = () => {
     if (!reduced) void selectionAsync().catch(() => {});
   };
 
-  const pan = usePanGesture({
-    // Только горизонтальное движение: вертикальный свайп по панели не перехватываем.
-    activeOffsetX: [-8, 8],
-    failOffsetY: [-14, 14],
-    runOnJS: true,
-    onActivate: (e) => {
-      last.current = { x: e.x, t: Date.now(), idx: indexAt(e.x), dragging: true };
-      if (!reduced) lift.value = withSpring(1.06, SPRING);
-    },
-    onUpdate: (e) => {
-      if (!cell) return;
-      const target = Math.max(0, Math.min(width - INSET * 2 - cell, e.x - INSET - cell / 2));
-      x.value = target;
-      if (!reduced) {
-        const now = Date.now();
-        const v = Math.abs(e.x - last.current.x) / Math.max(1, now - last.current.t); // точек в мс
-        stretch.value = withTiming(1 + Math.min(0.28, v * 0.22), { duration: 60 });
-        last.current.x = e.x;
-        last.current.t = now;
-      }
-      const idx = indexAt(e.x);
-      if (idx !== last.current.idx) {
-        last.current.idx = idx;
-        tick();
-      }
-      setHover(idx);
-    },
-    onFinalize: () => {
-      // Обычное нажатие тоже завершает жест, хотя перетаскивания не было: тогда раздел выбирает onPress.
-      // Без этой проверки жест возвращал прежний раздел, и кнопка «дёргалась», не переключаясь.
-      if (!last.current.dragging) return;
-      last.current.dragging = false;
-      const idx = last.current.idx;
-      stretch.value = reduced ? 1 : withSpring(1, SPRING);
-      lift.value = reduced ? 1 : withSpring(1, SPRING);
-      if (cell) x.value = reduced ? idx * cell : withSpring(idx * cell, SPRING);
-      setHover(null);
-      if (items[idx] && items[idx].key !== active) onSelect(items[idx].key);
-    },
-  });
 
   const indicator = useAnimatedStyle(() => ({
     // Растяжение по ходу движения с сохранением «объёма»: шире — значит чуть ниже.
@@ -199,15 +157,16 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
   return (
     <Animated.View pointerEvents={keyboard ? 'none' : 'box-none'}
       style={[styles.dock, { bottom: Math.max(bottom, 10) + 6 }, hideStyle]}>
-      <GestureDetector gesture={pan}>
+      {/* Перетаскивание по панели отключено 15.12: на телефонах оно мешало обычным нажатиям. Раздел выбирается только нажатием. */}
+      <>
         {glass ? (
-          <GlassView style={shell} glassEffectStyle="regular" tintColor={alpha(colors.surface, 0.35)} isInteractive>
+          <GlassView style={shell} glassEffectStyle="regular" tintColor={alpha(colors.surface, 0.35)}>
             {content}
           </GlassView>
         ) : (
           <View style={shell}>{content}</View>
         )}
-      </GestureDetector>
+      </>
     </Animated.View>
   );
 }
