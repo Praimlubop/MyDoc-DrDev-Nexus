@@ -77,7 +77,7 @@ export default function LoginScreen() {
               accessibilityRole="tab"
               accessibilityState={{ selected: role === r }}
             >
-              <Text style={[styles.segmentText, role === r && styles.segmentTextActive]}>{r === 'patient' ? t('login.patient') : r === 'doctor' ? t('login.doctor') : t('login.manager')}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.segmentText, role === r && styles.segmentTextActive]}>{r === 'patient' ? t('login.patient') : r === 'doctor' ? t('login.doctor') : t('login.manager')}</Text>
             </Pressable>
           ))}
         </View>
