@@ -47,7 +47,7 @@ export class TenantRegistry {
     for (const config of configs) {
       const token = env[config.tokenEnv];
       if (!token) continue; // клиника без токена просто не подключена
-      const client = clientFactory ? clientFactory(token) : new MyDocClient({ token, minIntervalMs });
+      const client = clientFactory ? clientFactory(token) : new MyDocClient({ token, minIntervalMs, maxConcurrent: Number(env.MYDOC_MAX_CONCURRENT ?? 1) });
       this.tenants.set(config.id, { config, client });
     }
   }

@@ -65,6 +65,11 @@ export interface MyDocClientOptions {
   /** Минимальный интервал между запросами, мс. */
   minIntervalMs?: number;
   timeoutMs?: number;
+  /**
+   * Сколько запросов к MyDoc может ждать ответа одновременно. Частота не меняется: старты
+   * по-прежнему разнесены на minIntervalMs. 1 — строго по очереди (старое поведение).
+   */
+  maxConcurrent?: number;
   fetchImpl?: typeof fetch;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -82,15 +87,22 @@ export class MyDocClient {
   private readonly sleep: (ms: number) => Promise<void>;
   private queue: Promise<unknown> = Promise.resolve();
   private lastRequestAt = Number.NEGATIVE_INFINITY;
+  private readonly maxConcurrent: number;
+  private active = 0;
+  private readonly waiting: Array<() => void> = [];
+  /** Одинаковые GET, которые уже ждут ответа: второй запрос получает тот же ответ, в MyDoc не уходит. */
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  private generation = 0;
   private readonly cache = new Map<string, { expires: number; value: unknown }>();
   /** Счётчики для /v1/health и отчёта о нагрузке. */
-  readonly stats = { requests: 0, cacheHits: 0, errors: 0, lastLatencyMs: 0, lastOkAt: 0 };
+  readonly stats = { requests: 0, cacheHits: 0, deduped: 0, errors: 0, lastLatencyMs: 0, lastOkAt: 0 };
 
   constructor(opts: MyDocClientOptions) {
     this.baseUrl = (opts.baseUrl ?? 'https://api.my-doc.kz/api').replace(/\/$/, '');
     this.token = opts.token;
     this.minIntervalMs = opts.minIntervalMs ?? 2000;
     this.timeoutMs = opts.timeoutMs ?? 15000;
+    this.maxConcurrent = Math.max(1, Math.floor(opts.maxConcurrent ?? 1));
     // В Workers глобальный fetch нельзя вызывать как метод чужого объекта («Illegal invocation») — оборачиваем.
     this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
     this.now = opts.now ?? Date.now;
@@ -107,9 +119,24 @@ export class MyDocClient {
         return hit.value as MyDocEnvelope<T>;
       }
     }
-    const res = await this.request<T>('GET', url);
-    if (ttlMs > 0) this.cache.set(url, { expires: this.now() + ttlMs, value: res });
-    return res;
+    // Права уже проверены маршрутом: одинаковый адрес значит тот же пациент и тот же фильтр.
+    const same = this.inflight.get(url);
+    if (same) {
+      this.stats.deduped++;
+      return same as Promise<MyDocEnvelope<T>>;
+    }
+    const gen = this.generation;
+    const p = this.request<T>('GET', url).then((res) => {
+      // Ответ, начатый до записи, в кэш не кладём: он мог устареть.
+      if (ttlMs > 0 && gen === this.generation) this.cache.set(url, { expires: this.now() + ttlMs, value: res });
+      return res;
+    });
+    this.inflight.set(url, p);
+    p.then(
+      () => this.inflight.get(url) === p && this.inflight.delete(url),
+      () => this.inflight.get(url) === p && this.inflight.delete(url),
+    );
+    return p;
   }
 
   /** Все страницы курсорного списка. Ограничение maxPages защищает от лавины запросов. */
@@ -142,6 +169,10 @@ export class MyDocClient {
 
   /** После записи сбрасываем кэш слотов и услуг (у них меняется число окон). */
   invalidate(prefix?: string): void {
+    this.generation++;
+    // После записи новые чтения не должны присоединяться к ответам, начатым до неё.
+    if (!prefix) this.inflight.clear();
+    else for (const key of [...this.inflight.keys()]) if (key.includes(prefix)) this.inflight.delete(key);
     for (const key of this.cache.keys()) {
       if (!prefix || key.includes(prefix)) this.cache.delete(key);
     }
@@ -156,15 +187,42 @@ export class MyDocClient {
   }
 
   private request<T>(method: string, url: string, body?: unknown): Promise<MyDocEnvelope<T>> {
-    const run = async () => {
-      const wait = this.lastRequestAt + this.minIntervalMs - this.now();
-      if (wait > 0) await this.sleep(wait);
-      this.lastRequestAt = this.now();
-      return this.send<T>(method, url, body);
-    };
-    const p = this.queue.then(run, run);
-    this.queue = p.catch(() => undefined);
-    return p;
+    if (this.maxConcurrent === 1) {
+      const run = async () => {
+        const wait = this.lastRequestAt + this.minIntervalMs - this.now();
+        if (wait > 0) await this.sleep(wait);
+        this.lastRequestAt = this.now();
+        return this.send<T>(method, url, body);
+      };
+      const p = this.queue.then(run, run);
+      this.queue = p.catch(() => undefined);
+      return p;
+    }
+    // Несколько запросов могут ждать ответа, но стартуют не чаще одного в minIntervalMs.
+    return this.acquire().then(async () => {
+      try {
+        const slot = Math.max(this.now(), this.lastRequestAt + this.minIntervalMs);
+        this.lastRequestAt = slot;
+        const wait = slot - this.now();
+        if (wait > 0) await this.sleep(wait);
+        return await this.send<T>(method, url, body);
+      } finally {
+        this.release();
+      }
+    });
+  }
+
+  private acquire(): Promise<void> {
+    if (this.active < this.maxConcurrent) {
+      this.active++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.waiting.push(() => { this.active++; resolve(); }));
+  }
+
+  private release(): void {
+    this.active--;
+    this.waiting.shift()?.();
   }
 
   private async send<T>(method: string, url: string, body?: unknown): Promise<MyDocEnvelope<T>> {

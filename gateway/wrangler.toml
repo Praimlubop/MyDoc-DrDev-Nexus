@@ -11,6 +11,8 @@ DEMO_MODE = "1"
 TRUST_PROXY = "cloudflare"
 # Тестовому токену лимит повышен (ментор); в проде — 2000 (1 запрос в 2 с).
 MYDOC_MIN_INTERVAL_MS = "700"
+# Сколько запросов к MyDoc ждут ответа одновременно; частота стартов не выше одного в 700 мс.
+MYDOC_MAX_CONCURRENT = "3"
 
 [[durable_objects.bindings]]
 name = "GATEWAY"
