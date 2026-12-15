@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icon } from './Identity';
 import { makeStyles, space, useTheme } from './theme';
+import { useI18n } from '../i18n';
 
 const serif = Platform.select({ ios: 'Georgia', android: 'serif', default: 'Georgia, serif' });
 export function EditorialTitle({ children, inverse }: { children: ReactNode; inverse?: boolean }) {
@@ -21,9 +22,10 @@ export function NexusThreads() {
 }
 export function SearchEntry({ onPress }: { onPress: () => void }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styled = useStyles();
   return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styled.search, pressed && styled.pressed]}>
-    <Text style={[font.body, { flex: 1 }]}>Врач, услуга или клиника</Text>
+    <Text style={[font.body, { flex: 1 }]}>{t('search.field')}</Text>
     <Icon name="Далее" />
   </Pressable>;
 }
@@ -37,8 +39,9 @@ const pictures = [
 ] as const;
 export function CareCategories({ onChoose }: { onChoose: (index: number) => void }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styled = useStyles();
-  const labels = ['Врачи', 'Услуги', 'Клиники'];
+  const labels = [t('patient.doctors'), t('patient.services'), t('patient.clinics')];
   return <View style={styles.categories}>
     {labels.map((label, index) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
       onPress={() => onChoose(index)} style={({ pressed }) => [styled.category, pressed && styled.pressed]}>

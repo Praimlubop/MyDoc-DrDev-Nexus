@@ -215,6 +215,8 @@ describe('свой пароль', () => {
     expect(health.demo).toMatchObject({ patientLogin: false, doctorLogin: false });
     expect((await call('POST', '/auth/demo', { role: 'patient' })).status).toBe(404);
     expect((await call('POST', '/auth/demo', { role: 'doctor' })).status).toBe(404);
+    // Выдуманный id случая Nexus (формат верный, протокола нет) не открывает вход.
+    expect((await call('POST', '/auth/demo', { role: 'patient', demoCase: 'local:demo-0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d' })).status).toBe(404);
     expect((await call('POST', '/auth/login', { role: 'patient', phone: PATIENT_PHONE, password: 'demo-pass' })).status).toBe(200);
     // По умолчанию быстрый вход включён — поведение тестового стенда не меняется без явного флага.
     const def = makeApp({ DEMO_PATIENT_PHONE: PATIENT_PHONE });

@@ -12,6 +12,7 @@ import { demoLogin, useMe } from '../../api/auth';
 import { ApiError } from '../../api/client';
 import { useDemoCase, useDoctorBranches, useProtocolSteps } from '../../api/doctor';
 import { RoleGate } from '../../auth/RoleGate';
+import { useI18n } from '../../i18n';
 import { CareStepsReview } from '../../features/doctor/CareStepsReview';
 import { Button, ChoiceChip } from '../../ui/Controls';
 import { ProtocolView } from '../../ui/ProtocolView';
@@ -27,15 +28,11 @@ export default function NexusScreen() {
   );
 }
 
-const LAYERS: { title: string; text: string }[] = [
-  { title: 'Правила', text: 'Срок, условие, параметры услуги' },
-  { title: 'Память', text: 'Ваши прошлые замены' },
-  { title: 'Смысл', text: 'BGE-M3, только тестовый стенд' },
-  { title: 'Врач', text: 'Без подтверждения пациент не видит' },
-];
+const LAYERS = ['rules', 'memory', 'meaning', 'doctor'] as const;
 
 function Nexus() {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const params = useLocalSearchParams<{ branchId?: string }>();
   const me = useMe();
@@ -54,7 +51,7 @@ function Nexus() {
     const own = text.trim() && text.trim() !== DEMO_TEXT ? text.trim() : undefined;
     create.mutate({ branchId, recommendations: own }, { onSuccess: (res) => setProtocol(res.data) });
   };
-  const error = create.error instanceof ApiError ? create.error.message : create.error ? 'Не удалось создать случай. Проверьте связь и повторите.' : '';
+  const error = create.error instanceof ApiError ? create.error.message : create.error ? t('nx.createFailed') : '';
 
   return (
     <ScrollView contentContainerStyle={styles.page} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled">
@@ -62,8 +59,8 @@ function Nexus() {
       <View style={styles.hero}>
         <NexusThreads />
         <Text style={styles.kicker}>NEXUS INTELLIGENCE</Text>
-        <Text style={styles.heroTitle}>Протокол → маршрут пациента</Text>
-        <Text style={styles.heroText}>Nexus раскладывает рекомендации на шаги с услугой и сроком. Решает врач.</Text>
+        <Text style={styles.heroTitle}>{t('nx.heroTitle')}</Text>
+        <Text style={styles.heroText}>{t('nx.heroText')}</Text>
         {demo && !protocol ? (
           <>
             {(branches.data?.data.length ?? 0) > 1 ? (
@@ -79,7 +76,7 @@ function Nexus() {
               </View>
             ) : null}
             <Pressable onPress={start} disabled={!branchId || create.isPending} style={({ pressed }) => [styles.heroButton, pressed && styles.pressed]} accessibilityRole="button" accessibilityState={{ busy: create.isPending }}>
-              {create.isPending ? <ActivityIndicator color={styles.heroButtonText.color} /> : <Text style={styles.heroButtonText}>Начать демонстрационный приём</Text>}
+              {create.isPending ? <ActivityIndicator color={styles.heroButtonText.color} /> : <Text style={styles.heroButtonText}>{t('nx.start')}</Text>}
             </Pressable>
             {error ? <Text style={styles.heroError} accessibilityRole="alert">{error}</Text> : null}
           </>
@@ -89,12 +86,14 @@ function Nexus() {
       {!protocol ? (
         <View style={styles.grid}>
           {LAYERS.map((l, i) => (
-            <View key={l.title} style={styles.tile}>
+            <View key={l} style={styles.tile}>
               <Text style={styles.layerNum}>{i + 1}</Text>
-              <Text style={styles.tileTitle}>{l.title}</Text>
-              <Text style={font.small}>{l.text}</Text>
+              <Text style={styles.tileTitle}>{t(`nx.layer.${l}`)}</Text>
+              <Text style={font.small}>{t(`nx.layer.${l}Text`)}</Text>
             </View>
           ))}
+          {/* Оркестратор агентов: трасса их фактической работы появляется над шагами после разбора. */}
+          <Text style={[font.small, styles.caption]}>{t('nexus.trace.caption')}</Text>
         </View>
       ) : null}
 
@@ -103,30 +102,30 @@ function Nexus() {
           <View style={styles.card}>
             <Pressable onPress={() => setEditing((v) => !v)} style={styles.row} accessibilityRole="button" accessibilityState={{ expanded: editing }}>
               <View style={styles.flex}>
-                <Text style={font.h2}>Рекомендации в протоколе</Text>
-                <Text style={font.small}>{text === DEMO_TEXT ? 'Пример терапевта: 7 назначений, 2 условия' : 'Ваш текст'} · {editing ? 'свернуть' : 'изменить'}</Text>
+                <Text style={font.h2}>{t('nx.recs')}</Text>
+                <Text style={font.small}>{text === DEMO_TEXT ? t('nx.example') : t('nx.yourText')} · {editing ? t('nx.collapse') : t('nx.edit')}</Text>
               </View>
               <SyntheticBadge />
             </Pressable>
             {editing ? (
               <>
-                <Text style={font.small}>Nexus разберёт любой текст. Только вымышленные данные: без имён, телефонов и ИИН.</Text>
-                <TextInput value={text} onChangeText={setText} multiline maxLength={2000} accessibilityLabel="Текст рекомендаций для демонстрационного приёма" style={styles.input} />
-                {text !== DEMO_TEXT ? <Button label="Вернуть пример" onPress={() => setText(DEMO_TEXT)} /> : null}
+                <Text style={font.small}>{t('nx.anyText')}</Text>
+                <TextInput value={text} onChangeText={setText} multiline maxLength={2000} accessibilityLabel={t('nx.inputA11y')} style={styles.input} />
+                {text !== DEMO_TEXT ? <Button label={t('nx.restore')} onPress={() => setText(DEMO_TEXT)} /> : null}
               </>
             ) : (
               <Text style={styles.preview} numberOfLines={3}>{text}</Text>
             )}
-            <Text style={font.small}>Случай синтетический, создаётся для каждого проверяющего заново. В MyDoc не записывается.</Text>
+            <Text style={font.small}>{t('nx.synthetic')}</Text>
           </View>
         ) : (
           <DemoCase protocol={protocol} again={() => { setProtocol(null); create.reset(); }} />
         )
       ) : (
         <View style={styles.card}>
-          <Text style={font.h2}>Как запустить</Text>
-          <Text style={font.body}>Откройте приём в расписании → «Протокол» → заполните «Рекомендации» → «Подписать». Nexus разберёт текст сразу после подписи.</Text>
-          <Button label="Шаги пациентов и память выбора" onPress={() => router.push({ pathname: '/doctor/care', params: branchId ? { branchId: String(branchId) } : {} })} />
+          <Text style={font.h2}>{t('nx.howTitle')}</Text>
+          <Text style={font.body}>{t('nx.howText')}</Text>
+          <Button label={t('nx.stepsMemory')} onPress={() => router.push({ pathname: '/doctor/care', params: branchId ? { branchId: String(branchId) } : {} })} />
         </View>
       )}
     </ScrollView>
@@ -135,6 +134,7 @@ function Nexus() {
 
 function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const steps = useProtocolSteps(protocol.id);
   const sent = (steps.data?.data ?? []).some((s) => s.status === 'confirmed');
@@ -152,7 +152,7 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
       router.replace('/');
       setTimeout(() => router.push('/patient'), 400);
     } catch (e) {
-      setFailed(e instanceof ApiError ? e.message : 'Не удалось войти. Повторите.');
+      setFailed(e instanceof ApiError ? e.message : t('nx.loginFailed'));
       setBusy(false);
     }
   };
@@ -161,8 +161,8 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
       <View style={styles.card}>
         <Pressable onPress={() => setShowProtocol((v) => !v)} style={styles.row} accessibilityRole="button" accessibilityState={{ expanded: showProtocol }}>
           <View style={styles.flex}>
-            <Text style={font.h2}>Протокол подписан</Text>
-            <Text style={font.small}>{showProtocol ? 'Скрыть текст' : 'Показать текст протокола'}</Text>
+            <Text style={font.h2}>{t('nx.signed')}</Text>
+            <Text style={font.small}>{showProtocol ? t('nx.hideText') : t('nx.showText')}</Text>
           </View>
           <SyntheticBadge />
         </Pressable>
@@ -170,19 +170,19 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
       </View>
       <CareStepsReview protocol={protocol} />
       {pending ? <View style={styles.card}>
-        <Text style={font.h2}>Что попробовать</Text>
-        <Text style={font.body}>• «УЗИ почек»: допплера в прайсе нет. «Другая услуга» → начните вводить название.</Text>
-        <Text style={font.body}>• Замените услугу и отправьте, затем новый случай: Nexus вспомнит ваш выбор.</Text>
+        <Text style={font.h2}>{t('nx.tryTitle')}</Text>
+        <Text style={font.body}>{t('nx.try1')}</Text>
+        <Text style={font.body}>{t('nx.try2')}</Text>
       </View> : null}
       {sent ? (
         <View style={styles.card}>
-          <Text style={font.h2}>Шаги у пациента</Text>
-          <Text style={font.body}>Маршрут, цитата врача и запись в два нажатия.</Text>
+          <Text style={font.h2}>{t('nx.patientTitle')}</Text>
+          <Text style={font.body}>{t('nx.patientText')}</Text>
           {failed ? <Text style={styles.error} accessibilityRole="alert">{failed}</Text> : null}
-          <Button label="Посмотреть как пациент" busy={busy} onPress={() => void asPatient()} />
+          <Button label={t('nx.asPatient')} busy={busy} onPress={() => void asPatient()} />
         </View>
       ) : null}
-      <ChoiceChip label="Новый демонстрационный случай" selected={false} onPress={again} />
+      <ChoiceChip label={t('nx.again')} selected={false} onPress={again} />
     </View>
   );
 }
@@ -204,6 +204,7 @@ const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   tile: { width: '48.5%', flexGrow: 1, backgroundColor: colors.surface, borderRadius: radius.md, padding: space.md, gap: 2 },
   tileTitle: { ...font.body, fontWeight: '700', color: colors.text },
   layerNum: { ...font.small, color: colors.primary, fontWeight: '700' },
+  caption: { width: '100%' },
   heroChip: { borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 6, borderWidth: 1, borderColor: colors.journeyTrack },
   heroChipOn: { backgroundColor: colors.journeyAccent, borderColor: colors.journeyAccent },
   heroChipText: { ...font.small, color: colors.onJourney, fontWeight: '600' },

@@ -4,29 +4,33 @@
  * Пациент увидит только то, что врач отметил и отправил: без решения врача шаг не публикуется.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useI18n } from '../../i18n';
+import { useI18n, type Locale } from '../../i18n';
+import { dayMonthL, pluralForm } from '../../i18n/dates';
 import type { Key } from '../../i18n/ru';
 import { AccessibilityInfo, ActivityIndicator, Alert, Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { CareStep, CareStepKind, ISODate, Protocol, SkippedFragment } from '../../../../contracts/api';
+import type { CareStep, CareStepKind, ISODate, NexusStepFlag, Protocol, SkippedFragment } from '../../../../contracts/api';
 import { ApiError } from '../../api/client';
-import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
-import { addDays, dayMonth } from '../../ui/format';
+import { type StepDecision, useAddStep, useBranchServices, useConfirmSteps, useNexusTrace, useProtocolSteps, useServiceSearch, useSkippedFragments, useSuggestSteps } from '../../api/doctor';
+import { NexusStepNote, NexusTracePanel } from './NexusTrace';
+import { addDays } from '../../ui/format';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
 
-const KIND: Record<CareStepKind, string> = {
-  follow_up: 'Повторный приём',
-  diagnostic: 'Обследование',
-  lab: 'Анализы',
-  specialist: 'Консультация',
+type TFn = (key: Key, vars?: Record<string, string | number>) => string;
+
+const KIND: Record<CareStepKind, Key> = {
+  follow_up: 'review.kind.follow_up',
+  diagnostic: 'review.kind.diagnostic',
+  lab: 'review.kind.lab',
+  specialist: 'review.kind.specialist',
 };
 
-const METHOD: Record<string, string> = {
-  exact: 'точное совпадение с прайсом',
-  rules: 'подобрано по правилам',
-  fuzzy: 'похожее название — проверьте',
-  ai: 'близко по смыслу (модель BGE-M3) — проверьте',
-  learned: 'по вашим прошлым решениям',
+const METHOD: Record<string, Key> = {
+  exact: 'review.method.exact',
+  rules: 'review.method.rules',
+  fuzzy: 'review.method.fuzzy',
+  ai: 'review.method.ai',
+  learned: 'review.method.learned',
 };
 
 /**
@@ -61,13 +65,13 @@ function Explain({ checks }: { checks: Array<{ label: string; ok: boolean; note?
 }
 
 /** Быстрые сроки от даты протокола: на телефоне удобнее, чем календарь. */
-const QUICK_DUE: { label: string; days: number | null }[] = [
-  { label: '2 нед.', days: 14 },
-  { label: '1 мес.', days: 30 },
-  { label: '3 мес.', days: 91 },
-  { label: '6 мес.', days: 182 },
-  { label: '1 год', days: 365 },
-  { label: 'Без срока', days: null },
+const QUICK_DUE: { label: Key; days: number | null }[] = [
+  { label: 'review.due.2w', days: 14 },
+  { label: 'review.due.1m', days: 30 },
+  { label: 'review.due.3m', days: 91 },
+  { label: 'review.due.6m', days: 182 },
+  { label: 'review.due.1y', days: 365 },
+  { label: 'review.due.none', days: null },
 ];
 
 interface Draft {
@@ -85,15 +89,15 @@ interface Draft {
 }
 
 /** Явное подтверждение несовместимой услуги: без него шлюз выбор не примет (409). */
-function confirmIncompatible(service: string, why: string, yes: () => void) {
-  const text = `«${service}» не совпадает с рекомендацией: ${why} Пациент запишется именно на эту услугу.`;
+function confirmIncompatible(t: TFn, service: string, why: string, yes: () => void) {
+  const text = t('review.incompat.text', { service, why });
   if (Platform.OS === 'web') {
-    if (globalThis.confirm?.(`${text}\n\nВыбрать всё равно?`)) yes();
+    if (globalThis.confirm?.(`${text}\n\n${t('review.incompat.confirm')}`)) yes();
     return;
   }
-  Alert.alert('Услуга не совпадает с рекомендацией', text, [
-    { text: 'Отмена', style: 'cancel' },
-    { text: 'Выбрать всё равно', style: 'destructive', onPress: yes },
+  Alert.alert(t('review.incompat.title'), text, [
+    { text: t('common.cancel'), style: 'cancel' },
+    { text: t('review.incompat.yes'), style: 'destructive', onPress: yes },
   ]);
 }
 
@@ -126,11 +130,12 @@ function draftOf(s: CareStep): Draft {
   };
 }
 
-export function dueText(from: ISODate | null, to: ISODate | null): string {
-  if (from && to) return from === to ? `до ${dayMonth(to)}` : `с ${dayMonth(from)} по ${dayMonth(to)}`;
-  if (to) return `до ${dayMonth(to)}`;
-  if (from) return `с ${dayMonth(from)}`;
-  return 'срок не указан';
+export function dueText(t: TFn, locale: Locale, from: ISODate | null, to: ISODate | null): string {
+  const d = (iso: ISODate) => dayMonthL(iso, locale);
+  if (from && to) return from === to ? t('review.dueUntil', { date: d(to) }) : t('review.dueRange', { from: d(from), to: d(to) });
+  if (to) return t('review.dueUntil', { date: d(to) });
+  if (from) return t('review.dueSince', { date: d(from) });
+  return t('review.dueUnset');
 }
 
 export function CareStepsReview({ protocol }: { protocol: Protocol }) {
@@ -139,6 +144,8 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
   const styles = useStyles();
   const steps = useProtocolSteps(protocol.id);
   const suggest = useSuggestSteps(protocol.id);
+  // Трасса агентов Nexus последнего разбора: только врачу, только пока есть неразобранные шаги.
+  const trace = useNexusTrace(protocol.id).data ?? null;
   const confirm = useConfirmSteps(protocol.id, protocol.branchId);
   const asked = useRef(false);
   // Только правки врача; шаг без правок берёт черновик из предложения (draftOf).
@@ -187,7 +194,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
         <Header />
         <View style={styles.row}>
           <ActivityIndicator color={colors.primary} />
-          <Text style={font.small}>Разбираем рекомендации протокола…</Text>
+          <Text style={font.small}>{t('review.loading')}</Text>
         </View>
       </View>
     );
@@ -197,9 +204,9 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
     return (
       <View style={styles.box}>
         <Header />
-        <Text style={styles.error}>{loadError instanceof ApiError ? loadError.message : 'Не удалось получить шаги. Проверьте связь.'}</Text>
+        <Text style={styles.error}>{loadError instanceof ApiError ? loadError.message : t('review.loadFail')}</Text>
         <Pressable onPress={() => (steps.isError ? steps.refetch() : suggest.mutate())} accessibilityRole="button">
-          <Text style={styles.link}>Повторить</Text>
+          <Text style={styles.link}>{t('common.retry')}</Text>
         </Pressable>
       </View>
     );
@@ -208,8 +215,8 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
     return (
       <View style={styles.box}>
         <Header />
-        <Text style={font.body}>В рекомендациях нет обследований, анализов или повторных приёмов, на которые пациенту нужно записаться.</Text>
-        <Text style={font.small}>Лекарства, режим и советы по образу жизни шагами не становятся — они остаются в тексте протокола.</Text>
+        <Text style={font.body}>{t('review.emptyMain')}</Text>
+        <Text style={font.small}>{t('review.emptyNote')}</Text>
         <Skipped protocolId={protocol.id} />
         <AddStep protocol={protocol} />
       </View>
@@ -217,7 +224,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
   }
 
   const included = pending.filter((s) => drafts[s.id]?.include ?? true).length;
-  const sendError = confirm.error instanceof ApiError ? confirm.error.message : confirm.error ? 'Не удалось отправить. Повторите.' : '';
+  const sendError = confirm.error instanceof ApiError ? confirm.error.message : confirm.error ? t('review.sendFail') : '';
 
   return (
     <View style={styles.box}>
@@ -235,6 +242,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
           })}
         </View>
       ) : null}
+      {trace && pending.length > 0 ? <NexusTracePanel trace={trace} /> : null}
       {sent !== null && pending.length === 0 ? <SentPanel count={sent} steps={decided.filter((s) => s.status !== 'dismissed')} /> : null}
 
       {GROUPS.map((g) => {
@@ -248,7 +256,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
               <Text style={styles.groupHint} numberOfLines={1}>{t(g.hint)}</Text>
             </View>
             {inGroup.map((s) => (
-              <StepEditor key={s.id} step={s} group={g.key} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
+              <StepEditor key={s.id} step={s} group={g.key} flags={trace?.flags.filter((f) => f.stepId === s.id) ?? NO_FLAGS} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
             ))}
           </View>
         );
@@ -256,12 +264,12 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
 
       {decided.length > 0 && !(sent !== null && pending.length === 0) ? (
         <View style={styles.decided}>
-          {pending.length > 0 ? <Text style={styles.subTitle}>Уже решено</Text> : null}
+          {pending.length > 0 ? <Text style={styles.subTitle}>{t('review.alreadyDecided')}</Text> : null}
           {decided.map((s) => (
             <View key={s.id} style={styles.decidedRow}>
               <Text style={[font.body, styles.flex, s.status === 'dismissed' && styles.struck]}>{s.title}</Text>
               <Text style={[styles.pill, s.status === 'dismissed' ? styles.pillMuted : styles.pillOk]}>
-                {s.status === 'dismissed' ? 'Отклонён' : 'У пациента'}
+                {s.status === 'dismissed' ? t('review.dismissed') : t('review.atPatient')}
               </Text>
             </View>
           ))}
@@ -280,7 +288,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
             {confirm.isPending ? (
               <ActivityIndicator color={colors.primaryText} />
             ) : (
-              <Text style={styles.primaryText}>{included > 0 ? `Отправить пациенту: ${included} из ${pending.length}` : 'Отклонить все предложения'}</Text>
+              <Text style={styles.primaryText}>{included > 0 ? t('review.send', { n: included, total: pending.length }) : t('review.dismissAll')}</Text>
             )}
           </Pressable>
         </View>
@@ -291,7 +299,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
 
 /** Экран успешной отправки: что именно ушло пациенту и что будет дальше. Анимация — только без «Уменьшения движения». */
 function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { font } = useTheme();
   const styles = useStyles();
   const scale = useRef(new Animated.Value(0.6)).current;
@@ -319,20 +327,20 @@ function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
   if (count === 0) {
     return (
       <View style={styles.sent} accessibilityLiveRegion="polite">
-        <Text style={styles.sentTitle}>Шаги отклонены</Text>
-        <Text style={font.small}>Пациент их не увидит. Рекомендации остаются в тексте протокола.</Text>
+        <Text style={styles.sentTitle}>{t('review.sentNoneTitle')}</Text>
+        <Text style={font.small}>{t('review.sentNoneText')}</Text>
       </View>
     );
   }
   return (
-    <Animated.View style={[styles.sent, { opacity: fade }]} accessibilityLiveRegion="polite" accessibilityLabel={`Маршрут отправлен пациенту: ${count}`}>
+    <Animated.View style={[styles.sent, { opacity: fade }]} accessibilityLiveRegion="polite" accessibilityLabel={t('review.sentA11y', { n: count })}>
       <View style={styles.sentHead}>
         <Animated.View style={[styles.sentMark, { transform: [{ scale }] }]}>
           <Text style={styles.sentMarkText}>✓</Text>
         </Animated.View>
         <View style={styles.flex}>
           <Text style={styles.sentTitle}>{t('review.sent')}</Text>
-          <Text style={font.small}>{count} {plural(count, 'шаг', 'шага', 'шагов')} в разделе «Маршрут» у пациента</Text>
+          <Text style={font.small}>{t(`review.sentCount.${pluralForm(count)}`, { n: count })}</Text>
         </View>
       </View>
       <View style={styles.sentList}>
@@ -341,26 +349,19 @@ function SentPanel({ count, steps }: { count: number; steps: CareStep[] }) {
             <Text style={styles.sentDot}>•</Text>
             <View style={styles.flex}>
               <Text style={font.body}>{s.title}</Text>
-              <Text style={styles.sentDue}>{s.condition ? 'при условии' : s.dueTo ? `до ${dayMonth(s.dueTo)}` : 'срок уточнит клиника'}</Text>
+              <Text style={styles.sentDue}>{s.condition ? t('review.ifCondition') : s.dueTo ? t('review.dueUntil', { date: dayMonthL(s.dueTo, locale) }) : t('review.dueClinic')}</Text>
             </View>
           </View>
         ))}
       </View>
-      <Text style={styles.sentNext}>Шаг закроется сам, когда пациент запишется или придёт. Просроченные появятся в «Шагах пациентов».</Text>
+      <Text style={styles.sentNext}>{t('review.sentNext')}</Text>
     </Animated.View>
   );
 }
 
-function plural(n: number, one: string, few: string, many: string) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
-}
-
 /** Врач добавляет шаг, который разбор не нашёл. Шаг попадает в список и уходит пациенту вместе с остальными. */
 function AddStep({ protocol }: { protocol: Protocol }) {
+  const { t } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   const add = useAddStep(protocol.id);
@@ -385,33 +386,33 @@ function AddStep({ protocol }: { protocol: Protocol }) {
   if (!open) {
     return (
       <Pressable onPress={() => setOpen(true)} accessibilityRole="button" hitSlop={6}>
-        <Text style={styles.link}>+ Добавить шаг, которого нет в списке</Text>
+        <Text style={styles.link}>{t('review.addLink')}</Text>
       </Pressable>
     );
   }
-  const error = add.error instanceof ApiError ? add.error.message : add.error ? 'Не удалось добавить. Повторите.' : '';
+  const error = add.error instanceof ApiError ? add.error.message : add.error ? t('review.addFail') : '';
   return (
     <View style={styles.step}>
-      <Text style={styles.subTitle}>Новый шаг</Text>
-      <TextInput value={title} onChangeText={setTitle} placeholder="Например: МРТ поясничного отдела" placeholderTextColor={colors.textMuted} maxLength={120} style={styles.input} accessibilityLabel="Название шага" />
+      <Text style={styles.subTitle}>{t('review.newStep')}</Text>
+      <TextInput value={title} onChangeText={setTitle} placeholder={t('review.titlePlaceholder')} placeholderTextColor={colors.textMuted} maxLength={120} style={styles.input} accessibilityLabel={t('review.titleA11y')} />
       <View style={styles.chips}>
         {(Object.keys(KIND) as CareStepKind[]).map((k) => (
           <Pressable key={k} onPress={() => setKind(k)} style={[styles.chip, kind === k && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: kind === k }}>
-            <Text style={[styles.chipText, kind === k && styles.chipTextOn]}>{KIND[k]}</Text>
+            <Text style={[styles.chipText, kind === k && styles.chipTextOn]}>{t(KIND[k])}</Text>
           </Pressable>
         ))}
       </View>
       {service ? (
         <View style={styles.line}>
-          <Text style={styles.label}>Услуга</Text>
+          <Text style={styles.label}>{t('review.service')}</Text>
           <Text style={[font.body, styles.flex]}>{service.name}</Text>
           <Pressable onPress={() => setService(null)} accessibilityRole="button" hitSlop={6}>
-            <Text style={styles.link}>Убрать</Text>
+            <Text style={styles.link}>{t('review.remove')}</Text>
           </Pressable>
         </View>
       ) : (
         <>
-          <TextInput value={q} onChangeText={setQ} placeholder="Услуга из прайса (необязательно)" placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel="Поиск услуги" />
+          <TextInput value={q} onChangeText={setQ} placeholder={t('review.servicePlaceholder')} placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel={t('review.searchServiceA11y')} />
           {options.map((x) => (
             <Pressable key={x.id} style={styles.option} onPress={() => { setService({ id: x.id, name: x.name }); if (!title.trim()) setTitle(x.name); }} accessibilityRole="button">
               <Text style={font.body}>{x.name}</Text>
@@ -425,7 +426,7 @@ function AddStep({ protocol }: { protocol: Protocol }) {
           const on = dueTo === v;
           return (
             <Pressable key={o.label} onPress={() => setDueTo(v)} style={[styles.chip, on && styles.chipOn]} accessibilityRole="radio" accessibilityState={{ checked: on }}>
-              <Text style={[styles.chipText, on && styles.chipTextOn]}>{o.label}</Text>
+              <Text style={[styles.chipText, on && styles.chipTextOn]}>{t(o.label)}</Text>
             </Pressable>
           );
         })}
@@ -438,28 +439,28 @@ function AddStep({ protocol }: { protocol: Protocol }) {
           accessibilityRole="button"
           hitSlop={6}
         >
-          <Text style={[styles.link, (!title.trim() || add.isPending) && styles.dim]}>{add.isPending ? 'Добавляем…' : 'Добавить'}</Text>
+          <Text style={[styles.link, (!title.trim() || add.isPending) && styles.dim]}>{add.isPending ? t('review.adding') : t('review.add')}</Text>
         </Pressable>
         <Pressable onPress={reset} accessibilityRole="button" hitSlop={6}>
-          <Text style={styles.cancel}>Отмена</Text>
+          <Text style={styles.cancel}>{t('common.cancel')}</Text>
         </Pressable>
       </View>
     </View>
   );
 }
 
-const SKIP_LABEL: Record<SkippedFragment['status'], string> = {
-  cancelled: 'Отменено',
-  completed: 'Уже сделано',
-  historical: 'Анамнез',
-  negated: 'Не показано',
-  refused: 'Отказ пациента',
-  mention: 'Часть условия',
-  optional: 'По желанию',
-  finding: 'Результат, не назначение',
-  elsewhere: 'В другом учреждении',
-  safety_net: 'При ухудшении',
-  self_care: 'Самоконтроль дома',
+const SKIP_LABEL: Record<SkippedFragment['status'], Key> = {
+  cancelled: 'review.skip.cancelled',
+  completed: 'review.skip.completed',
+  historical: 'review.skip.historical',
+  negated: 'review.skip.negated',
+  refused: 'review.skip.refused',
+  mention: 'review.skip.mention',
+  optional: 'review.skip.optional',
+  finding: 'review.skip.finding',
+  elsewhere: 'review.skip.elsewhere',
+  safety_net: 'review.skip.safety_net',
+  self_care: 'review.skip.self_care',
 };
 
 /**
@@ -467,6 +468,7 @@ const SKIP_LABEL: Record<SkippedFragment['status'], string> = {
  * у каждой строки — цитата и причина. Не согласен — добавляет шаг вручную ниже.
  */
 function Skipped({ protocolId }: { protocolId: string }) {
+  const { t } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   const [open, setOpen] = useState(false);
@@ -475,15 +477,15 @@ function Skipped({ protocolId }: { protocolId: string }) {
   return (
     <View style={styles.skipped}>
       <Pressable onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={6}>
-        <Text style={styles.link}>{open ? 'Скрыть, что не стало шагом' : 'Что не стало шагом и почему'}</Text>
+        <Text style={styles.link}>{open ? t('review.skipHide') : t('review.skipShow')}</Text>
       </Pressable>
       {open && q.isPending ? <ActivityIndicator color={colors.primary} /> : null}
-      {open && q.isError ? <Text style={styles.error}>Не удалось загрузить. Проверьте связь.</Text> : null}
-      {open && q.isSuccess && list.length === 0 ? <Text style={font.small}>Пропущенных назначений нет: отменённого, выполненного или анамнеза в рекомендациях не найдено.</Text> : null}
+      {open && q.isError ? <Text style={styles.error}>{t('review.skipLoadFail')}</Text> : null}
+      {open && q.isSuccess && list.length === 0 ? <Text style={font.small}>{t('review.skipNone')}</Text> : null}
       {open
         ? list.map((f, i) => (
             <View key={`${i}:${f.quote}`} style={styles.skipRow}>
-              <Text style={[styles.pill, styles.pillMuted, styles.skipPill]}>{SKIP_LABEL[f.status]}</Text>
+              <Text style={[styles.pill, styles.pillMuted, styles.skipPill]}>{t(SKIP_LABEL[f.status])}</Text>
               <View style={styles.flex}>
                 <Text style={styles.quote}>«{f.quote}»</Text>
                 <Text style={font.small}>{f.reason}</Text>
@@ -496,18 +498,21 @@ function Skipped({ protocolId }: { protocolId: string }) {
 }
 
 function Header() {
+  const { t } = useI18n();
   const { font } = useTheme();
   const styles = useStyles();
   return (
     <View style={styles.header}>
-      <Text style={[font.h2, styles.flex]}>Шаги для пациента</Text>
+      <Text style={[font.h2, styles.flex]}>{t('review.header')}</Text>
       <SourceBadge source="local" />
     </View>
   );
 }
 
-function StepEditor({ step, group, draft, protocolDate, onChange }: { step: CareStep; group: Group; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
-  const { t } = useI18n();
+const NO_FLAGS: NexusStepFlag[] = [];
+
+function StepEditor({ step, group, flags, draft, protocolDate, onChange }: { step: CareStep; group: Group; flags: NexusStepFlag[]; draft: Draft; protocolDate: ISODate; onChange: (p: Partial<Draft>) => void }) {
+  const { t, locale } = useI18n();
   const { colors, font } = useTheme();
   const styles = useStyles();
   // Спорные шаги раскрыты сразу; готовые — одной строкой, подробности по нажатию.
@@ -543,35 +548,37 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
           onPress={() => onChange({ include: !draft.include })}
           accessibilityRole="checkbox"
           accessibilityState={{ checked: draft.include }}
-          accessibilityLabel={`Отправить пациенту: ${draft.title}`}
+          accessibilityLabel={t('review.sendA11y', { title: draft.title })}
           hitSlop={10}
         >
           <View style={[styles.check, draft.include && styles.checkOn]}>{draft.include ? <Text style={styles.checkMark}>✓</Text> : null}</View>
         </Pressable>
-        <Pressable style={styles.flex} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityHint="Показать цитату, услугу и срок">
+        <Pressable style={styles.flex} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityHint={t('review.expandHint')}>
           <Text style={[styles.title, off && styles.struck]}>{draft.title}</Text>
           <Text style={[styles.meta, !draft.serviceId && styles.metaWarn]} numberOfLines={1}>
-            {step.condition && draft.conditional ? 'при условии' : dueText(draft.dueFrom, draft.dueTo)} · {draft.serviceId ? draft.serviceName : 'услуга не выбрана'}
+            {step.condition && draft.conditional ? t('review.ifCondition') : dueText(t, locale, draft.dueFrom, draft.dueTo)} · {draft.serviceId ? draft.serviceName : t('review.noService')}
           </Text>
-          {draft.warning ? <Text style={styles.warnSmall} numberOfLines={1}>Выбрано вопреки предупреждению</Text> : null}
+          {draft.warning ? <Text style={styles.warnSmall} numberOfLines={1}>{t('review.againstWarning')}</Text> : null}
+          {!open && flags.length ? <NexusStepNote flags={flags} compact /> : null}
         </Pressable>
-        <Pressable onPress={() => setOpen((v) => !v)} hitSlop={10} accessibilityLabel={open ? 'Свернуть' : 'Подробнее'}>
+        <Pressable onPress={() => setOpen((v) => !v)} hitSlop={10} accessibilityLabel={open ? t('review.collapse') : t('review.more')}>
           <Text style={styles.chevron}>{open ? '⌃' : '⌄'}</Text>
         </Pressable>
       </View>
 
       {open ? (<>
-      <Text style={styles.quote}>{step.quote === 'Добавлено врачом' ? 'Добавлено вами вручную' : `Из протокола: «${step.quote}»`}</Text>
+      <NexusStepNote flags={flags} />
+      <Text style={styles.quote}>{step.quote === 'Добавлено врачом' ? t('review.addedManual') : t('review.fromProtocol', { quote: step.quote })}</Text>
       {step.condition ? (
         <View style={styles.condBox}>
           <Text style={styles.condition}>
             {draft.conditional
-              ? `Если: ${step.condition}. Срок не отслеживается, пока условие не наступит.`
-              : `Условие «${step.condition}» снято: шаг обязательный, срок отслеживается.`}
+              ? t('review.condText', { cond: step.condition })
+              : t('review.condLifted', { cond: step.condition })}
           </Text>
           {!off ? (
             <Pressable onPress={() => onChange({ conditional: !draft.conditional })} accessibilityRole="button" hitSlop={6}>
-              <Text style={styles.link}>{draft.conditional ? 'Условие уже выполнено — сделать обязательным' : 'Вернуть условие'}</Text>
+              <Text style={styles.link}>{draft.conditional ? t('review.condDone') : t('review.condBack')}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -587,28 +594,28 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
               autoFocus
               maxLength={120}
               style={styles.input}
-              accessibilityLabel="Название шага для пациента"
+              accessibilityLabel={t('review.titleEditA11y')}
             />
           ) : null}
 
           <View style={styles.line}>
-            <Text style={styles.label}>Услуга</Text>
+            <Text style={styles.label}>{t('review.service')}</Text>
             <View style={styles.flex}>
               {draft.serviceId ? (
                 <>
                   <Text style={font.body}>{draft.serviceName}</Text>
-                  {draft.warning ? <Text style={styles.warnSmall}>Выбрано вами, несмотря на предупреждение: {draft.warning}</Text> : null}
+                  {draft.warning ? <Text style={styles.warnSmall}>{t('review.pickedDespite', { why: draft.warning })}</Text> : null}
                 </>
               ) : (
-                <Text style={styles.warn}>{step.noMatchReason ?? 'Услугу подберёт администратор.'}</Text>
+                <Text style={styles.warn}>{step.noMatchReason ?? t('review.noMatchDefault')}</Text>
               )}
               {draft.serviceId && step.match && !changedService ? (
                 <Text style={[font.small, (step.match.method === 'ai' || step.match.method === 'fuzzy') && styles.warnSmall]}>
-                  {METHOD[step.match.method] ?? ''}
+                  {METHOD[step.match.method] ? t(METHOD[step.match.method]) : ''}
                 </Text>
               ) : null}
               {draft.serviceId && step.match?.reason && !changedService ? <Text style={font.small}>{step.match.reason}</Text> : null}
-              {changedService ? <Text style={font.small}>выбрано врачом</Text> : null}
+              {changedService ? <Text style={font.small}>{t('review.pickedService')}</Text> : null}
               {draft.serviceId && step.explain && !changedService ? <Explain checks={step.explain.checks} /> : null}
             </View>
           </View>
@@ -625,7 +632,7 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
 
           {step.alternatives?.length && (!changedService || step.alternatives.some((a) => a.serviceId === draft.serviceId)) ? (
             <View style={styles.chips}>
-              <Text style={font.small}>{step.match ? 'Другие варианты:' : step.alternatives.every((a) => a.incompatible) ? 'В прайсе есть только похожая:' : 'Подходит несколько — выберите:'}</Text>
+              <Text style={font.small}>{step.match ? t('review.otherOptions') : step.alternatives.every((a) => a.incompatible) ? t('review.onlySimilar') : t('review.pickSeveral')}</Text>
               {step.alternatives.map((a) => {
                 const on = draft.serviceId === a.serviceId;
                 return (
@@ -633,13 +640,13 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
                     key={a.serviceId}
                     onPress={() => {
                       const pick = () => onChange({ serviceId: a.serviceId, serviceName: a.serviceName, warning: a.incompatible });
-                      if (a.incompatible && !on) confirmIncompatible(a.serviceName, a.incompatible, pick);
+                      if (a.incompatible && !on) confirmIncompatible(t, a.serviceName, a.incompatible, pick);
                       else pick();
                     }}
                     style={[styles.chip, on && styles.chipOn, a.incompatible && !on && styles.chipWarn]}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: on }}
-                    accessibilityHint={a.incompatible ? `Не совпадает с рекомендацией: ${a.incompatible}` : undefined}
+                    accessibilityHint={a.incompatible ? t('review.incompatHint', { why: a.incompatible }) : undefined}
                   >
                     <Text style={[styles.chipText, on && styles.chipTextOn, a.incompatible && !on && styles.chipTextWarn]}>{a.incompatible ? '⚠ ' : ''}{a.serviceName}</Text>
                   </Pressable>
@@ -649,10 +656,10 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
           ) : null}
 
           <View style={styles.line}>
-            <Text style={styles.label}>Срок</Text>
+            <Text style={styles.label}>{t('review.due')}</Text>
             <View style={styles.flex}>
-              <Text style={font.body}>{dueText(draft.dueFrom, draft.dueTo)}</Text>
-              <Text style={font.small}>{draft.dueEdited ? 'выбран врачом' : step.dueReason ?? ''}</Text>
+              <Text style={font.body}>{dueText(t, locale, draft.dueFrom, draft.dueTo)}</Text>
+              <Text style={font.small}>{draft.dueEdited ? t('review.pickedDue') : step.dueReason ?? ''}</Text>
             </View>
           </View>
 
@@ -668,7 +675,7 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
                   }}
                   accessibilityRole="button"
                 >
-                  <Text style={styles.chipText}>{o.label}</Text>
+                  <Text style={styles.chipText}>{t(o.label)}</Text>
                 </Pressable>
               ))}
             </View>
@@ -676,17 +683,17 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
 
           {pickService ? (
             <View style={styles.picker}>
-              <TextInput value={q} onChangeText={setQ} placeholder="Поиск по прайсу филиала" placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel="Поиск услуги" />
+              <TextInput value={q} onChangeText={setQ} placeholder={t('review.searchPrice')} placeholderTextColor={colors.textMuted} style={styles.input} accessibilityLabel={t('review.searchServiceA11y')} />
               {services.isPending || (searching && search.isFetching && !found) ? <ActivityIndicator color={colors.primary} /> : null}
               {searching && found ? (
-                <Text style={font.small}>{found.mode === 'semantic' ? 'Поиск по смыслу и словам (BGE-M3, только для тестового стенда MyDoc).' : found.fallbackReason ?? 'Поиск по словам.'}</Text>
+                <Text style={font.small}>{found.mode === 'semantic' ? t('review.searchSemantic') : found.fallbackReason ?? t('review.searchWords')}</Text>
               ) : null}
               {searching && found?.missing ? (
                 <Text style={styles.warn} accessibilityRole="alert">
-                  В онлайн-прайсе филиала нет услуги «{found.missing}». Варианты ниже — другие исследования: выберите, только если это осознанная замена.
+                  {t('review.missing', { name: found.missing })}
                 </Text>
               ) : null}
-              {searching && search.isError ? <Text style={styles.warn}>Поиск недоступен — показываем совпадения по названию.</Text> : null}
+              {searching && search.isError ? <Text style={styles.warn}>{t('review.searchDown')}</Text> : null}
               {(searching && search.isError ? local : options).map((x) => (
                 <Pressable
                   key={x.serviceId}
@@ -696,16 +703,16 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
                       onChange({ serviceId: x.serviceId, serviceName: x.serviceName, warning: x.incompatible });
                       setPickService(false);
                     };
-                    if (x.incompatible) confirmIncompatible(x.serviceName, x.incompatible, pick);
+                    if (x.incompatible) confirmIncompatible(t, x.serviceName, x.incompatible, pick);
                     else pick();
                   }}
                   accessibilityRole="button"
                 >
                   <Text style={[font.body, x.incompatible && styles.muted]}>{x.serviceName}</Text>
-                  {x.incompatible ? <Text style={styles.warnSmall}>Не совпадает: {x.incompatible}</Text> : null}
+                  {x.incompatible ? <Text style={styles.warnSmall}>{t('review.notMatching', { why: x.incompatible })}</Text> : null}
                 </Pressable>
               ))}
-              {searching && found && found.items.length === 0 ? <Text style={font.small}>Ничего не найдено. Попробуйте другое слово.</Text> : null}
+              {searching && found && found.items.length === 0 ? <Text style={font.small}>{t('review.nothingFound')}</Text> : null}
               <Pressable
                 style={styles.option}
                 onPress={() => {
@@ -714,20 +721,20 @@ function StepEditor({ step, group, draft, protocolDate, onChange }: { step: Care
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.warn}>Без услуги — запишет администратор</Text>
+                <Text style={styles.warn}>{t('review.noServiceAdmin')}</Text>
               </Pressable>
             </View>
           ) : null}
 
           <View style={styles.actions}>
             <Pressable onPress={() => setEditTitle((v) => !v)} accessibilityRole="button" hitSlop={6}>
-              <Text style={styles.link}>Название</Text>
+              <Text style={styles.link}>{t('review.editTitle')}</Text>
             </Pressable>
             <Pressable onPress={() => setPickService((v) => !v)} accessibilityRole="button" hitSlop={6}>
-              <Text style={styles.link}>Другая услуга</Text>
+              <Text style={styles.link}>{t('review.otherService')}</Text>
             </Pressable>
             <Pressable onPress={() => setEditDue((v) => !v)} accessibilityRole="button" hitSlop={6}>
-              <Text style={styles.link}>Срок</Text>
+              <Text style={styles.link}>{t('review.due')}</Text>
             </Pressable>
           </View>
         </>

@@ -15,6 +15,7 @@
  * - провайдер за интерфейсом EmbeddingProvider: его можно заменить локальной моделью.
  */
 import type { Service } from '../../../contracts/api.ts';
+import { redact } from '../nexus/privacy.ts';
 import type { Store } from '../core/store.ts';
 import { normalize, similarity, stripDue } from './engine.ts';
 
@@ -296,7 +297,9 @@ export class SemanticSearch {
     return { ids, rows, calls, tokens };
   }
 
-  private async queryVector(text: string): Promise<{ v: Float32Array; calls: number; tokens: number }> {
+  private async queryVector(raw: string): Promise<{ v: Float32Array; calls: number; tokens: number }> {
+    // В модель уходит только текст без персональных данных: цитата протокола может содержать ФИО, телефон или ИИН.
+    const text = redact(raw).text;
     const hit = this.queries.get(text);
     if (hit) return { v: hit, calls: 0, tokens: 0 };
     const pending = this.pendingQueries.get(text);
@@ -330,6 +333,8 @@ export class SemanticSearch {
     opts: { limit?: number; guard?: (s: Service) => string | null; /** сессия или врач — для лимита на пользователя */ actor?: string } = {},
   ): Promise<SearchResult> {
     const limit = opts.limit ?? 8;
+    // Очистка до нормализации: после перевода в нижний регистр ФИО уже не распознаётся.
+    query = redact(query).text;
     const q = expandForSearch(query);
     const lexOf = (s: Service) => Math.max(similarity(q, expandForSearch(s.name)), similarity(normalize(query), normalize(s.name)));
     const finish = (scored: RankedService[], mode: SearchResult['mode'], extra: Partial<SearchResult>): SearchResult => {

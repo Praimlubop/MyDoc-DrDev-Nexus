@@ -42,14 +42,17 @@ export default function LoginScreen() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Не получилось. Попробуйте ещё раз.');
+      setError(e instanceof ApiError ? e.message : t('login.failed'));
     } finally {
       setBusy(null);
     }
   }
 
   // Врач попадает сразу в расписание, пациент — в профиль.
-  const done = () => router.replace(useSession.getState().session?.activeRole === 'doctor' ? '/doctor' : '/profile');
+  const done = () => {
+    const active = useSession.getState().session?.activeRole;
+    router.replace(active === 'doctor' ? '/doctor' : active === 'manager' ? '/manager' : '/profile');
+  };
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -57,26 +60,26 @@ export default function LoginScreen() {
         <View style={{ backgroundColor: colors.journey, borderRadius: 16, padding: space.lg, gap: space.xs }}>
           <NexusThreads />
           <Text style={{ ...font.small, color: colors.journeyAccent }}>MyDoc Care</Text>
-          <EditorialTitle inverse>Личный кабинет</EditorialTitle>
+          <EditorialTitle inverse>{t('login.title')}</EditorialTitle>
         </View>
-        <Text style={font.small}>Записаться на приём можно и без входа. Вход нужен для личных данных и кабинета врача.</Text>
+        <Text style={font.small}>{t('login.lead')}</Text>
 
         <View style={styles.segment} accessibilityRole="tablist">
-          {(['patient', 'doctor'] as const).map((r) => (
+          {(['patient', 'doctor', 'manager'] as const).map((r) => (
             <Pressable
               key={r}
-              onPress={() => { setShowPassword(false); setRole(r); }}
+              onPress={() => { setShowPassword(false); setRole(r); if (r === 'manager') { setMode('password'); setOtp(null); } }}
               style={[styles.segmentItem, role === r && styles.segmentActive]}
               accessibilityRole="tab"
               accessibilityState={{ selected: role === r }}
             >
-              <Text style={[styles.segmentText, role === r && styles.segmentTextActive]}>{r === 'patient' ? 'Пациент' : 'Врач'}</Text>
+              <Text style={[styles.segmentText, role === r && styles.segmentTextActive]}>{r === 'patient' ? t('login.patient') : r === 'doctor' ? t('login.doctor') : t('login.manager')}</Text>
             </Pressable>
           ))}
         </View>
 
         <View style={styles.field}>
-          <Text style={styles.label}>Телефон</Text>
+          <Text style={styles.label}>{t('login.phone')}</Text>
           <TextInput
             value={formatPhone(phone)}
             onChangeText={(t) => {
@@ -91,14 +94,14 @@ export default function LoginScreen() {
             returnKeyType="next"
             onSubmitEditing={() => passwordRef.current?.focus()}
             style={styles.input}
-            accessibilityLabel="Номер телефона"
+            accessibilityLabel={t('login.phoneA11y')}
           />
         </View>
 
-        {mode === 'password' ? (
+        {mode === 'password' || role === 'manager' ? (
           <>
             <View style={styles.field}>
-              <Text style={styles.label}>Пароль</Text>
+              <Text style={styles.label}>{t('login.password')}</Text>
               <TextInput
                 ref={passwordRef}
                 value={password}
@@ -109,18 +112,18 @@ export default function LoginScreen() {
                 returnKeyType="go"
                 onSubmitEditing={() => phoneOk && password && run('password', async () => (await loginWithPassword(role, digits, password), done()))}
                 style={styles.input}
-                accessibilityLabel="Пароль"
+                accessibilityLabel={t('login.password')}
               />
               <Pressable accessibilityRole="button" onPress={() => setShowPassword(value => !value)}
                 style={{ minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' }}>
-                <Text style={{ ...font.small, color: colors.primary }}>{showPassword ? 'Скрыть пароль' : 'Показать пароль'}</Text>
+                <Text style={{ ...font.small, color: colors.primary }}>{showPassword ? t('login.hidePassword') : t('login.showPassword')}</Text>
               </Pressable>
               <Text style={font.small}>
-                {role === 'patient' ? 'Пароль задаётся в профиле после входа по коду или после первой записи.' : 'Пароль, который вы задали в этом приложении. Первый вход — по коду в WhatsApp.'}
+                {role === 'manager' ? t('login.managerHint') : role === 'patient' ? t('login.patientHint') : t('login.doctorHint')}
               </Text>
             </View>
             <PrimaryButton
-              title="Войти"
+              title={t('login.submit')}
               busy={busy === 'password'}
               disabled={!phoneOk || !password || !!busy}
               onPress={() => run('password', async () => (await loginWithPassword(role, digits, password), done()))}
@@ -130,7 +133,7 @@ export default function LoginScreen() {
           <>
             <View style={styles.field}>
               <View style={styles.row}>
-                <Text style={styles.label}>Код из WhatsApp</Text>
+                <Text style={styles.label}>{t('login.code')}</Text>
                 <SourceBadge source="mock" />
               </View>
               <TextInput
@@ -140,16 +143,16 @@ export default function LoginScreen() {
                 autoComplete="one-time-code"
                 textContentType="oneTimeCode"
                 style={[styles.input, styles.code]}
-                accessibilityLabel="Код подтверждения"
+                accessibilityLabel={t('login.codeA11y')}
               />
               {otp.demoCode ? (
-                <Text style={styles.demoNote}>Демо-стенд: WhatsApp не подключён, код — {otp.demoCode}</Text>
+                <Text style={styles.demoNote}>{t('login.demoCode', { code: otp.demoCode })}</Text>
               ) : (
-                <Text style={font.small}>Код действует 5 минут.</Text>
+                <Text style={font.small}>{t('login.codeTtl')}</Text>
               )}
             </View>
             <PrimaryButton
-              title="Подтвердить"
+              title={t('login.confirm')}
               busy={busy === 'verify'}
               disabled={code.length !== 6 || !!busy}
               onPress={() => run('verify', async () => (await verifyCode({ otpId: otp.id, code }), done()))}
@@ -157,7 +160,7 @@ export default function LoginScreen() {
           </>
         ) : (
           <PrimaryButton
-            title="Получить код в WhatsApp"
+            title={t('login.getCode')}
             busy={busy === 'otp'}
             disabled={!phoneOk || !!busy}
             onPress={() =>
@@ -170,7 +173,7 @@ export default function LoginScreen() {
           />
         )}
 
-        <Pressable
+        {role === 'manager' ? null : <Pressable
           onPress={() => {
             if (busy) return;
             setShowPassword(false);
@@ -182,10 +185,10 @@ export default function LoginScreen() {
           accessibilityRole="button"
           style={styles.link}
         >
-          <Text style={styles.linkText}>{mode === 'password' ? 'Забыли пароль? Войти по коду в WhatsApp' : 'Войти по паролю'}</Text>
-        </Pressable>
+          <Text style={styles.linkText}>{mode === 'password' ? t('login.forgot') : t('login.byPassword')}</Text>
+        </Pressable>}
 
-        {mode === 'code' && <Text style={font.small}>После входа откройте «Профиль» → «Безопасность». У тестовых аккаунтов пароль не меняется.</Text>}
+        {mode === 'code' && <Text style={font.small}>{t('login.afterCode')}</Text>}
         {error ? (
           <Text style={styles.error} accessibilityRole="alert">
             {error}
@@ -195,17 +198,17 @@ export default function LoginScreen() {
         {demo && (demo.patientLogin || demo.doctorLogin) ? (
           <View style={styles.demoCard}>
             <View style={styles.row}>
-              <Text style={font.h2}>Проверка для жюри</Text>
+              <Text style={font.h2}>{t('login.juryTitle')}</Text>
               <TestCardBadge />
             </View>
-            <Text style={font.small}>Вход без пароля в тестовые аккаунты стенда MyDoc: существующие карточки и график клиники, данные приходят из MyDoc. Это не пациенты производственной системы.</Text>
+            <Text style={font.small}>{t('login.juryLead')}</Text>
             {demo.patientLogin ? (
-              <SecondaryButton title="Войти как пациент" busy={busy === 'demo-patient'} disabled={!!busy} onPress={() => run('demo-patient', async () => (await demoLogin('patient'), done()))} />
+              <SecondaryButton title={t('login.asPatient')} busy={busy === 'demo-patient'} disabled={!!busy} onPress={() => run('demo-patient', async () => (await demoLogin('patient'), done()))} />
             ) : null}
             {demo.doctorLogin ? (
-              <SecondaryButton title="Войти как врач" busy={busy === 'demo-doctor'} disabled={!!busy} onPress={() => run('demo-doctor', async () => (await demoLogin('doctor'), done()))} />
+              <SecondaryButton title={t('login.asDoctor')} busy={busy === 'demo-doctor'} disabled={!!busy} onPress={() => run('demo-doctor', async () => (await demoLogin('doctor'), done()))} />
             ) : null}
-            {demo.doctorLogin ? <Text style={font.small}>Главное — Nexus Intelligence: у врача карточка «Nexus» вверху расписания → «Начать демонстрационный приём».</Text> : null}
+            {demo.doctorLogin ? <Text style={font.small}>{t('login.juryHint')}</Text> : null}
             <Pressable onPress={() => router.push('/integration')} accessibilityRole="link" hitSlop={8}>
               <Text style={[font.small, { color: colors.primary, fontWeight: '600' }]}>{t('integration.link')}</Text>
             </Pressable>

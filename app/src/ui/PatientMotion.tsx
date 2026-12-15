@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Animated, View } from 'react-native';
+import { useI18n } from '../i18n';
 import { useReducedMotion } from './Identity';
 import { space, useTheme } from './theme';
 
@@ -16,9 +17,10 @@ function useTransition(target: number, native: boolean) {
 }
 
 export function Progress({ completed, total }: { completed: number; total: number }) {
+  const { t } = useI18n();
   const { colors } = useTheme();
   const fraction = useTransition(total ? completed / total : 0, false);
-  return <View accessible accessibilityRole="progressbar" accessibilityLabel="Выполненные шаги"
+  return <View accessible accessibilityRole="progressbar" accessibilityLabel={t('common.stepsDoneA11y')}
     accessibilityValue={{ min: 0, max: total, now: completed }}
     style={{ height: 6, backgroundColor: colors.journeyTrack, borderRadius: 4, overflow: 'hidden' }}>
     <Animated.View style={{ height: 6, backgroundColor: colors.journeyAccent,
@@ -40,8 +42,9 @@ export function Reveal({ children }: { children: ReactNode }) {
 }
 
 export function Placeholder() {
+  const { t } = useI18n();
   const { colors } = useTheme();
-  return <View accessible accessibilityLabel="Загрузка данных" accessibilityState={{busy:true}}
+  return <View accessible accessibilityLabel={t('common.loadingA11y')} accessibilityState={{busy:true}}
     style={{backgroundColor:colors.surface,padding:space.lg,gap:space.md,borderRadius:20}}>
     {([48,88,65] as const).map(w => <View key={w} style={{width: `${w}%`, height:16, borderRadius:8, backgroundColor:colors.border}} />)}
   </View>;

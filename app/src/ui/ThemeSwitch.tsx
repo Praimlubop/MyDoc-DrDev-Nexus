@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { selectionAsync } from 'expo-haptics';
 import { useReducedMotion } from './Identity';
 import { Animated, Pressable, Text, View } from 'react-native';
+import { useI18n } from '../i18n';
 import { useAppearance } from './ThemeProvider';
 import { themes, useTheme } from './theme';
 
 export function ThemeSwitch() {
+  const { t } = useI18n();
   const { choose } = useAppearance();
   const { id, colors } = useTheme();
   const reduced = useReducedMotion();
@@ -19,7 +21,7 @@ export function ThemeSwitch() {
     transition.start();
     return () => transition.stop();
   }, [position,index,reduced]);
-  return <View accessibilityRole="radiogroup" accessibilityLabel="Цветовая тема"
+  return <View accessibilityRole="radiogroup" accessibilityLabel={t('common.themeA11y')}
     style={{ flexDirection:'row', alignItems:'center', minHeight:44 }}>
     <View pointerEvents="none" style={{position:'absolute',left:0,right:0,top:4,bottom:4,
       borderRadius:22,backgroundColor:colors.segment}} />

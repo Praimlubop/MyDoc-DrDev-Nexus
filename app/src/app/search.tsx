@@ -7,10 +7,12 @@ import { EditorialTitle } from '../ui/CareEditorial';
 import { Button, ChoiceChip, Field } from '../ui/Controls';
 import { Empty, ErrorState, Loading } from '../ui/States';
 import { space, useTheme } from '../ui/theme';
+import { useI18n } from '../i18n';
 
 const normalize = (input: string) => input.trim().toLocaleLowerCase('ru').replaceAll('ё', 'е');
 export default function CatalogSearch() {
   const { font } = useTheme();
+  const { t } = useI18n();
   const params = useLocalSearchParams<{ branchId?: string; mode?: string }>();
   const [mode, setMode] = useState(params.mode === 'doctors' ? 'doctors' : 'services');
   const [selected, setSelected] = useState(params.branchId ?? '');
@@ -24,21 +26,21 @@ export default function CatalogSearch() {
   const q = normalize(query);
   const matchingClinics = q ? usable.filter(c => normalize(c.name + ' ' + c.tenantName + ' ' + (c.address ?? '')).includes(q)) : [];
   return <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-    <Stack.Screen options={{ title: 'Каталог' }} />
-    <EditorialTitle>Найти помощь</EditorialTitle>
-    <Field label="Врач, услуга или клиника" value={query} onChangeText={setQuery} returnKeyType="search" autoCorrect={false} />
+    <Stack.Screen options={{ title: t('search.catalog') }} />
+    <EditorialTitle>{t('patient.findHelp')}</EditorialTitle>
+    <Field label={t('search.field')} value={query} onChangeText={setQuery} returnKeyType="search" autoCorrect={false} />
     {!!matchingClinics.length && <View style={{ gap: space.sm }}>
-      <Text style={font.h2}>Клиники и филиалы</Text>
+      <Text style={font.h2}>{t('search.clinicsBranches')}</Text>
       {matchingClinics.map(c => <ChoiceChip key={c.branchId} label={c.tenantName + ' · ' + c.name} selected={c === clinic} onPress={() => setSelected(String(c.branchId))} />)}
     </View>}
-    <Text style={font.h2}>Поиск в филиале</Text>
-    {!clinic && <Empty text="Нет филиалов с доступной онлайн-записью." />}
+    <Text style={font.h2}>{t('search.inBranch')}</Text>
+    {!clinic && <Empty text={t('search.noBranches')} />}
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
       {usable.map(c => <ChoiceChip key={c.branchId} label={c.name} selected={c === clinic} onPress={() => setSelected(String(c.branchId))} />)}
     </View>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-      <ChoiceChip label="Услуги" selected={mode === 'services'} onPress={() => setMode('services')} />
-      <ChoiceChip label="Врачи" selected={mode === 'doctors'} onPress={() => setMode('doctors')} />
+      <ChoiceChip label={t('patient.services')} selected={mode === 'services'} onPress={() => setMode('services')} />
+      <ChoiceChip label={t('patient.doctors')} selected={mode === 'doctors'} onPress={() => setMode('doctors')} />
     </View>
     {clinic && (mode === 'doctors' ? <DoctorResults clinic={clinic} q={q} /> : <ServiceResults clinic={clinic} q={q} />)}
   </ScrollView>;
@@ -51,6 +53,7 @@ function link(clinic: Clinic, serviceId?: number, doctorId?: number) {
 }
 function ServiceResults({ clinic, q }: { clinic: Clinic; q: string }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const services = useServices(clinic.branchId);
   if (services.isPending) return <Loading />;
   if (services.isError) return <ErrorState error={services.error} onRetry={services.refetch} />;
@@ -59,17 +62,18 @@ function ServiceResults({ clinic, q }: { clinic: Clinic; q: string }) {
   return results.length ? <>
     <Text style={font.small}>{results.length} · {clinic.name}</Text>
     {results.slice(0, 25).map(s => <ChoiceChip key={s.id} label={s.name} selected={false} onPress={() => link(clinic, s.id)} />)}
-    {results.length > 25 && <Button label="Открыть все услуги филиала" onPress={() => link(clinic)} />}
-  </> : <Empty text="Услуга не найдена. Попробуйте другое название или филиал." />;
+    {results.length > 25 && <Button label={t('search.openAll')} onPress={() => link(clinic)} />}
+  </> : <Empty text={t('search.noService')} />;
 }
 function DoctorResults({ clinic, q }: { clinic: Clinic; q: string }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const doctors = useDoctors(clinic.branchId, [], true);
   if (doctors.isPending) return <Loading />;
   if (doctors.isError) return <ErrorState error={doctors.error} onRetry={doctors.refetch} />;
   const results = doctors.data.data.filter(d => normalize(d.fullName + ' ' + d.position).includes(q));
   return results.length ? <>
-    <Text style={font.small}>Выберите врача, затем подберите услугу.</Text>
+    <Text style={font.small}>{t('search.pickDoctor')}</Text>
     {results.map(d => <ChoiceChip key={d.id} label={d.fullName + (d.position ? ' · ' + d.position : '')} selected={false} onPress={() => link(clinic, undefined, d.id)} />)}
-  </> : <Empty text="Врач не найден. Попробуйте фамилию, специальность или другой филиал." />;
+  </> : <Empty text={t('search.noDoctor')} />;
 }

@@ -11,9 +11,11 @@ import { ApiError } from '../../../api/client';
 import { ProtocolView } from '../../../ui/ProtocolView';
 import { SourceBadge, SyntheticBadge } from '../../../ui/SourceBadge';
 import { ErrorState, Loading } from '../../../ui/States';
-import { STATUS_LABEL, dateTimeAlmaty, dayMonth, money, statusColors } from '../../../ui/format';
+import { STATUS_KEY, money, statusColors } from '../../../ui/format';
 import { RoleGate } from '../../../auth/RoleGate';
 import { makeStyles, radius, space, useTheme } from '../../../ui/theme';
+import { useI18n } from '../../../i18n';
+import { dateTimeAlmatyL, dayMonthL, pluralForm } from '../../../i18n/dates';
 
 export default function VisitScreenScreen() {
   // Ключ по записи: при переходе к другой записи экран создаётся заново.
@@ -28,6 +30,7 @@ export default function VisitScreenScreen() {
 
 function VisitScreen() {
   const { colors, font } = useTheme();
+  const { t, locale } = useI18n();
   const styles = useStyles();
   const STATUS_COLOR = statusColors(colors);
   const p = useLocalSearchParams<{ id: string; branchId: string; patientId: string; date: string }>();
@@ -51,22 +54,22 @@ function VisitScreen() {
   const cancelled = appt.status === 'cancelled';
   const own = visitProtocol.data?.data ?? null;
   const change = (state: VisitState) => setState.mutate({ id, state });
-  const stateError = setState.error instanceof ApiError ? setState.error.message : setState.error ? 'Не удалось изменить статус.' : '';
+  const stateError = setState.error instanceof ApiError ? setState.error.message : setState.error ? t('doctor.visit.stateFailed') : '';
 
   return (
     <ScrollView contentContainerStyle={styles.page}>
-      <Stack.Screen options={{ title: `${appt.timeFrom} · ${dayMonth(appt.day)}` }} />
+      <Stack.Screen options={{ title: `${appt.timeFrom} · ${dayMonthL(appt.day, locale)}` }} />
 
       <View style={styles.card}>
         <Text style={font.title}>{profile.fullName}</Text>
         <Text style={font.small}>
-          {[profile.birthDate ? `${age(profile.birthDate)} · ${profile.birthDate.split('-').reverse().join('.')}` : null, profile.sex === 'male' ? 'мужской' : profile.sex === 'female' ? 'женский' : null]
+          {[profile.birthDate ? `${t(`doctor.visit.age.${pluralForm(ageYears(profile.birthDate))}`, { n: ageYears(profile.birthDate) })} · ${profile.birthDate.split('-').reverse().join('.')}` : null, profile.sex === 'male' ? t('doctor.visit.male') : profile.sex === 'female' ? t('doctor.visit.female') : null]
             .filter(Boolean)
             .join(' · ')}
         </Text>
         <View style={styles.rows}>
-          <Row label="Телефон" value={profile.phoneMasked || '—'} />
-          <Row label="ИИН" value={profile.iinMasked ?? 'не указан'} />
+          <Row label={t('doctor.visit.phone')} value={profile.phoneMasked || '—'} />
+          <Row label={t('doctor.visit.iin')} value={profile.iinMasked ?? t('doctor.visit.iinNone')} />
         </View>
       </View>
 
@@ -75,7 +78,7 @@ function VisitScreen() {
           <Text style={font.h2}>
             {appt.timeFrom}–{appt.timeTo}
           </Text>
-          <Text style={[styles.status, { color: STATUS_COLOR[appt.status] }]}>{STATUS_LABEL[appt.status]}</Text>
+          <Text style={[styles.status, { color: STATUS_COLOR[appt.status] }]}>{t(STATUS_KEY[appt.status])}</Text>
         </View>
         {appt.services.map((s) => (
           <View key={s.id} style={styles.between}>
@@ -86,16 +89,16 @@ function VisitScreen() {
         {!cancelled ? (
           <View style={styles.actions}>
             {visit === 'not_started' ? (
-              <Primary label="Начать приём" onPress={() => change('in_progress')} busy={setState.isPending} />
+              <Primary label={t('doctor.visit.start')} onPress={() => change('in_progress')} busy={setState.isPending} />
             ) : visit === 'in_progress' ? (
               <>
-                <Text style={[font.small, styles.live]}>● Идёт приём</Text>
-                <Secondary label="Завершить приём" onPress={() => change('completed')} disabled={setState.isPending} />
+                <Text style={[font.small, styles.live]}>● {t('doctor.inProgress')}</Text>
+                <Secondary label={t('doctor.visit.finish')} onPress={() => change('completed')} disabled={setState.isPending} />
               </>
             ) : (
               <>
-                <Text style={[font.small, { color: colors.success }]}>✓ Приём завершён</Text>
-                <Secondary label="Вернуть в работу" onPress={() => change('in_progress')} disabled={setState.isPending} />
+                <Text style={[font.small, { color: colors.success }]}>✓ {t('doctor.completed')}</Text>
+                <Secondary label={t('doctor.visit.reopen')} onPress={() => change('in_progress')} disabled={setState.isPending} />
               </>
             )}
             <SourceBadge source="local" />
@@ -112,24 +115,24 @@ function VisitScreen() {
         >
           <View style={styles.flex}>
             <Text style={[font.h2, own?.final ? { color: colors.success } : { color: colors.primaryText }]}>
-              {own?.final ? 'Протокол подписан' : own ? 'Продолжить протокол' : 'Заполнить протокол'}
+              {own?.final ? t('doctor.visit.protoSigned') : own ? t('doctor.visit.protoContinue') : t('doctor.visit.protoFill')}
             </Text>
             <Text style={[font.small, own?.final ? null : styles.ctaHint]}>
-              {own?.final ? 'Пациент видит его в приложении' : own ? 'Черновик сохранён, пациент его не видит' : 'По шаблону клиники'}
+              {own?.final ? t('doctor.visit.protoSignedHint') : own ? t('doctor.visit.protoDraftHint') : t('doctor.visit.protoFillHint')}
             </Text>
           </View>
           <Text style={[styles.chevron, own?.final ? { color: colors.success } : { color: colors.primaryText }]}>›</Text>
         </Pressable>
       ) : null}
 
-      <Text style={[font.h2, styles.sectionTitle]}>История обращений</Text>
+      <Text style={[font.h2, styles.sectionTitle]}>{t('doctor.visit.history')}</Text>
       {history.isPending ? (
         <ActivityIndicator color={colors.primary} />
       ) : history.isError ? (
         <ErrorState error={history.error} onRetry={() => history.refetch()} />
       ) : (
         <View style={styles.history}>
-          {history.data.data.protocols.length > 0 ? <Text style={font.small}>Протоколы</Text> : null}
+          {history.data.data.protocols.length > 0 ? <Text style={font.small}>{t('doctor.visit.historyProtocols')}</Text> : null}
           {history.data.data.protocols.map((pr: Protocol) => (
             <View key={pr.id} style={styles.card}>
               <Pressable onPress={() => setOpen(open === pr.id ? null : pr.id)} accessibilityRole="button" accessibilityState={{ expanded: open === pr.id }}>
@@ -140,24 +143,24 @@ function VisitScreen() {
                   <Text style={styles.chevronSmall}>{open === pr.id ? '⌃' : '⌄'}</Text>
                 </View>
                 <Text style={font.small}>
-                  {pr.doctorName} · {dateTimeAlmaty(pr.createdAt)}
-                  {pr.final ? '' : ' · черновик'}
+                  {pr.doctorName} · {dateTimeAlmatyL(pr.createdAt, locale)}
+                  {pr.final ? '' : ` · ${t('doctor.visit.draftSuffix')}`}
                 </Text>
               </Pressable>
               {open === pr.id ? <ProtocolView protocol={pr} showHeader={false} /> : null}
             </View>
           ))}
-          <Text style={font.small}>Приёмы</Text>
+          <Text style={font.small}>{t('doctor.visit.historyVisits')}</Text>
           {history.data.data.appointments.slice(0, 20).map((a) => (
             <View key={a.id} style={styles.historyRow}>
               <Text style={[font.small, styles.historyDate]}>{a.day.split('-').reverse().join('.')}</Text>
               <View style={styles.flex}>
                 <Text style={font.body} numberOfLines={1}>
-                  {a.services.map((s) => s.name).join(', ') || 'Приём'}
+                  {a.services.map((s) => s.name).join(', ') || t('doctor.visit')}
                 </Text>
                 <Text style={font.small} numberOfLines={1}>
-                  {a.doctorName} · <Text style={{ color: STATUS_COLOR[a.status] }}>{STATUS_LABEL[a.status]}</Text>
-                  {a.hasProtocol ? ' · протокол' : ''}
+                  {a.doctorName} · <Text style={{ color: STATUS_COLOR[a.status] }}>{t(STATUS_KEY[a.status])}</Text>
+                  {a.hasProtocol ? ` · ${t('doctor.visit.protocolSuffix')}` : ''}
                 </Text>
               </View>
             </View>
@@ -168,15 +171,12 @@ function VisitScreen() {
   );
 }
 
-function age(birth: string): string {
+function ageYears(birth: string): number {
   const b = new Date(`${birth}T00:00:00Z`);
   const now = new Date();
   let y = now.getUTCFullYear() - b.getUTCFullYear();
   if (now.getUTCMonth() < b.getUTCMonth() || (now.getUTCMonth() === b.getUTCMonth() && now.getUTCDate() < b.getUTCDate())) y--;
-  const m10 = y % 10;
-  const m100 = y % 100;
-  const w = m10 === 1 && m100 !== 11 ? 'год' : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? 'года' : 'лет';
-  return `${y} ${w}`;
+  return y;
 }
 
 function Row({ label, value }: { label: string; value: string }) {

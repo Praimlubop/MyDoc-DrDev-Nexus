@@ -9,6 +9,7 @@
 import type { Role } from '../../../contracts/api.ts';
 import { checkPassword, hashPassword } from './crypto.ts';
 import type { Store } from './store.ts';
+import type { TenantRegistry } from './tenants.ts';
 
 export const CREDENTIALS = 'credentials';
 export interface Credential { phone: string; role: Role; hash: string; updatedAt: number; temporary?: boolean }
@@ -54,4 +55,29 @@ export function passwordProblem(password: string, phone: string): string | null 
   if (!/\p{L}/u.test(password) || !/\d/.test(password)) return 'В пароле нужны и буквы, и цифры.';
   if (password.replace(/\D/g, '').includes(phone.slice(-7))) return 'Пароль не должен содержать номер телефона.';
   return null;
+}
+
+export interface ManagerAccount { hash: string; tenantId: string }
+
+/**
+ * Учётные записи руководителей из секрета MANAGER_ACCOUNTS: JSON [{ phone, hash, tenantId }], hash — PBKDF2
+ * (scripts/manager-accounts.mjs). Роль manager выдаётся только отсюда, только для тестового стенда и только для клиники,
+ * подключённой к шлюзу. Номер из DEMO_PHONES исключён: демо-доступ не должен открывать финансовую аналитику.
+ */
+export function parseManagerAccounts(raw: string | undefined, registry: TenantRegistry, demoPhones: ReadonlySet<string> = new Set()): Map<string, ManagerAccount> {
+  const out = new Map<string, ManagerAccount>();
+  if (!raw) return out;
+  try {
+    const list = JSON.parse(raw) as Array<{ phone?: unknown; hash?: unknown; tenantId?: unknown }>;
+    for (const item of Array.isArray(list) ? list : []) {
+      const phone = String(item.phone ?? '').replace(/\D/g, '');
+      const tenant = typeof item.tenantId === 'string' ? registry.get(item.tenantId) : undefined;
+      const ok = /^7\d{10}$/.test(phone) && !demoPhones.has(phone) && !!tenant?.config.testStand && typeof item.hash === 'string' && /^pbkdf2\$[\w-]+\$[\w-]+$/.test(item.hash);
+      if (ok) out.set(phone, { hash: item.hash as string, tenantId: item.tenantId as string });
+      else console.warn('MANAGER_ACCOUNTS: запись пропущена — неверный формат, клиника не тестовый стенд или номер демо-аккаунта.');
+    }
+  } catch {
+    console.warn('MANAGER_ACCOUNTS: не JSON, не используется.');
+  }
+  return out;
 }

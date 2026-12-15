@@ -1,6 +1,6 @@
 import { ThemeSwitch } from '../ui/ThemeSwitch';
 import { ThemeProvider } from '../ui/ThemeProvider';
-import { LocaleProvider } from '../i18n';
+import { LocaleProvider, useI18n } from '../i18n';
 import { LanguageSwitch } from '../i18n/LanguageSwitch';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -17,6 +17,7 @@ export default function RootLayout() {
 }
 function Navigation() {
   const { colors } = useTheme();
+  const { t } = useI18n();
   const [client] = useState(
     () =>
       new QueryClient({
@@ -49,18 +50,18 @@ function Navigation() {
           headerTitleStyle: { fontSize: 17, fontWeight:'600', color:colors.text },
           headerStyle: { backgroundColor: colors.bg },
           contentStyle: { backgroundColor: colors.bg },
-          headerBackTitle: 'Назад',
+          headerBackTitle: t('common.back'),
         }}
       >
         <Stack.Screen name="index" options={{ title: 'MyDoc Care', headerBackVisible: false, headerRight: () => <AccountButton /> }} />
-        <Stack.Screen name="login" options={{ title: 'Вход', headerRight: () => <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><LanguageSwitch /><ThemeSwitch /></View> }} />
-        <Stack.Screen name="appearance" options={{ title: 'Оформление' }} />
-        <Stack.Screen name="integration" options={{ title: 'Интеграция MyDoc' }} />
-        <Stack.Screen name="profile" options={{ title: 'Профиль' }} />
-        <Stack.Screen name="clinic/[branchId]" options={{ title: 'Услуги' }} />
-        <Stack.Screen name="doctor/index" options={{ title: 'Приёмы', headerRight: () => <AccountButton /> }} />
-        <Stack.Screen name="doctor/visit/[id]" options={{ title: 'Приём' }} />
-        <Stack.Screen name="doctor/protocol/[id]" options={{ title: 'Протокол' }} />
+        <Stack.Screen name="login" options={{ title: t('login.header'), headerRight: () => <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><LanguageSwitch /><ThemeSwitch /></View> }} />
+        <Stack.Screen name="appearance" options={{ title: t('appearance.title') }} />
+        <Stack.Screen name="integration" options={{ title: t('integration.title') }} />
+        <Stack.Screen name="profile" options={{ title: t('profile.title') }} />
+        <Stack.Screen name="clinic/[branchId]" options={{ title: t('booking.title') }} />
+        <Stack.Screen name="doctor/index" options={{ title: t('doctor.visitsTitle'), headerRight: () => <AccountButton /> }} />
+        <Stack.Screen name="doctor/visit/[id]" options={{ title: t('doctor.visit') }} />
+        <Stack.Screen name="doctor/protocol/[id]" options={{ title: t('doctor.protocol') }} />
       </Stack>
     </QueryClientProvider>
   );
@@ -70,12 +71,13 @@ function Navigation() {
 function AccountButton() {
   const { colors } = useTheme();
   const session = useSession((s) => s.session);
+  const { t } = useI18n();
   return (
     <View style={{flexDirection:'row',alignItems:'center',gap:4}}>
       <ThemeSwitch />
       <Link href={session ? '/profile' : '/login'} asChild>
         <Pressable accessibilityRole="button" hitSlop={{top:4,bottom:4}} style={{ paddingHorizontal: 8, minHeight:44, justifyContent: 'center' }}>
-          <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{session ? 'Профиль' : 'Войти'}</Text>
+          <Text style={{ color: colors.primary, fontSize: 16, fontWeight: '600' }}>{session ? t('profile.title') : t('profile.login')}</Text>
         </Pressable>
       </Link>
     </View>

@@ -12,7 +12,7 @@
  * записи, услуги и цены — живые данные MyDoc.
  */
 import { Hono } from 'hono';
-import type { AppNotification, CareGapRow, CareStep, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
+import type { AppNotification, CareGapRow, CareStep, CareSuggestResponse, ClinicMetric, DoctorMemoryEntry, ISODate, Protocol, Service, ServiceMatch, ServiceSearchResult } from '../../../contracts/api.ts';
 import { assertCareRelation, ownCareStepRecord, ownPatientRecords } from '../core/access.ts';
 import { Catalog, TTL } from '../core/catalog.ts';
 import { GatewayError, badRequest, envelope, notFound } from '../core/http.ts';
@@ -23,9 +23,10 @@ import type { Store } from '../core/store.ts';
 import type { Tenant, TenantRegistry } from '../core/tenants.ts';
 import { linkSteps } from '../care/dependencies.ts';
 import { classifyCondition, type ConditionKind } from '../care/condition-kind.ts';
-import { analyzeSteps, extractSteps, normalize, queryConcept, explainGuards, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
+import { analyzeSteps, normalize, queryConcept, explainGuards, serviceGuard, specificConcept, type StepDraft } from '../care/engine.ts';
 import { forgetChoice, listMemory, lookupMemory, memoryKey, recordChoice, type MemoryActor } from '../care/memory.ts';
 import { SEMANTIC_POLICY, SemanticSearch } from '../care/semantic.ts';
+import { nexusSuggest } from '../nexus/suggest.ts';
 import { ALMATY_OFFSET_SEC, dayTsToISO, mapBookingService, mapSeeing, todayAlmaty, type RawBookingService, type RawJournal, type RawPatient, type RawSeeing } from '../mydoc/mappers.ts';
 import { LOCAL_PROTOCOLS, linkAppointment, parseProtocolId, patientJournal, publicProtocol, type LocalProtocol } from './protocols.ts';
 
@@ -381,21 +382,50 @@ export function careRoutes(deps: CareDeps) {
     const { protocol, tenant, doctor } = await protocolForDoctor(s, c.req.param('id'));
     const [services, specialty] = await Promise.all([branchServices(tenant, protocol.branchId), specialtyOf(tenant, protocol.doctorId, protocol.branchId)]);
     const protocolDate = todayAlmaty(Date.parse(protocol.createdAt));
-    const drafts = extractSteps(protocol.sections, { date: protocolDate, title: protocol.title, specialty, services });
     const existing = stepsOfProtocol(tenant.config.id, protocol.id);
     const actor = actorOf(s, tenant.config.id, protocol.branchId, doctor.userId);
-    // Добавленные врачом вручную шаги повторный разбор не трогает.
-    for (const old of existing) if (old.status === 'suggested' && !old.manual) store.delete(CARE_STEPS, old.id);
     const decided = existing.filter((x) => x.status !== 'suggested' || x.manual);
     const engineId = (x: StoredStep) => (x.suggested.engineServiceId !== undefined ? x.suggested.engineServiceId : x.suggested.serviceId);
     const same = (d: StepDraft, x: StoredStep) => x.concept === d.concept && engineId(x) === (d.match?.serviceId ?? null) && x.quote === d.quote;
     const stamp = new Date(now()).toISOString();
-    const open = drafts.filter((d) => !decided.some((x) => same(d, x)));
-    const enriched = await Promise.all(open.map((d) => enrich(d, tenant, protocol.branchId, services, actor)));
-    const fresh = enriched.map((d) => toStored(d, protocol, doctor, protocolDate, stamp));
-    for (const st of fresh) store.set(CARE_STEPS, st.id, st);
+    const bookable = services.filter((x) => x.online !== false);
+    // Nexus Orchestrator: разбор (правила → память → BGE-M3 по утверждённой политике) теми же функциями, что и раньше,
+    // затем независимые проверки агентов. Предложение не меняется; трасса — дополнительная информация только врачу.
+    let fresh: StoredStep[] = [];
+    const { trace } = await nexusSuggest(
+      {
+        sections: protocol.sections,
+        ctx: { date: protocolDate, title: protocol.title, specialty, services },
+        isDecided: (d) => decided.some((x) => same(d, x)),
+        decided: decided.map(publicStep),
+        enrich: (d) => enrich(d, tenant, protocol.branchId, services, actor),
+        memory: (d) =>
+          lookupMemory(store, actor, memoryKey(d.kind, d.concept, d.quote), bookable, (svc) => serviceGuard(d.quote, svc, false), now(), {
+            quote: d.quote,
+            engineServiceId: d.match?.serviceId ?? null,
+            alternatives: (d.alternatives ?? []).map((a) => a.serviceId),
+          }),
+        materialize: (enriched) => {
+          // Добавленные врачом вручную шаги повторный разбор не трогает.
+          for (const old of existing) if (old.status === 'suggested' && !old.manual) store.delete(CARE_STEPS, old.id);
+          fresh = enriched.map((d) => toStored(d, protocol, doctor, protocolDate, stamp));
+          for (const st of fresh) store.set(CARE_STEPS, st.id, st);
+          return fresh.map(publicStep);
+        },
+        // Независимая сверка по смыслу — отдельным лимитом, чтобы не занимать лимит поиска врача в «Другой услуге».
+        semantic: deps.semantic
+          ? {
+              off: deps.semantic.allowed(tenant.config),
+              search: (quote, guard) =>
+                deps.semantic!.search(tenant.config, protocol.branchId, quote, bookable, { limit: 5, guard, actor: `nexus:${actor.sandbox ?? `${actor.tenantId}:${actor.doctorId}`}` }),
+            }
+          : null,
+      },
+      { now },
+    );
     const list = linkSteps([...decided, ...fresh].map(publicStep));
-    return c.json(envelope(list, { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }));
+    const body: CareSuggestResponse = { ...envelope(list, { source: 'local', tenantId: tenant.config.id, branchId: protocol.branchId }), ...(trace ? { nexusTrace: trace } : {}) };
+    return c.json(body);
   });
 
   /**

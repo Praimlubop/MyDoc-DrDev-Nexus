@@ -14,11 +14,13 @@ import { useSession } from '../../auth/session';
 import { Button, Card, ChoiceChip, Field } from '../../ui/Controls';
 import { SourceBadge, TestCardBadge } from '../../ui/SourceBadge';
 import { space, useTheme } from '../../ui/theme';
+import { useI18n } from '../../i18n';
 
 type Props = { slot: Omit<CreateAppointmentRequest, 'idempotencyKey'>; summary: string; close: () => void; demo: boolean };
 
 export function Confirm({ slot, summary, close, demo }: Props) {
   const { colors, font } = useTheme();
+  const { t } = useI18n();
   const reduced = useReducedMotion();
   const session = useSession(s => s.session);
   const ready = useSession(s => s.ready);
@@ -64,9 +66,9 @@ export function Confirm({ slot, summary, close, demo }: Props) {
       if (visit) {
         setFound(true);
         setResult(visit);
-      } else setError('Пока нет однозначного совпадения. Ответ может задержаться. Проверьте позже или свяжитесь с клиникой.');
+      } else setError(t('booking.noMatch'));
     } catch {
-      setError('Не удалось загрузить записи. Попробуйте проверить ещё раз, когда появится связь.');
+      setError(t('booking.loadVisitsFailed'));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -111,12 +113,12 @@ export function Confirm({ slot, summary, close, demo }: Props) {
     } catch (e) {
       if (e instanceof ApiError && e.code === 'SLOT_TAKEN') {
         setTaken(true);
-        setError('Это время уже заняли. Вернитесь к расписанию и выберите другое окно.');
+        setError(t('booking.slotTaken'));
         void cache.invalidateQueries({ queryKey: ['slots', slot.branchId], refetchType: 'none' });
       } else if (writing && (!(e instanceof ApiError) || !e.status || e.status >= 500 || e.code === 'CONFLICT' || e.code === 'INTERNAL')) {
         setUnknown(true);
-        setError('Не удалось проверить результат. Сверьте записи в профиле или уточните в клинике до повторной попытки.');
-      } else setError(e instanceof ApiError ? e.message : 'Не удалось продолжить. Проверьте данные.');
+        setError(t('booking.unknownResult'));
+      } else setError(e instanceof ApiError ? e.message : t('booking.continueFailed'));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -132,56 +134,56 @@ export function Confirm({ slot, summary, close, demo }: Props) {
   return <Modal visible animationType={reduced ? 'none' : 'fade'} onRequestClose={back}>
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
       <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
-        <Text style={font.title}>{found ? 'Запись найдена' : result ? 'Запись создана' : 'Подтверждение записи'}</Text>
+        <Text style={font.title}>{found ? t('booking.found') : result ? t('booking.created') : t('booking.confirmTitle')}</Text>
         <Card>
           {training && <TestCardBadge />}
           {result && <SourceBadge source={result.source} />}
           <View style={{ borderLeftWidth: 4, borderLeftColor: clinic?.accentColor ?? colors.primary, paddingLeft: space.sm }}>
-            <Text style={font.small}>{clinic ? clinic.tenantName + ' · ' + clinic.name : 'Филиал ' + slot.branchId}</Text>
+            <Text style={font.small}>{clinic ? clinic.tenantName + ' · ' + clinic.name : t('booking.branchFallback', { id: slot.branchId })}</Text>
             <Text style={font.h2}>{summary}</Text>
           </View>
-          <Text style={font.small}>{training ? 'Учебный сценарий. Используйте только вымышленные данные.' :
-            result ? result.source === 'live' ? 'Запись зарегистрирована в клинике.' : 'Запись сохранена в приложении.' : 'После подтверждения запись поступит в клинику.'}</Text>
+          <Text style={font.small}>{training ? t('booking.trainingNote') :
+            result ? result.source === 'live' ? t('booking.registered') : t('booking.savedLocal') : t('booking.willReach')}</Text>
         </Card>
         {result && issued && <Card>
-          <Text style={font.h2}>{training ? 'Временный пароль' : 'Задайте пароль для входа'}</Text>
-          <Text style={font.body}>{training ? 'Тестовая карта стенда MyDoc. Повторно войти можно по коду.' : 'В ближайшие 15 минут это можно сделать в профиле без текущего пароля. Позже войти можно по коду в WhatsApp.'}</Text>
-          {!!temporary && <ChoiceChip label={revealed ? 'Скрыть демо-пароль' : 'Показать демо-пароль'} selected={revealed} onPress={() => setRevealed(!revealed)} />}
+          <Text style={font.h2}>{training ? t('booking.tempPassword') : t('booking.setPassword')}</Text>
+          <Text style={font.body}>{training ? t('booking.tempPasswordText') : t('booking.setPasswordText')}</Text>
+          {!!temporary && <ChoiceChip label={revealed ? t('booking.hideDemoPassword') : t('booking.showDemoPassword')} selected={revealed} onPress={() => setRevealed(!revealed)} />}
           {!!temporary && revealed && <Text style={font.body}>{temporary}</Text>}
-          {!training && <ChoiceChip label="Задать пароль в профиле" selected={false} onPress={() => { close(); router.replace('/profile'); }} />}
+          {!training && <ChoiceChip label={t('booking.setPasswordInProfile')} selected={false} onPress={() => { close(); router.replace('/profile'); }} />}
         </Card>}
-        {result ? <Button label="Мои записи" onPress={done} /> : <>
-          {session?.activeRole === 'doctor' ? <Text style={font.body}>Переключитесь на роль пациента в профиле.</Text> : <>
+        {result ? <Button label={t('booking.myVisits')} onPress={done} /> : <>
+          {session?.activeRole === 'doctor' ? <Text style={font.body}>{t('booking.switchRole')}</Text> : <>
             {guest && !otp && <>
-              <Field label="Телефон" keyboardType="phone-pad" value={phone} onChangeText={setPhone} placeholder="+7" />
-              {!!demoPhone && <ChoiceChip label="Подставить тестовый номер" selected={digits === demoPhone} onPress={() => setPhone(demoPhone)} />}
+              <Field label={t('booking.phone')} keyboardType="phone-pad" value={phone} onChangeText={setPhone} placeholder="+7" />
+              {!!demoPhone && <ChoiceChip label={t('booking.useTestPhone')} selected={digits === demoPhone} onPress={() => setPhone(demoPhone)} />}
             </>}
             {guest && otp && !ticket && <>
-              <Text style={font.body}>{otp.demoCode ? 'Имитация WhatsApp · код ' + otp.demoCode : 'Введите код из WhatsApp'}</Text>
-              <Field label="Код" keyboardType="number-pad" value={code} onChangeText={setCode} maxLength={8} />
-              {!busy && <ChoiceChip label="Изменить номер или запросить заново" selected={false} onPress={() => { setOtp(undefined); setCode(''); setError(''); }} />}
+              <Text style={font.body}>{otp.demoCode ? t('booking.mockCode', { code: otp.demoCode }) : t('booking.enterCode')}</Text>
+              <Field label={t('booking.code')} keyboardType="number-pad" value={code} onChangeText={setCode} maxLength={8} />
+              {!busy && <ChoiceChip label={t('booking.changePhone')} selected={false} onPress={() => { setOtp(undefined); setCode(''); setError(''); }} />}
             </>}
             {form && !unknown && !taken && <>
-              <Field label="Фамилия и имя" value={name} onChangeText={setName} autoComplete="off" />
-              <Field label="Дата рождения" placeholder="ДД.ММ.ГГГГ" keyboardType="number-pad" value={birth}
+              <Field label={t('booking.fullName')} value={name} onChangeText={setName} autoComplete="off" />
+              <Field label={t('booking.birthDate')} placeholder={t('booking.birthPlaceholder')} keyboardType="number-pad" value={birth}
                 onChangeText={v => setBirth(v.replace(/\D/g, '').slice(0,8).replace(/^(\d{2})(\d)/,'$1.$2').replace(/^(\d{2}\.\d{2})(\d)/,'$1.$2'))} />
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
-                <ChoiceChip label="Женский" selected={sex === 'female'} onPress={() => setSex('female')} />
-                <ChoiceChip label="Мужской" selected={sex === 'male'} onPress={() => setSex('male')} />
+                <ChoiceChip label={t('booking.female')} selected={sex === 'female'} onPress={() => setSex('female')} />
+                <ChoiceChip label={t('booking.male')} selected={sex === 'male'} onPress={() => setSex('male')} />
               </View>
-              <ChoiceChip label={resident ? 'Резидент РК · сменить' : 'Нерезидент · сменить'} selected={false}
+              <ChoiceChip label={resident ? t('booking.resident') : t('booking.nonResident')} selected={false}
                 onPress={() => { setResident(!resident); setDocument(''); }} />
-              <Field label={resident ? 'ИИН · 12 цифр' : 'Номер паспорта'} keyboardType={resident ? 'number-pad' : 'default'}
+              <Field label={resident ? t('booking.iinField') : t('booking.passportField')} keyboardType={resident ? 'number-pad' : 'default'}
                 value={document} secureTextEntry autoComplete="off" maxLength={resident ? 12 : 20} onChangeText={setDocument} />
             </>}
             {!!error && <Text accessibilityRole="alert" style={{ ...font.body, color: colors.danger }}>{error}</Text>}
-            {unknown && !guest && <Button label="Проверить мои записи" busy={busy} onPress={checkExisting} />}
-            {unknown && guest && <Text style={font.body}>Войдите по тому же номеру и проверьте раздел «Записи».</Text>}
+            {unknown && !guest && <Button label={t('booking.checkMine')} busy={busy} onPress={checkExisting} />}
+            {unknown && guest && <Text style={font.body}>{t('booking.unknownGuest')}</Text>}
             {!unknown && !taken && <Button busy={busy} disabled={!ready || !valid} onPress={submit}
-              label={!guest || form ? 'Подтвердить запись' : otp ? 'Проверить код' : 'Получить код'} />}
-            {guest && !busy && <ChoiceChip label="Уже есть профиль · войти" selected={false} onPress={() => { close(); router.push('/login'); }} />}
+              label={!guest || form ? t('booking.confirm') : otp ? t('booking.verifyCode') : t('booking.getCode')} />}
+            {guest && !busy && <ChoiceChip label={t('booking.haveProfile')} selected={false} onPress={() => { close(); router.push('/login'); }} />}
           </>}
-          {!busy && <ChoiceChip label="Вернуться к расписанию" selected={false} onPress={back} />}
+          {!busy && <ChoiceChip label={t('booking.backToSchedule')} selected={false} onPress={back} />}
         </>}
       </ScrollView>
     </SafeAreaView>

@@ -1,5 +1,6 @@
 /** Форматирование дат и статусов для экранов. Время MyDoc — по Алматы (UTC+5). */
 import type { AppointmentStatus } from '../../../contracts/api';
+import type { Key } from '../i18n/ru';
 import type { Palette } from './theme';
 
 const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
@@ -54,6 +55,16 @@ export const STATUS_LABEL: Record<AppointmentStatus, string> = {
   confirmed: 'Подтвердил',
   prepaid: 'Предоплата',
   cancelled: 'Отменена',
+};
+
+/** Ключи словаря для статусов записи: `t(STATUS_KEY[status])` вместо STATUS_LABEL там, где экран переведён. */
+export const STATUS_KEY: Record<AppointmentStatus, Key> = {
+  waiting: 'common.status.waiting',
+  arrived: 'common.status.arrived',
+  no_show: 'common.status.no_show',
+  confirmed: 'common.status.confirmed',
+  prepaid: 'common.status.prepaid',
+  cancelled: 'common.status.cancelled',
 };
 
 export function statusColors(colors: Palette): Record<AppointmentStatus, string> {

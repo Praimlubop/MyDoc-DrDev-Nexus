@@ -14,6 +14,8 @@ import { ProtocolView } from '../../../ui/ProtocolView';
 import { Empty, ErrorState, Loading } from '../../../ui/States';
 import { RoleGate } from '../../../auth/RoleGate';
 import { makeStyles, radius, space, useTheme } from '../../../ui/theme';
+import { useI18n } from '../../../i18n';
+import { clockHm, pluralForm } from '../../../i18n/dates';
 
 export default function ProtocolScreenScreen() {
   // Ключ по записи: при переходе к другой записи экран создаётся заново.
@@ -28,6 +30,7 @@ export default function ProtocolScreenScreen() {
 
 function ProtocolScreen() {
   const styles = useStyles();
+  const { t } = useI18n();
   const p = useLocalSearchParams<{ id: string; branchId: string }>();
   const id = Number(p.id);
   const branchId = Number(p.branchId);
@@ -42,14 +45,14 @@ function ProtocolScreen() {
   if (own?.final) {
     return (
       <ScrollView contentContainerStyle={styles.page}>
-        <Stack.Screen options={{ title: 'Протокол' }} />
+        <Stack.Screen options={{ title: t('doctor.protocol') }} />
         <ProtocolView protocol={own} />
         <CareStepsReview protocol={own} />
       </ScrollView>
     );
   }
   const list = templates.data.data;
-  if (list.length === 0) return <Empty text="В клинике пока нет шаблонов протоколов." />;
+  if (list.length === 0) return <Empty text={t('doctor.protocol.noTemplates')} />;
   return <ProtocolEditor id={id} list={list} own={own} />;
 }
 
@@ -63,6 +66,7 @@ function draftOf(list: ProtocolTemplate[], own: Protocol | null) {
 
 function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[]; own: Protocol | null }) {
   const { colors, font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const save = useSaveProtocol(id);
   const [draft] = useState(() => draftOf(list, own));
@@ -78,7 +82,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
   const [hint, setHint] = useState('');
   const askSign = () => {
     if (missing.length) {
-      setHint(`Перед подписью заполните: ${[...new Set(missing)].join(', ')}. Черновик можно сохранить и без них.`);
+      setHint(t('doctor.protocol.mustFill', { fields: [...new Set(missing)].join(', ') }));
       return;
     }
     setHint('');
@@ -89,23 +93,24 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
     setConfirm(false);
     save.mutate(
       { appointmentId: id, templateId: template.id, sections: toSections(template, values), final },
-      { onSuccess: (res) => setSavedAt(res.data.final ? null : new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })) },
+      { onSuccess: (res) => setSavedAt(res.data.final ? null : clockHm(new Date())) },
     );
   };
-  const error = save.error instanceof ApiError ? save.error.message : save.error ? 'Не удалось сохранить. Проверьте связь и повторите.' : '';
+  const error = save.error instanceof ApiError ? save.error.message : save.error ? t('doctor.protocol.saveFailed') : '';
+  const fieldsCount = (n: number) => t(`doctor.protocol.fields.${pluralForm(n)}`, { n });
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
-      <Stack.Screen options={{ title: template ? 'Протокол' : 'Выбор шаблона' }} />
+      <Stack.Screen options={{ title: template ? t('doctor.protocol') : t('doctor.protocol.chooseTemplate') }} />
       <ScrollView contentContainerStyle={styles.page} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
         {!template ? (
           <>
-            <Text style={font.small}>Шаблоны собраны из протоколов клиники в MyDoc: те же разделы и поля, без данных пациентов.</Text>
-            {list.map((t) => (
-              <Pressable key={t.id} style={styles.template} onPress={() => setTemplateId(t.id)} accessibilityRole="button">
-                <Text style={[font.body, styles.bold]}>{t.title}</Text>
+            <Text style={font.small}>{t('doctor.protocol.templatesHint')}</Text>
+            {list.map((tpl) => (
+              <Pressable key={tpl.id} style={styles.template} onPress={() => setTemplateId(tpl.id)} accessibilityRole="button">
+                <Text style={[font.body, styles.bold]}>{tpl.title}</Text>
                 <Text style={font.small}>
-                  {[t.specialty, `${t.sections.reduce((n, s) => n + s.fields.length, 0)} полей`].filter(Boolean).join(' · ')}
+                  {[tpl.specialty,fieldsCount(tpl.sections.reduce((n, s) => n + s.fields.length, 0))].filter(Boolean).join(' · ')}
                 </Text>
               </Pressable>
             ))}
@@ -116,7 +121,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
               <Text style={[font.h2, styles.flex]}>{template.title}</Text>
               {!own ? (
                 <Pressable onPress={() => setTemplateId(null)} accessibilityRole="button" hitSlop={8}>
-                  <Text style={styles.link}>Другой шаблон</Text>
+                  <Text style={styles.link}>{t('doctor.protocol.otherTemplate')}</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -128,9 +133,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
                 ))}
               </View>
             ))}
-            <Text style={font.small}>
-              Протокол сохраняется в приложении. В МИС MyDoc он не передаётся: метода сохранения протоколов в API пока нет.
-            </Text>
+            <Text style={font.small}>{t('doctor.protocol.localNote')}</Text>
           </>
         )}
       </ScrollView>
@@ -138,23 +141,23 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
         <View style={styles.footer}>
           {hint ? <Text style={styles.error} accessibilityRole="alert">{hint}</Text> : null}
           {error ? <Text style={styles.error}>{error}</Text> : null}
-          {savedAt && !error ? <Text style={font.small}>Черновик сохранён в {savedAt}</Text> : null}
+          {savedAt && !error ? <Text style={font.small}>{t('doctor.protocol.draftSaved', { time: savedAt })}</Text> : null}
           {confirm ? (
             <View style={styles.confirm}>
-              <Text style={font.body}>Подписать протокол? Пациент увидит его в приложении, изменить его будет нельзя.</Text>
+              <Text style={font.body}>{t('doctor.protocol.confirmSign')}</Text>
               <View style={styles.row}>
                 <Pressable style={[styles.secondary, styles.flex]} onPress={() => setConfirm(false)} accessibilityRole="button">
-                  <Text style={styles.secondaryText}>Отмена</Text>
+                  <Text style={styles.secondaryText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{t('common.cancel')}</Text>
                 </Pressable>
                 <Pressable style={[styles.primary, styles.flex]} onPress={() => submit(true)} accessibilityRole="button">
-                  <Text style={styles.primaryText}>Подписать</Text>
+                  <Text style={styles.primaryText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{t('doctor.protocol.sign')}</Text>
                 </Pressable>
               </View>
             </View>
           ) : (
             <View style={styles.row}>
               <Pressable style={[styles.secondary, styles.flex]} onPress={() => submit(false)} disabled={save.isPending || filled === 0} accessibilityRole="button">
-                <Text style={[styles.secondaryText, filled === 0 && styles.disabled]}>В черновик</Text>
+                <Text style={[styles.secondaryText, filled === 0 && styles.disabled]} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{t('doctor.protocol.toDraft')}</Text>
               </Pressable>
               <Pressable
                 style={[styles.primary, styles.flex, (save.isPending || filled === 0) && { opacity: 0.5 }]}
@@ -162,7 +165,7 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
                 disabled={save.isPending || filled === 0}
                 accessibilityRole="button"
               >
-                {save.isPending ? <ActivityIndicator color={colors.primaryText} /> : <Text style={styles.primaryText}>Подписать</Text>}
+                {save.isPending ? <ActivityIndicator color={colors.primaryText} /> : <Text style={styles.primaryText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>{t('doctor.protocol.sign')}</Text>}
               </Pressable>
             </View>
           )}
@@ -174,8 +177,9 @@ function ProtocolEditor({ id, list, own }: { id: number; list: ProtocolTemplate[
 
 function FieldInput({ field, value, onChange }: { field: ProtocolField; value: string; onChange: (v: string) => void }) {
   const { colors, font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
-  const label = (field.label || 'Заключение') + (field.required ? ' *' : '');
+  const label = (field.label || t('doctor.protocol.conclusion')) + (field.required ? ' *' : '');
   if (field.type === 'select2' && field.options?.length) {
     return (
       <View style={styles.field}>
@@ -199,7 +203,7 @@ function FieldInput({ field, value, onChange }: { field: ProtocolField; value: s
     <View style={styles.field}>
       <Text style={font.small}>
         {label}
-        {field.type === 'mkb' ? ' (МКБ-10)' : ''}
+        {field.type === 'mkb' ? t('common.mkb') : ''}
       </Text>
       <View style={styles.inputRow}>
         <TextInput
@@ -208,7 +212,7 @@ function FieldInput({ field, value, onChange }: { field: ProtocolField; value: s
           multiline={multiline}
           style={[styles.input, multiline && styles.textarea, styles.flex]}
           keyboardType={field.type === 'numbers' ? 'decimal-pad' : 'default'}
-          placeholder={field.type === 'mkb' ? 'Например: J06.9 ОРВИ' : field.type === 'numbers' ? '0' : ''}
+          placeholder={field.type === 'mkb' ? t('doctor.protocol.mkbExample') : field.type === 'numbers' ? '0' : ''}
           placeholderTextColor={colors.textMuted}
           accessibilityLabel={label}
           maxLength={4000}

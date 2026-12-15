@@ -1,5 +1,7 @@
 import { CareCategories, EditorialTitle, SearchEntry, WelcomePhoto } from '../ui/CareEditorial';
-import { todayAlmaty, dayNumber, weekdayShort } from '../ui/format';
+import { todayAlmaty, dayNumber } from '../ui/format';
+import { useI18n } from '../i18n';
+import { dateYearL, weekdayShortL } from '../i18n/dates';
 import { AppearanceLink } from '../ui/AppearanceLink';
 import { useHealth } from '../api/auth';
 import { Hero, Icon } from '../ui/Identity';
@@ -14,17 +16,20 @@ import { radius, space, makeStyles, useTheme } from '../ui/theme';
 
 export default function ClinicsScreen() {
   const { colors, font } = useTheme();
+  const { t, locale } = useI18n();
   const styles = useStyles();
   const { width, fontScale } = useWindowDimensions();
   const compact = width / fontScale < 340;
   const today = todayAlmaty();
   const patient = useSession(s => s.session?.activeRole === 'patient');
   const doctor = useSession(s => s.session?.activeRole === 'doctor');
+  const manager = useSession(s => s.session?.activeRole === 'manager');
   const ready = useSession(s => s.ready);
   const health = useHealth();
   const q = useClinics();
   if (!ready) return <Loading />;
   if (doctor) return <Redirect href="/doctor" />;
+  if (manager) return <Redirect href="/manager" />;
   if (q.isPending) return <Loading />;
   if (q.isError) return <View style={{flex:1,padding:space.lg}}>
     <AppearanceLink />
@@ -37,31 +42,31 @@ export default function ClinicsScreen() {
       data={clinics}
       keyExtractor={(c) => `${c.tenantId}:${c.branchId}`}
       ListFooterComponent={<View style={{marginTop:space.xl}}><AppearanceLink /></View>}
-      ListEmptyComponent={<Empty text="Клиники пока не подключены." />}
+      ListEmptyComponent={<Empty text={t('home.noClinics')} />}
       ListHeaderComponent={
         <View style={{ gap: space.lg, marginBottom:space.md }}>
           {!patient && <WelcomePhoto />}
-          <EditorialTitle>{patient ? 'Ваше здоровье' : 'Найдите помощь рядом'}</EditorialTitle>
+          <EditorialTitle>{patient ? t('home.healthTitle') : t('home.findNear')}</EditorialTitle>
           <SearchEntry onPress={() => router.push('/search')} />
           <CareCategories onChoose={index => index === 2 ? router.push('/search') : router.push({ pathname: '/search', params: { mode: index === 0 ? 'doctors' : 'services' } })} />
-          {health.data?.data.instance === 'backup' && <Text style={font.small}>Резервный сервер</Text>}
+          {health.data?.data.instance === 'backup' && <Text style={font.small}>{t('home.backup')}</Text>}
           {patient ? <Hero>
             <Pressable accessibilityRole="button" onPress={() => router.push('/patient')} style={({ pressed }) => [styles.entry, pressed && { opacity: 0.8 }]}>
-              <Text style={{ ...font.body, flex:1, fontWeight:'600' }}>К визитам и маршруту</Text><Icon name="Далее" />
+              <Text style={{ ...font.body, flex:1, fontWeight:'600' }}>{t('home.toVisits')}</Text><Icon name="Далее" />
             </Pressable>
           </Hero> :
           <View style={styles.intro}>
             <View style={{flex:1,gap:space.sm}}>
-              <Text style={{ ...font.h2, color:colors.onJourney }}>Без регистрации</Text>
-              <Text style={{ ...font.body, color:colors.onJourney }}>Выберите врача и время. Войти можно при подтверждении.</Text>
+              <Text style={{ ...font.h2, color:colors.onJourney }}>{t('home.guestTitle')}</Text>
+              <Text style={{ ...font.body, color:colors.onJourney }}>{t('home.guestText')}</Text>
             </View>
-            {!compact && <View accessible accessibilityLabel={'Сегодня по времени клиники, ' + today} style={styles.calendar}>
-              <View style={styles.cap}><Text style={{ ...font.small,color:colors.primaryText,fontWeight:'700' }}>{weekdayShort(today).toUpperCase()}</Text></View>
+            {!compact && <View accessible accessibilityLabel={t('home.todayLabel', { date: dateYearL(today, locale) })} style={styles.calendar}>
+              <View style={styles.cap}><Text style={{ ...font.small,color:colors.primaryText,fontWeight:'700' }}>{weekdayShortL(today, locale).toUpperCase()}</Text></View>
               <Text style={{...font.large,color:colors.text}}>{dayNumber(today)}</Text>
             </View>}
           </View>}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: space.sm }}>
-            <Text style={font.h2}>Выберите филиал</Text>
+            <Text style={font.h2}>{t('home.pickBranch')}</Text>
             <SourceBadge source={q.data.meta.source} hideLive={false} />
           </View>
         </View>

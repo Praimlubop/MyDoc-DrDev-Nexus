@@ -8,7 +8,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import type { Role, Session } from '../../../contracts/api.ts';
 import { hmac, randomToken, signToken, verifyToken } from './crypto.ts';
-import { GatewayError } from './http.ts';
+import { GatewayError, notFound } from './http.ts';
 import type { DoctorRecord, Identity, PatientRecord } from './identity.ts';
 import type { Store } from './store.ts';
 
@@ -32,12 +32,15 @@ export interface SessionRecord {
   demo: boolean;
   /** Демо-вход пациента из экрана Nexus: какой демонстрационный случай показывать (у каждого эксперта свой). */
   demoCase?: string;
+  /** Только у роли manager: клиника руководителя из секрета MANAGER_ACCOUNTS. Из запроса не берётся. */
+  managerTenantId?: string;
 }
 
 export interface SessionMeta {
   authMethod: 'password' | 'otp' | 'demo';
   demo: boolean;
   demoCase?: string;
+  managerTenantId?: string;
 }
 
 export interface SessionDeps {
@@ -84,6 +87,7 @@ export class Sessions {
       authMethod: meta.authMethod,
       demo: meta.demo,
       ...(meta.demoCase ? { demoCase: meta.demoCase } : {}),
+      ...(roles.includes('manager') && meta.managerTenantId ? { managerTenantId: meta.managerTenantId } : {}),
     };
     return this.issueTokens(rec);
   }
@@ -147,7 +151,11 @@ export class Sessions {
       const token = header.startsWith('Bearer ') ? header.slice(7) : '';
       if (!token) throw unauthenticated();
       const rec = await this.fromAccessToken(token);
-      if (role && rec.activeRole !== role) throw new GatewayError('FORBIDDEN', 403, 'Переключите роль, чтобы открыть этот раздел.');
+      if (role && rec.activeRole !== role) {
+        // Руководитель не видит существование врачебных и пациентских разделов, а они — раздела руководителя: 404, как у несуществующего.
+        if (rec.activeRole === 'manager' || role === 'manager') throw notFound('Раздел не найден.');
+        throw new GatewayError('FORBIDDEN', 403, 'Переключите роль, чтобы открыть этот раздел.');
+      }
       c.set('session', rec);
       await next();
     };

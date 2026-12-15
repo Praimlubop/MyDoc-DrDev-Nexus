@@ -65,6 +65,16 @@ describe('семантический поиск услуг', () => {
     expect(store.get<{ calls: number }>('aiUsage', '2030-01-10')!.calls).toBe(4);
   });
 
+  it('персональные данные из цитаты не уходят в модель', async () => {
+    const p = fakeProvider();
+    const s = new SemanticSearch({ store: new Store(), provider: p, now: () => T });
+    // Синтетика: номер и ИИН выдуманы в формате тестового стенда.
+    await s.search(STAND, 2, 'ОАК, связаться: Тестова Анна +7 700 000 00 21, ИИН 000000000000', PRICE);
+    const sent = p.texts.join(' | ');
+    expect(sent).not.toMatch(/700 ?000|000000000000|тестова|анна/iu);
+    expect(sent).toContain('скрыто');
+  });
+
   it('прайс изменился — векторы пересчитываются', async () => {
     const p = fakeProvider();
     const s = new SemanticSearch({ store: new Store(), provider: p, now: () => T });

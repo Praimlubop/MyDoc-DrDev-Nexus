@@ -1,6 +1,6 @@
 /** Запросы кабинета врача. Права проверяет шлюз; приложение передаёт только филиал и номера из своих же ответов. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AppNotification, Appointment, CareGapRow, CareStep, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment, DemoCaseRequest } from '../../../contracts/api';
+import type { AppNotification, Appointment, CareGapRow, CareStep, CareSuggestResponse, Clinic, ClinicMetric, DoctorMemoryEntry, ISODate, PatientProfile, Protocol, ProtocolSection, ProtocolTemplate, SaveProtocolRequest, Service, ServiceSearchResult, SkippedFragment, DemoCaseRequest, NexusTrace } from '../../../contracts/api';
 import { api } from './client';
 
 export type VisitState = NonNullable<Appointment['visitState']>;
@@ -21,6 +21,7 @@ export const dk = {
   memory: (branchId: number) => ['doctor', 'memory', branchId] as const,
   search: (branchId: number, q: string, stepId: string | null) => ['doctor', 'search', branchId, q, stepId] as const,
   notifications: (branchId: number) => ['doctor', 'notifications', branchId] as const,
+  nexus: (protocolId: string) => ['doctor', 'nexus', protocolId] as const,
 };
 
 /** Решение врача по одному шагу. Поля правок передаём, только если врач их изменил. */
@@ -137,12 +138,29 @@ export function useSkippedFragments(protocolId: string, enabled: boolean) {
   });
 }
 
-/** Разобрать рекомендации протокола: шлюз предлагает шаги, решает врач. */
+/** Разобрать рекомендации протокола: шлюз предлагает шаги, решает врач. Трасса агентов Nexus — отдельно от шагов. */
 export function useSuggestSteps(protocolId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post<CareStep[]>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps/suggest`, {}),
-    onSuccess: (res) => qc.setQueryData(dk.steps(protocolId), res),
+    mutationFn: async () => (await api.post<CareStep[]>(`/doctor/protocols/${encodeURIComponent(protocolId)}/care-steps/suggest`, {})) as CareSuggestResponse,
+    onSuccess: ({ nexusTrace, ...res }) => {
+      qc.setQueryData(dk.steps(protocolId), res);
+      qc.setQueryData(dk.nexus(protocolId), nexusTrace ?? null);
+    },
+  });
+}
+
+/**
+ * Трасса агентов Nexus последнего разбора этого протокола (только в памяти приложения, только врачу).
+ * Шлюз её не хранит: после перезапуска приложения трассы нет, шаги остаются.
+ */
+export function useNexusTrace(protocolId: string) {
+  return useQuery<NexusTrace | null>({
+    queryKey: dk.nexus(protocolId),
+    queryFn: () => null,
+    enabled: false,
+    staleTime: Infinity,
+    gcTime: 30 * 60_000,
   });
 }
 

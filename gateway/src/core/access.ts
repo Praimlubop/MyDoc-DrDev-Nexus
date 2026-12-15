@@ -8,6 +8,8 @@
  * 3. Врач видит медданные пациента, только если у пациента есть запись к этому врачу (связь «врач — пациент»).
  *    Ни должность в филиале, ни график приёма сами по себе доступа к карточкам не дают.
  * 4. Финансовые данные (платежи, бонусы) — только пациенту и только свои. Врачу — нет.
+ * 5. Руководитель клиники (роль manager) видит только агрегаты своей клиники из `assertManagerAccess`: ни карточек,
+ *    ни протоколов, ни записи. Роль выдаётся только учётной записью из секрета MANAGER_ACCOUNTS; врач и пациент её не получают.
  *
  * Ответ MyDoc перепроверяется по полям: фильтру API одному не доверяем.
  */
@@ -18,14 +20,17 @@ import type { SessionRecord } from './session.ts';
 import type { Tenant, TenantRegistry } from './tenants.ts';
 import type { RawJournal } from '../mydoc/mappers.ts';
 
-const wrongRole = (role: 'patient' | 'doctor') =>
-  new GatewayError('FORBIDDEN', 403, role === 'patient' ? 'Переключитесь на роль пациента.' : 'Переключитесь на роль врача.');
+/** Руководителю чужие разделы не существуют (404): роль manager не открывает карточки, протоколы и запись. */
+const wrongRole = (role: 'patient' | 'doctor', s: SessionRecord) =>
+  s.activeRole === 'manager'
+    ? notFound('Раздел не найден.')
+    : new GatewayError('FORBIDDEN', 403, role === 'patient' ? 'Переключитесь на роль пациента.' : 'Переключитесь на роль врача.');
 
 const hiddenCard = () => notFound('Карточка не найдена.');
 
 /** Карточки пациента из сессии. Фильтр сужает выбор, но не расширяет его. */
 export function ownPatientRecords(s: SessionRecord, filter: { tenantId?: string; branchId?: number } = {}): PatientRecord[] {
-  if (s.activeRole !== 'patient') throw wrongRole('patient');
+  if (s.activeRole !== 'patient') throw wrongRole('patient', s);
   return s.patients.filter(
     (p) => (filter.tenantId === undefined || p.tenantId === filter.tenantId) && (filter.branchId === undefined || p.branchId === filter.branchId),
   );
@@ -43,7 +48,7 @@ export function ownPatientRecord(s: SessionRecord, tenantId: string, patientId: 
  * Иначе 404, как несуществующий шаг: чужой шаг и черновик врача не отличаются от отсутствующего.
  */
 export function ownCareStepRecord(s: SessionRecord, step: { tenantId: string; patientId: number; status: string } | undefined): PatientRecord {
-  if (s.activeRole !== 'patient') throw wrongRole('patient');
+  if (s.activeRole !== 'patient') throw wrongRole('patient', s);
   const rec = step && step.status === 'confirmed' ? ownPatientRecords(s).find((p) => p.tenantId === step.tenantId && p.patientId === step.patientId) : undefined;
   if (!rec) throw notFound('Шаг плана не найден.');
   return rec;
@@ -77,7 +82,7 @@ export async function findOwnAppointment(
 
 /** Запись врача из сессии по номеру: `master_id` сверяется с сессией. Чужая или несуществующая — 404. */
 export async function findDoctorVisit(registry: TenantRegistry, s: SessionRecord, appointmentId: number): Promise<{ doctor: DoctorRecord; tenant: Tenant; row: RawJournal }> {
-  if (s.activeRole !== 'doctor') throw wrongRole('doctor');
+  if (s.activeRole !== 'doctor') throw wrongRole('doctor', s);
   if (!Number.isInteger(appointmentId) || appointmentId <= 0) throw notFound('Запись не найдена.');
   for (const doctor of s.doctors) {
     const tenant = registry.get(doctor.tenantId);
@@ -100,7 +105,7 @@ export interface CareRelation {
  * Без неё — 404, как будто карточки нет.
  */
 export async function assertCareRelation(registry: TenantRegistry, s: SessionRecord, tenantId: string, patientId: number): Promise<CareRelation> {
-  if (s.activeRole !== 'doctor') throw wrongRole('doctor');
+  if (s.activeRole !== 'doctor') throw wrongRole('doctor', s);
   const doctor = s.doctors.find((d) => d.tenantId === tenantId);
   const tenant = registry.get(tenantId);
   if (!doctor || !tenant || !Number.isInteger(patientId) || patientId <= 0) throw hiddenCard();
@@ -122,6 +127,7 @@ export async function assertDoctorCanReadPatientDoc(
 
 /** Финансы: только активная роль пациента. Врач и гость платежей не видят. */
 export function assertFinanceAccess(s: SessionRecord): PatientRecord[] {
+  if (s.activeRole === 'manager') throw notFound('Раздел не найден.');
   if (s.activeRole !== 'patient') throw new GatewayError('FORBIDDEN', 403, 'Платежи доступны только пациенту.');
   return ownPatientRecords(s);
 }
@@ -139,4 +145,14 @@ export function ownRows<T>(s: SessionRecord, tenantId: string, rows: T[], owner:
 export function assertOwnPayment(s: SessionRecord, tenantId: string, row: { client_id: number }): PatientRecord {
   assertFinanceAccess(s);
   return ownPatientRecord(s, tenantId, row.client_id);
+}
+
+/**
+ * Кабинет руководителя: только активная роль manager, клиника — из сессии (секрет MANAGER_ACCOUNTS), не из запроса.
+ * Врач, пациент и гость получают 404, как будто раздела нет.
+ */
+export function assertManagerAccess(s: SessionRecord, registry: TenantRegistry): { tenant: Tenant } {
+  const tenant = s.activeRole === 'manager' && s.roles.includes('manager') && s.managerTenantId ? registry.get(s.managerTenantId) : undefined;
+  if (!tenant || !tenant.config.testStand) throw notFound('Раздел не найден.');
+  return { tenant };
 }

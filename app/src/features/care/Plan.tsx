@@ -1,5 +1,6 @@
 import { NexusThreads } from '../../ui/CareEditorial';
 import { Placeholder, Progress } from '../../ui/PatientMotion';
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CareStep, Doctor } from '../../../../contracts/api';
@@ -41,7 +42,7 @@ function needsReview(step: CareStep, owner: RecordKey) {
 
 function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
   const { font } = useTheme();
-  const { t } = usePatientPreferences();
+  const { t, language } = usePatientPreferences();
   const styles = useStyles();
   const [choosing, setChoosing] = useState(false);
   const [doctor, setDoctor] = useState<Doctor>();
@@ -52,7 +53,7 @@ function StepAction({ step, owner }: { step: CareStep; owner: RecordKey }) {
   if (!service) return <Text style={font.small}>{t('noService')}</Text>;
   return <>
     <Text style={styles.label}>{t('clinicService')}</Text>
-    <Text style={font.body}>{service.name} · {priceLabel(service, doctor)}</Text>
+    <Text style={font.body}>{service.name} · {priceLabel(service, doctor, language)}</Text>
     {!choosing ? <Button label={t(step.condition?.trim() ? 'conditionBook' : 'book')} onPress={() => setChoosing(true)} /> :
       doctor ? <>
         <Text style={font.h2}>{doctor.fullName}</Text>
@@ -169,6 +170,15 @@ export function Plan(props: Props) {
       </Text>}
       {!!steps.length && <Text style={[font.small, { color: colors.journeyAccent }]}>{t('progressNote')}</Text>}
     </View>
+    {actionable > 0 && <Pressable accessibilityRole="button" accessibilityLabel={t('schedOpenAria')}
+      onPress={() => router.push({ pathname: '/schedule', params: { branchId: owner.branchId } })}
+      style={({ pressed }) => [styles.schedule, pressed && styles.pressed]}>
+      <View style={{ flex: 1, gap: space.xs }}>
+        <Text style={font.h2}>{t('schedCardTitle')}</Text>
+        <Text style={font.small}>{t('schedCardText')}</Text>
+      </View>
+      <Text style={styles.linkText}>{t('schedCardAction')} →</Text>
+    </Pressable>}
     <View style={styles.row}>
       <Text style={font.h2}>{t(pending.length ? 'nextSteps' : 'recommended')}</Text>
       <Pressable accessibilityRole="button" disabled={plan.isFetching} style={styles.link} onPress={() => plan.refetch()}>
@@ -204,4 +214,5 @@ const useStyles = makeStyles(({ colors, font }) => StyleSheet.create({
   link: { minHeight: 44, justifyContent: 'center' },
   linkText: { ...font.body, color: colors.primary, fontWeight: '600' },
   pressed: { opacity: 0.7 },
+  schedule: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.lg, minHeight: 64, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 2, borderColor: colors.primary },
 }));

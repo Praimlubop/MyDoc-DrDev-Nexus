@@ -7,7 +7,8 @@ import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'rea
 import type { AppNotification } from '../../../../contracts/api';
 import { useDoctorNotifications } from '../../api/doctor';
 import { RoleGate } from '../../auth/RoleGate';
-import { dateTimeAlmaty } from '../../ui/format';
+import { useI18n } from '../../i18n';
+import { dateTimeAlmatyL } from '../../i18n/dates';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { Empty, ErrorState, Loading } from '../../ui/States';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
@@ -30,11 +31,12 @@ function open(link: string | undefined, branchId: number) {
 
 function Notifications({ branchId }: { branchId: number }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const q = useDoctorNotifications(branchId);
   return (
     <>
-      <Stack.Screen options={{ title: 'Уведомления' }} />
+      <Stack.Screen options={{ title: t('doctor.notifications') }} />
       {q.isPending ? (
         <Loading />
       ) : q.isError ? (
@@ -47,11 +49,11 @@ function Notifications({ branchId }: { branchId: number }) {
           refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} />}
           ListHeaderComponent={
             <View style={styles.header}>
-              <Text style={[font.small, styles.flex]}>Записи по вашим шагам, просрочки и неподписанные протоколы в этом филиале.</Text>
+              <Text style={[font.small, styles.flex]}>{t('doctor.notes.hint')}</Text>
               <SourceBadge source="local" />
             </View>
           }
-          ListEmptyComponent={<Empty text="Новых уведомлений нет." />}
+          ListEmptyComponent={<Empty text={t('doctor.notes.empty')} />}
           renderItem={({ item }) => <Row n={item} branchId={branchId} />}
         />
       )}
@@ -62,12 +64,13 @@ function Notifications({ branchId }: { branchId: number }) {
 function Row({ n, branchId }: { n: AppNotification; branchId: number }) {
   const { font } = useTheme();
   const styles = useStyles();
+  const { locale } = useI18n();
   const alert = n.id.startsWith('step-overdue:');
   return (
     <Pressable style={({ pressed }) => [styles.card, alert && styles.alert, pressed && styles.pressed]} onPress={() => open(n.link, branchId)} accessibilityRole="button">
       <Text style={styles.title}>{n.title}</Text>
       <Text style={font.body}>{n.body}</Text>
-      <Text style={font.small}>{dateTimeAlmaty(n.createdAt)}</Text>
+      <Text style={font.small}>{dateTimeAlmatyL(n.createdAt, locale)}</Text>
     </Pressable>
   );
 }

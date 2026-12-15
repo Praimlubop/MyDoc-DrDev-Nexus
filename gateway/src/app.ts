@@ -12,6 +12,8 @@ import { Store } from './core/store.ts';
 import { TenantRegistry, type Env } from './core/tenants.ts';
 import { MyDocError } from './mydoc/client.ts';
 import { authRoutes } from './routes/auth.ts';
+import { managerRoutes } from './routes/manager.ts';
+import { parseManagerAccounts } from './core/credentials.ts';
 import { bookingRoutes } from './routes/booking.ts';
 import { protocolRoutes } from './routes/protocols.ts';
 import { doctorRoutes } from './routes/doctor.ts';
@@ -57,6 +59,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   if (demoMode && env.DEMO_PASSWORD && !demoPassword) console.warn('DEMO_PASSWORD короче 8 символов: демо-пароль выключен.');
   if (demoMode && demoPhones.size === 0) console.warn('DEMO_PHONES пуст: демо-доступ не работает ни для одного номера.');
   const presetAccounts = parsePresetAccounts(env.PRESET_ACCOUNTS, registry.all().every((t) => t.config.testStand));
+  const managerAccounts = parseManagerAccounts(env.MANAGER_ACCOUNTS, registry, demoPhones);
   const trustProxy = env.TRUST_PROXY === 'cloudflare' ? 'cloudflare' : env.TRUST_PROXY === '1';
   const sessions = new Sessions({ store, secret, now: deps.now });
   const app = new Hono();
@@ -118,7 +121,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
       },
     }),
   );
-  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, quickLogin, presetAccounts, now: deps.now }));
+  app.route('/v1', authRoutes({ registry, store, sessions, secret, demoMode, demoPassword, demoPhones, demoAccounts, quickLogin, presetAccounts, managerAccounts, now: deps.now }));
   app.route(
     '/v1',
     bookingRoutes({ registry, store, sessions, secret, demoMode, demoPhones, demoWritesPerHour: Number(env.DEMO_WRITES_PER_HOUR ?? 20), demoSessionWritesPerHour: Number(env.DEMO_SESSION_WRITES_PER_HOUR ?? 5), now: deps.now }),
@@ -129,6 +132,7 @@ export function createApp(env: Env, deps: AppDeps = {}) {
   const semantic = new SemanticSearch({ store, vectorStore: new Store(), provider: env.SEMANTIC_SEARCH === '0' ? null : (deps.embeddings ?? null), now: deps.now ?? Date.now });
   app.route('/v1', careRoutes({ registry, sessions, store, semantic, now: deps.now, demoPatientPhone: demoMode ? demoAccounts.patient : undefined }));
   app.route('/v1', scheduleRoutes({ registry, sessions, store, now: deps.now }));
+  app.route('/v1', managerRoutes({ registry, sessions, store, now: deps.now }));
   app.route('/v1', financeRoutes({ registry, sessions, store, secret, now: deps.now }));
 
   app.notFound((c) => c.json(errorBody(new GatewayError('NOT_FOUND', 404, 'Маршрут не найден.'), crypto.randomUUID()), 404));

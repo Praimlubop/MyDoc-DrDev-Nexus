@@ -3,17 +3,20 @@ import { NexusThreads } from '../../ui/CareEditorial';
  * Кабинет врача: расписание по дням и филиалам (ТЗ 5.1, 5.2, 11.2).
  * Филиалы — только те, где у врача должность или график. Данные записей — живые из MyDoc.
  */
-import { router } from 'expo-router';
+import { Stack, router } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Appointment } from '../../../../contracts/api';
 import { useCareGaps, useDoctorBranches, useDoctorNotifications, useSchedule, useScheduleDays } from '../../api/doctor';
 import { Empty, ErrorState, Loading } from '../../ui/States';
-import { STATUS_LABEL, addDays, dayNumber, relativeDay, statusColors, todayAlmaty, weekdayShort } from '../../ui/format';
+import { STATUS_KEY, addDays, dayNumber, statusColors, todayAlmaty } from '../../ui/format';
 import { RoleGate } from '../../auth/RoleGate';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
+import { useI18n } from '../../i18n';
+import { pluralForm, relativeDayL, weekdayShortL } from '../../i18n/dates';
+import type { Key } from '../../i18n/ru';
 
-const VISIT_LABEL = { not_started: '', in_progress: 'Идёт приём', completed: 'Приём завершён' } as const;
+const VISIT_COUNT = { one: 'doctor.visitCount.one', few: 'doctor.visitCount.few', many: 'doctor.visitCount.many' } as const satisfies Record<string, Key>;
 
 export default function DoctorScheduleScreen() {
   return (
@@ -25,6 +28,7 @@ export default function DoctorScheduleScreen() {
 
 function DoctorSchedule() {
   const { font } = useTheme();
+  const { t, locale } = useI18n();
   const styles = useStyles();
   const branches = useDoctorBranches();
   // Выбранный филиал; до выбора — первый из списка (без setState в эффекте).
@@ -42,17 +46,18 @@ function DoctorSchedule() {
   const noteCount = notes.data?.data.length ?? 0;
   // Ошибка загрузки — не «всё в срок»: врач должен знать, что проверка не прошла.
   const gapText = gaps.isError
-    ? 'Не удалось проверить записи. Откройте раздел, чтобы повторить'
+    ? t('doctor.gapError')
     : gaps.isPending
-      ? 'Проверяем записи…'
+      ? t('doctor.gapLoading')
       : gapCount > 0
-        ? `Без записи и срок вышел или подходит: ${gapCount}`
-        : 'Все отправленные шаги в срок или записаны';
+        ? t('doctor.gapCount', { n: gapCount })
+        : t('doctor.gapNone');
 
   if (branches.isPending) return <Loading />;
   if (branches.isError) return <ErrorState error={branches.error} onRetry={() => branches.refetch()} />;
   const list = branches.data.data;
-  if (list.length === 0) return <Empty text="У вас нет филиалов с должностью или графиком приёма." />;
+  if (list.length === 0) return <Empty text={t('doctor.noBranches')} />;
+  const rel = (d: string) => relativeDayL(d, todayAlmaty(), locale);
   const current = list.find((b) => b.branchId === branchId) ?? list[0];
 
   const items = schedule.data?.data ?? [];
@@ -67,7 +72,8 @@ function DoctorSchedule() {
       refreshControl={<RefreshControl refreshing={schedule.isRefetching} onRefresh={() => void schedule.refetch()} />}
       ListHeaderComponent={
         <View style={styles.header}>
-          <Text accessibilityRole="header" style={font.title}>Расписание</Text>
+          <Stack.Screen options={{ title: t('doctor.visitsTitle') }} />
+          <Text accessibilityRole="header" style={font.title}>{t('doctor.schedule')}</Text>
           {list.length > 1 ? (
             <View style={styles.segment} accessibilityRole="tablist">
               {list.map((b) => (
@@ -92,13 +98,13 @@ function DoctorSchedule() {
             style={({ pressed }) => [styles.nexus, pressed && { opacity: 0.85 }]}
             onPress={() => router.push({ pathname: '/doctor/nexus', params: { branchId: String(current.branchId) } })}
             accessibilityRole="button"
-            accessibilityLabel="Nexus Intelligence: разбор протокола в шаги пациента"
+            accessibilityLabel={t('doctor.nexusLabel')}
           >
             <NexusThreads />
             <View style={styles.flex1}>
               <Text style={styles.nexusKicker}>NEXUS INTELLIGENCE</Text>
-              <Text style={styles.nexusTitle}>Рекомендации протокола — в шаги пациента</Text>
-              <Text style={styles.nexusText}>Цитата, срок, условие и услуга из прайса. Решает врач</Text>
+              <Text style={styles.nexusTitle}>{t('doctor.nexusTitle')}</Text>
+              <Text style={styles.nexusText}>{t('doctor.nexusText')}</Text>
             </View>
             <Text style={styles.nexusChevron}>›</Text>
           </Pressable>
@@ -106,10 +112,10 @@ function DoctorSchedule() {
             style={[styles.care, (gapCount > 0 || gaps.isError) && styles.careAlert]}
             onPress={() => router.push({ pathname: '/doctor/care', params: { branchId: String(current.branchId) } })}
             accessibilityRole="button"
-            accessibilityLabel={`Шаги пациентов после приёма. ${gapText}`}
+            accessibilityLabel={`${t('doctor.careTitle')}. ${gapText}`}
           >
             <View style={styles.flex1}>
-              <Text style={styles.careTitle}>Шаги пациентов после приёма</Text>
+              <Text style={styles.careTitle}>{t('doctor.careTitle')}</Text>
               <Text style={font.small}>{gapText}</Text>
             </View>
             {gapCount > 0 ? <Text style={styles.careBadge}>{gapCount}</Text> : null}
@@ -119,10 +125,10 @@ function DoctorSchedule() {
             style={styles.notes}
             onPress={() => router.push({ pathname: '/doctor/notifications', params: { branchId: String(current.branchId) } })}
             accessibilityRole="button"
-            accessibilityLabel={noteCount > 0 ? `Уведомления: ${noteCount}` : 'Уведомления'}
+            accessibilityLabel={noteCount > 0 ? t('doctor.notificationsCount', { n: noteCount }) : t('doctor.notifications')}
           >
-            <Text style={[styles.notesText, styles.flex1]}>Уведомления</Text>
-            {notes.isError ? <Text style={font.small}>не загрузились</Text> : noteCount > 0 ? <Text style={styles.notesBadge}>{noteCount}</Text> : null}
+            <Text style={[styles.notesText, styles.flex1]}>{t('doctor.notifications')}</Text>
+            {notes.isError ? <Text style={font.small}>{t('doctor.notLoaded')}</Text> : noteCount > 0 ? <Text style={styles.notesBadge}>{noteCount}</Text> : null}
             <Text style={styles.chevron}>›</Text>
           </Pressable>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.days}>
@@ -134,10 +140,10 @@ function DoctorSchedule() {
                   onPress={() => setDate(d)}
                   style={[styles.day, selected && styles.daySelected]}
                   accessibilityRole="button"
-                  accessibilityLabel={`${relativeDay(d)}${busyMap.get(d) ? `, приёмов: ${busyMap.get(d)}` : ''}`}
+                  accessibilityLabel={busyMap.get(d) ? t('doctor.dayLabel', { day: rel(d), n: busyMap.get(d) ?? 0 }) : rel(d)}
                   accessibilityState={{ selected }}
                 >
-                  <Text style={[styles.dayWeek, selected && styles.dayTextSelected]}>{weekdayShort(d)}</Text>
+                  <Text style={[styles.dayWeek, selected && styles.dayTextSelected]}>{weekdayShortL(d, locale)}</Text>
                   <Text style={[styles.dayNum, selected && styles.dayTextSelected]}>{dayNumber(d)}</Text>
                   <Text style={[styles.dayCount, selected && styles.dayTextSelected]}>{busyMap.get(d) ? busyMap.get(d) : d === todayAlmaty() ? '•' : ' '}</Text>
                 </Pressable>
@@ -145,10 +151,10 @@ function DoctorSchedule() {
             })}
           </ScrollView>
           <View style={styles.summary}>
-            <Text style={font.h2}>{relativeDay(date)}</Text>
+            <Text style={font.h2}>{rel(date)}</Text>
             {active.length > 0 ? (
               <Text style={font.small}>
-                {active.length} {plural(active.length, 'приём', 'приёма', 'приёмов')} · завершено {done}
+                {t('doctor.summary', { count: t(VISIT_COUNT[pluralForm(active.length)], { n: active.length }), done })}
               </Text>
             ) : null}
           </View>
@@ -161,11 +167,11 @@ function DoctorSchedule() {
           <ErrorState error={schedule.error} onRetry={() => schedule.refetch()} />
         ) : (
           <View style={styles.empty}>
-            <Text style={[font.body, styles.emptyText]}>На этот день записей нет.</Text>
+            <Text style={[font.body, styles.emptyText]}>{t('doctor.noVisits')}</Text>
             {nextBusy ? (
               <Pressable style={styles.nextBtn} onPress={() => setDate(nextBusy.date)} accessibilityRole="button">
                 <Text style={styles.nextText}>
-                  Ближайшие приёмы — {relativeDay(nextBusy.date).toLowerCase()} ({nextBusy.count})
+                  {t('doctor.nextBusy', { day: rel(nextBusy.date).toLowerCase(), n: nextBusy.count })}
                 </Text>
               </Pressable>
             ) : null}
@@ -180,9 +186,11 @@ function DoctorSchedule() {
 function VisitCard({ item, date }: { item: Appointment; date: string }) {
   const { colors, font } = useTheme();
   const styles = useStyles();
+  const { t } = useI18n();
   const status = statusColors(colors)[item.status];
   const cancelled = item.status === 'cancelled';
-  const visit = item.visitState && item.visitState !== 'not_started' ? VISIT_LABEL[item.visitState] : '';
+  const visit = item.visitState === 'in_progress' ? t('doctor.inProgress') : item.visitState === 'completed' ? t('doctor.completed') : '';
+  const statusLabel = t(STATUS_KEY[item.status]);
   return (
     <Pressable
       style={[styles.card, cancelled && styles.cardMuted]}
@@ -193,7 +201,7 @@ function VisitCard({ item, date }: { item: Appointment; date: string }) {
         })
       }
       accessibilityRole="button"
-      accessibilityLabel={`${item.timeFrom}, ${item.patientName ?? 'пациент'}, ${STATUS_LABEL[item.status]}`}
+      accessibilityLabel={`${item.timeFrom}, ${item.patientName ?? t('doctor.patient').toLowerCase()}, ${statusLabel}`}
     >
       <View style={styles.time}>
         <Text style={styles.timeFrom}>{item.timeFrom}</Text>
@@ -201,27 +209,19 @@ function VisitCard({ item, date }: { item: Appointment; date: string }) {
       </View>
       <View style={styles.cardBody}>
         <Text style={[font.body, styles.patient, cancelled && styles.strike]} numberOfLines={1}>
-          {item.patientName ?? 'Пациент'}
+          {item.patientName ?? t('doctor.patient')}
         </Text>
         <Text style={font.small} numberOfLines={2}>
-          {item.services.map((s) => s.name).join(', ') || 'Услуга не указана'} · {item.durationMin} мин
+          {item.services.map((s) => s.name).join(', ') || t('doctor.noService')} · {t('common.minutes', { n: item.durationMin })}
         </Text>
         <View style={styles.tags}>
-          <Text style={[styles.tag, { color: status, borderColor: status }]}>{STATUS_LABEL[item.status]}</Text>
+          <Text style={[styles.tag, { color: status, borderColor: status }]}>{statusLabel}</Text>
           {visit ? <Text style={[styles.tag, styles.tagVisit]}>{visit}</Text> : null}
-          {item.hasProtocol ? <Text style={[styles.tag, styles.tagDone]}>Протокол</Text> : null}
+          {item.hasProtocol ? <Text style={[styles.tag, styles.tagDone]}>{t('doctor.protocol')}</Text> : null}
         </View>
       </View>
     </Pressable>
   );
-}
-
-function plural(n: number, one: string, few: string, many: string) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
-  return many;
 }
 
 const useStyles = makeStyles(({ colors }) => StyleSheet.create({

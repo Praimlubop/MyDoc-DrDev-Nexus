@@ -5,7 +5,7 @@ import { AppearanceLink } from '../ui/AppearanceLink';
  * Профиль: кто вошёл, в какой роли, откуда данные. Переключение роли и выход.
  * Вход — функция шлюза приложения, профиль — данные MyDoc (видно в блоке «Источник»).
  */
-import { Redirect, router } from 'expo-router';
+import { Redirect, Stack, router } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Role } from '../../../contracts/api';
@@ -16,12 +16,15 @@ import { useSession } from '../auth/session';
 import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
 import { ErrorState, Loading } from '../ui/States';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
+import { useI18n } from '../i18n';
+import type { Key } from '../i18n/ru';
 
-const ROLE: Record<Role, string> = { patient: 'Пациент', doctor: 'Врач' };
-const METHOD = { password: 'по паролю', otp: 'по коду', demo: 'демо-вход' } as const;
+const ROLE: Record<Role, Key> = { patient: 'profile.role.patient', doctor: 'profile.role.doctor', manager: 'mgr.title' };
+const METHOD = { password: 'profile.method.password', otp: 'profile.method.otp', demo: 'profile.method.demo' } as const satisfies Record<string, Key>;
 
 export default function ProfileScreen() {
   const { colors, font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const session = useSession((s) => s.session);
   const ready = useSession((s) => s.ready);
@@ -38,7 +41,7 @@ export default function ProfileScreen() {
   if (me.isError) return <ErrorState error={me.error} onRetry={() => me.refetch()} />;
 
   const data = me.data.data;
-  const branchName = (id: number) => clinics.data?.data.find((c) => c.branchId === id)?.name ?? `Филиал ${id}`;
+  const branchName = (id: number) => clinics.data?.data.find((c) => c.branchId === id)?.name ?? t('profile.branchFallback', { id });
   const name = data.activeRole === 'doctor' ? data.doctor?.fullName : data.patient?.fullName;
 
   async function act(fn: () => Promise<void>) {
@@ -47,7 +50,7 @@ export default function ProfileScreen() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Не получилось. Попробуйте ещё раз.');
+      setError(e instanceof ApiError ? e.message : t('profile.failed'));
     } finally {
       setBusy(false);
     }
@@ -55,14 +58,15 @@ export default function ProfileScreen() {
 
   return (
     <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={styles.page}>
+      <Stack.Screen options={{ title: t('profile.title') }} />
       <AppearanceLink />
       <View style={styles.head}>
         <View style={styles.avatar}>
           <Text style={styles.avatarText}>{initials(name)}</Text>
         </View>
         <View style={styles.flex}>
-          <EditorialTitle>{name ?? 'Профиль'}</EditorialTitle>
-          <Text style={font.small}>{ROLE[data.activeRole]}</Text>
+          <EditorialTitle>{name ?? t('profile.title')}</EditorialTitle>
+          <Text style={font.small}>{t(ROLE[data.activeRole])}</Text>
         </View>
       </View>
 
@@ -77,50 +81,50 @@ export default function ProfileScreen() {
               accessibilityRole="tab"
               accessibilityState={{ selected: r === data.activeRole }}
             >
-              <Text style={[styles.segmentText, r === data.activeRole && styles.segmentTextActive]}>{ROLE[r]}</Text>
+              <Text style={[styles.segmentText, r === data.activeRole && styles.segmentTextActive]}>{t(ROLE[r])}</Text>
             </Pressable>
           ))}
         </View>
       ) : null}
 
       {data.activeRole === 'patient' && data.patient ? (
-        <Card title="Карточка пациента">
-          <Row label="Телефон" value={data.patient.phoneMasked} />
-          <Row label="ИИН" value={data.patient.iinMasked ?? '—'} />
-          <Row label="Дата рождения" value={data.patient.birthDate ? formatDate(data.patient.birthDate) : '—'} />
-          <Row label="Клиники" value={[...new Set(data.patient.records.map((r) => branchName(r.branchId)))].join(', ')} />
+        <Card title={t('profile.patientCard')}>
+          <Row label={t('profile.phone')} value={data.patient.phoneMasked} />
+          <Row label={t('profile.iin')} value={data.patient.iinMasked ?? '—'} />
+          <Row label={t('profile.birth')} value={data.patient.birthDate ? formatDate(data.patient.birthDate) : '—'} />
+          <Row label={t('profile.clinics')} value={[...new Set(data.patient.records.map((r) => branchName(r.branchId)))].join(', ')} />
         </Card>
       ) : null}
 
       {data.activeRole === 'doctor' && data.doctor ? (
-        <Card title="Врач">
-          <Row label="Должность" value={data.doctor.positions.join(', ') || '—'} />
-          <Row label="Доступ" value={data.doctor.branches.map((b) => branchName(b.branchId)).join(', ') || '—'} />
+        <Card title={t('profile.role.doctor')}>
+          <Row label={t('profile.position')} value={data.doctor.positions.join(', ') || '—'} />
+          <Row label={t('profile.access')} value={data.doctor.branches.map((b) => branchName(b.branchId)).join(', ') || '—'} />
           {data.doctor.scheduleBranches?.length ? (
-            <Row label="График приёма" value={data.doctor.scheduleBranches.map((b) => branchName(b.branchId)).join(', ')} />
+            <Row label={t('profile.schedule')} value={data.doctor.scheduleBranches.map((b) => branchName(b.branchId)).join(', ')} />
           ) : null}
-          <Text style={font.small}>Карточки пациентов открываются только тем, кто записан к вам.</Text>
+          <Text style={font.small}>{t('profile.doctorNote')}</Text>
         </Card>
       ) : null}
 
       {data.activeRole === 'patient' && <Pressable accessibilityRole="button" onPress={() => router.push('/patient')}
         style={({ pressed }) => ({ backgroundColor: colors.primary, padding: 16, borderRadius: radius.lg, opacity: pressed ? 0.75 : 1 })}>
-        <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>К визитам и маршруту</Text>
+        <Text style={{ ...font.body, color:colors.primaryText, fontWeight:'600', textAlign:'center' }}>{t('home.toVisits')}</Text>
       </Pressable>}
 
       {data.auth && !data.auth.demo && !data.auth.sharedAccount && data.auth.method !== 'demo' && !busy &&
         <PasswordPanel key={data.activeRole} otp={data.auth.method === 'otp'} hasPassword={data.auth.hasPassword} />}
 
-      <Card title="Источник">
+      <Card title={t('profile.source')}>
         <View style={styles.sourceRow}>
-          <Text style={[font.body, styles.flex]}>Вход: шлюз приложения, {data.auth ? METHOD[data.auth.method] : 'сессия'}</Text>
+          <Text style={[font.body, styles.flex]}>{t('profile.loginVia', { method: data.auth ? t(METHOD[data.auth.method]) : t('profile.session') })}</Text>
         </View>
         <View style={styles.sourceRow}>
-          <Text style={[font.body, styles.flex]}>Данные профиля: МИС MyDoc</Text>
+          <Text style={[font.body, styles.flex]}>{t('profile.dataFrom')}</Text>
           <SourceBadge source="live" hideLive={false} />
         </View>
         {testStand ? <TestCardBadge /> : null}
-        {testStand ? <Text style={styles.demo}>Тестовая карта стенда MyDoc: данные получены из MyDoc, это не пациент производственной системы.{data.auth?.sharedAccount ? ' Общий аккаунт заказчика: пароль не меняется.' : ''}</Text> : null}
+        {testStand ? <Text style={styles.demo}>{t('profile.testCard')}{data.auth?.sharedAccount ? ` ${t('profile.sharedAccount')}` : ''}</Text> : null}
       </Card>
 
       {error ? (
@@ -139,7 +143,7 @@ export default function ProfileScreen() {
         style={({ pressed }) => [styles.logout, pressed && styles.pressed]}
         accessibilityRole="button"
       >
-        {busy ? <ActivityIndicator color={colors.danger} /> : <Text style={styles.logoutText}>Выйти</Text>}
+        {busy ? <ActivityIndicator color={colors.danger} /> : <Text style={styles.logoutText}>{t('profile.logout')}</Text>}
       </Pressable>
     </ScrollView>
   );

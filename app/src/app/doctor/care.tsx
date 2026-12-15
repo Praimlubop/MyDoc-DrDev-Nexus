@@ -8,9 +8,11 @@ import { useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { CareGapRow, ClinicMetric, DoctorMemoryEntry } from '../../../../contracts/api';
 import { useCareGaps, useClinicMetrics, useConfirmSteps, useDoctorMemory, useForgetMemory } from '../../api/doctor';
-import { dayMonth } from '../../ui/format';
 import { RoleGate } from '../../auth/RoleGate';
 import { dueText } from '../../features/doctor/CareStepsReview';
+import { useI18n } from '../../i18n';
+import { dayMonthL, pluralForm } from '../../i18n/dates';
+import type { Key } from '../../i18n/ru';
 import { ErrorState, Loading } from '../../ui/States';
 import { SourceBadge } from '../../ui/SourceBadge';
 import { makeStyles, radius, space, useTheme } from '../../ui/theme';
@@ -26,6 +28,7 @@ export default function CareScreenScreen() {
 
 function CareScreen({ branchId }: { branchId: number }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const gaps = useCareGaps(branchId);
   const metrics = useClinicMetrics(branchId);
@@ -37,25 +40,25 @@ function CareScreen({ branchId }: { branchId: number }) {
       contentContainerStyle={styles.page}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void Promise.all([gaps.refetch(), metrics.refetch(), memory.refetch()])} />}
     >
-      <Stack.Screen options={{ title: 'Шаги пациентов' }} />
+      <Stack.Screen options={{ title: t('doctor.care.title') }} />
       <View style={styles.header}>
-        <Text style={[font.h2, styles.flex]}>Требуют внимания</Text>
+        <Text style={[font.h2, styles.flex]}>{t('doctor.care.attention')}</Text>
         <SourceBadge source="local" />
       </View>
-      <Text style={font.small}>Срок прошёл или истекает за 7 дней, запись по шагу отменена и новой в MyDoc нет, или пациент сообщил, что условие шага наступило.</Text>
+      <Text style={font.small}>{t('doctor.care.attentionHint')}</Text>
       {gaps.isPending ? (
         <Loading />
       ) : gaps.isError ? (
         <ErrorState error={gaps.error} onRetry={() => gaps.refetch()} />
       ) : gaps.data.data.length === 0 ? (
         <View style={styles.card}>
-          <Text style={font.body}>Пропущенных шагов нет.</Text>
+          <Text style={font.body}>{t('doctor.care.noGaps')}</Text>
         </View>
       ) : (
         <GapList rows={gaps.data.data} />
       )}
 
-      <Text style={[font.h2, styles.top]}>Как выполняются рекомендации</Text>
+      <Text style={[font.h2, styles.top]}>{t('doctor.care.howDone')}</Text>
       {metrics.isPending ? (
         <Loading />
       ) : metrics.isError ? (
@@ -67,26 +70,20 @@ function CareScreen({ branchId }: { branchId: number }) {
           ))}
         </View>
       )}
-      <Text style={[font.small, styles.top]}>
-        «Факт» — из журнала записей MyDoc: запись или визит после подписи протокола. Связь с шагом — по времени: пациент мог записаться и сам. Насколько шаги повышают выполнение рекомендаций, покажет пилот с контрольной группой.
-      </Text>
+      <Text style={[font.small, styles.top]}>{t('doctor.care.metricsNote')}</Text>
 
       <View style={[styles.header, styles.top]}>
-        <Text style={[font.h2, styles.flex]}>Память выбора услуг</Text>
+        <Text style={[font.h2, styles.flex]}>{t('doctor.care.memory')}</Text>
         <SourceBadge source="local" />
       </View>
-      <Text style={font.small}>
-        Когда вы выбираете для рекомендации другую услугу, приложение запоминает это и в следующий раз предлагает её первой — с пометкой и
-        причиной. Это не обучение нейросети: память хранит только ваши решения в этом филиале. Решение одного врача не становится правилом
-        для всех: общим выбором филиала считается совпадение у двух врачей и больше.
-      </Text>
+      <Text style={font.small}>{t('doctor.care.memoryHint')}</Text>
       {memory.isPending ? (
         <Loading />
       ) : memory.isError ? (
         <ErrorState error={memory.error} onRetry={() => memory.refetch()} />
       ) : memory.data.data.length === 0 ? (
         <View style={styles.card}>
-          <Text style={font.body}>Пока пусто. Память появится, когда вы замените предложенную услугу в шагах пациента.</Text>
+          <Text style={font.body}>{t('doctor.care.memoryEmpty')}</Text>
         </View>
       ) : (
         memory.data.data.map((m) => <MemoryRow key={m.key} m={m} branchId={branchId} />)
@@ -98,17 +95,18 @@ function CareScreen({ branchId }: { branchId: number }) {
 type Filter = 'all' | 'overdue' | 'soon' | 'lost' | 'condition';
 const reasonOf = (r: CareGapRow): Exclude<Filter, 'all'> =>
   r.reason === 'cancelled' || r.reason === 'no_show' ? 'lost' : r.reason === 'condition_reported' ? 'condition' : r.reason ?? (r.step.status === 'overdue' ? 'overdue' : 'soon');
-const FILTERS: Array<{ id: Filter; label: string }> = [
-  { id: 'all', label: 'Все' },
-  { id: 'condition', label: 'Условие наступило?' },
-  { id: 'lost', label: 'Отмена или неявка' },
-  { id: 'overdue', label: 'Срок прошёл' },
-  { id: 'soon', label: 'Срок подходит' },
+const FILTERS: Array<{ id: Filter; label: Key }> = [
+  { id: 'all', label: 'common.all' },
+  { id: 'condition', label: 'doctor.care.filter.condition' },
+  { id: 'lost', label: 'doctor.care.filter.lost' },
+  { id: 'overdue', label: 'doctor.care.filter.overdue' },
+  { id: 'soon', label: 'doctor.care.filter.soon' },
 ];
 
 /** Фильтры показываем, только если причин больше одной; пустые фильтры скрываем. */
 function GapList({ rows }: { rows: CareGapRow[] }) {
   const styles = useStyles();
+  const { t } = useI18n();
   const [filter, setFilter] = useState<Filter>('all');
   const counts = { all: rows.length, overdue: 0, soon: 0, lost: 0, condition: 0 } as Record<Filter, number>;
   for (const r of rows) counts[reasonOf(r)]++;
@@ -123,7 +121,7 @@ function GapList({ rows }: { rows: CareGapRow[] }) {
             return (
               <Pressable key={x.id} onPress={() => setFilter(x.id)} style={[styles.filter, on && styles.filterOn]} accessibilityRole="tab" accessibilityState={{ selected: on }}>
                 <Text style={[styles.filterText, on && styles.filterTextOn]}>
-                  {x.label} · {counts[x.id]}
+                  {t(x.label)} · {counts[x.id]}
                 </Text>
               </Pressable>
             );
@@ -160,6 +158,7 @@ function byPatient(rows: CareGapRow[]) {
 
 function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapRow; count: number }> }) {
   const { font } = useTheme();
+  const { t, locale } = useI18n();
   const styles = useStyles();
   const anyOverdue = rows.some((x) => x.row.step.status === 'overdue' || reasonOf(x.row) === 'lost');
   return (
@@ -175,28 +174,28 @@ function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapR
                 {count > 1 ? <Text style={styles.times}>{`  ×${count}`}</Text> : null}
               </Text>
               <Text style={font.small}>
-                {dueText(row.step.dueFrom, row.step.dueTo)}
-                {row.step.match ? ` · ${row.step.match.serviceName}` : ' · через администратора'}
+                {dueText(t, locale, row.step.dueFrom, row.step.dueTo)}
+                {row.step.match ? ` · ${row.step.match.serviceName}` : ` · ${t('doctor.care.viaAdmin')}`}
               </Text>
               {row.lostVisitDay && (row.reason === 'cancelled' || row.reason === 'no_show') ? (
                 <Text style={styles.lostLine}>
                   {row.reason === 'cancelled'
-                    ? `Запись на ${dayMonth(row.lostVisitDay)} отменена, новой нет`
-                    : `Неявка на приём ${dayMonth(row.lostVisitDay)}, новой записи нет`}
+                    ? t('doctor.care.lostCancelled', { day: dayMonthL(row.lostVisitDay, locale) })
+                    : t('doctor.care.lostNoShow', { day: dayMonthL(row.lostVisitDay, locale) })}
                 </Text>
               ) : null}
               {row.reason === 'condition_reported' ? <ConditionDecision row={row} /> : null}
             </View>
             <Text style={[styles.pill, overdue || reasonOf(row) === 'lost' ? styles.pillAlert : styles.pillSoon]}>
               {row.reason === 'condition_reported'
-                ? 'условие'
+                ? t('doctor.care.pillCondition')
                 : row.reason === 'cancelled'
-                ? 'отмена'
+                ? t('doctor.care.pillCancelled')
                 : row.reason === 'no_show'
-                  ? 'неявка'
+                  ? t('doctor.care.pillNoShow')
                   : overdue
-                    ? `+${row.daysOverdue} дн.`
-                    : 'скоро'}
+                    ? t('doctor.care.pillOverdue', { n: row.daysOverdue })
+                    : t('doctor.care.pillSoon')}
             </Text>
           </View>
         );
@@ -211,70 +210,68 @@ function PatientGaps({ name, rows }: { name: string; rows: Array<{ row: CareGapR
  */
 function ConditionDecision({ row }: { row: CareGapRow }) {
   const styles = useStyles();
+  const { t, locale } = useI18n();
   const confirm = useConfirmSteps(row.step.protocolId, row.step.branchId);
   const decide = (yes: boolean) =>
     confirm.mutate([{ id: row.step.id, status: 'confirmed', ...(yes ? { condition: null } : { conditionReport: 'declined' as const }) }]);
   return (
     <View style={styles.condBox}>
       <Text style={styles.condText}>
-        Пациент сообщает, что условие наступило: «{row.step.condition}»{row.lastContactAt ? `, ${dayMonth(row.lastContactAt.slice(0, 10))}` : ''}.
+        {t('doctor.care.condReported', { cond: row.step.condition ?? '', when: row.lastContactAt ? `, ${dayMonthL(row.lastContactAt.slice(0, 10), locale)}` : '' })}
       </Text>
       <View style={styles.condActions}>
         <Pressable onPress={() => decide(true)} disabled={confirm.isPending} accessibilityRole="button" hitSlop={6}>
-          <Text style={styles.link}>Наступило — открыть запись</Text>
+          <Text style={styles.link}>{t('doctor.care.condYes')}</Text>
         </Pressable>
         <Pressable onPress={() => decide(false)} disabled={confirm.isPending} accessibilityRole="button" hitSlop={6}>
-          <Text style={styles.linkMuted}>Пока нет</Text>
+          <Text style={styles.linkMuted}>{t('doctor.care.condNo')}</Text>
         </Pressable>
       </View>
-      {confirm.isError ? <Text style={styles.warnText}>Не получилось. Проверьте связь и попробуйте ещё раз.</Text> : null}
+      {confirm.isError ? <Text style={styles.warnText}>{t('doctor.care.failed')}</Text> : null}
     </View>
   );
 }
 
-const CLINIC: Record<DoctorMemoryEntry['clinic'], string> = {
-  agrees: 'так же выбирают другие врачи филиала',
-  conflict: 'другие врачи филиала выбирают иначе — при разборе покажем оба варианта',
-  personal_only: 'только ваш выбор',
+const CLINIC: Record<DoctorMemoryEntry['clinic'], Key> = {
+  agrees: 'doctor.care.clinic.agrees',
+  conflict: 'doctor.care.clinic.conflict',
+  personal_only: 'doctor.care.clinic.personal_only',
 };
 
 function MemoryRow({ m, branchId }: { m: DoctorMemoryEntry; branchId: number }) {
   const { font } = useTheme();
+  const { t, locale } = useI18n();
   const styles = useStyles();
   const forget = useForgetMemory(branchId);
+  // «2 раза», «5 раз», «22 раза»: в казахском число не меняет слово.
+  const chosen = m.count > 1 ? t(pluralForm(m.count) === 'few' ? 'doctor.care.chosenFew' : 'doctor.care.chosenMany', { n: m.count }) : t('doctor.care.chosenOnce');
   return (
     <View style={styles.card}>
-      <Text style={font.small}>Рекомендация: «{m.quote}»</Text>
+      <Text style={font.small}>{t('doctor.care.recommendation', { quote: m.quote })}</Text>
       <Text style={font.body}>{m.serviceName}</Text>
       <Text style={[font.small, m.clinic === 'conflict' && styles.warnText]}>
-        {m.count > 1 ? `выбрано ${m.count} ${times(m.count)} подряд` : 'выбрано 1 раз'}, последний — {dayMonth(m.lastAt.slice(0, 10))} · {CLINIC[m.clinic]}
+        {t('doctor.care.memoryLine', { chosen, day: dayMonthL(m.lastAt.slice(0, 10), locale), clinic: t(CLINIC[m.clinic]) })}
       </Text>
       <Pressable onPress={() => forget.mutate(m.key)} disabled={forget.isPending} accessibilityRole="button" hitSlop={6}>
-        <Text style={styles.link}>{forget.isPending ? 'Забываем…' : 'Забыть этот выбор'}</Text>
+        <Text style={styles.link}>{forget.isPending ? t('doctor.care.forgetting') : t('doctor.care.forget')}</Text>
       </Pressable>
-      {forget.isError ? <Text style={styles.warnText}>Не получилось. Проверьте связь и попробуйте ещё раз.</Text> : null}
+      {forget.isError ? <Text style={styles.warnText}>{t('doctor.care.failed')}</Text> : null}
     </View>
   );
 }
 
-/** «2 раза», «5 раз», «22 раза». */
-function times(n: number) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  return m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? 'раза' : 'раз';
-}
-
 function Metric({ m }: { m: ClinicMetric }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   const [open, setOpen] = useState(false);
   // Денег врачу не показываем (решение 13.12): шлюз их не отдаёт, экран их не форматирует.
-  const value = m.unit === '%' ? `${Math.round(m.value)}%` : m.unit === 'ч' ? `${m.value.toFixed(1).replace('.', ',')} ч` : String(m.value);
+  const value = m.unit === '%' ? `${Math.round(m.value)}%` : m.unit === 'ч' ? t('doctor.care.hours', { n: m.value.toFixed(1).replace('.', ',') }) : String(m.value);
   return (
-    <Pressable style={styles.metric} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityHint="Показать, как посчитано">
+    <Pressable style={styles.metric} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityHint={t('doctor.care.howCounted')}>
       <Text style={styles.metricValue}>{value}</Text>
       <Text style={font.small}>{m.label}</Text>
-      <Text style={[styles.basis, m.basis === 'estimate' && styles.basisEstimate]}>{m.basis === 'measured' ? 'факт' : 'оценка'}</Text>
+      <Text style={[styles.basis, m.basis === 'estimate' && styles.basisEstimate]}>{m.basis === 'measured' ? t('doctor.care.measured') : t('doctor.care.estimate')}</Text>
       {open ? <Text style={styles.formula}>{m.formula}</Text> : null}
     </Pressable>
   );

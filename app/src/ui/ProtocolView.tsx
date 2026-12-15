@@ -5,11 +5,13 @@
 import { StyleSheet, Text, View } from 'react-native';
 import type { Protocol } from '../../../contracts/api';
 import { SourceBadge } from './SourceBadge';
-import { dateTimeAlmaty } from './format';
+import { useI18n } from '../i18n';
+import { dateTimeAlmatyL } from '../i18n/dates';
 import { radius, space, makeStyles, useTheme } from './theme';
 
 export function ProtocolView({ protocol, showHeader = true }: { protocol: Protocol; showHeader?: boolean }) {
   const { font } = useTheme();
+  const { t, locale } = useI18n();
   const styles = useStyles();
   const sections = protocol.sections.filter((s) => s.fields.length === 0 || s.fields.some((f) => f.value));
   return (
@@ -18,13 +20,13 @@ export function ProtocolView({ protocol, showHeader = true }: { protocol: Protoc
         <View style={styles.header}>
           <Text style={font.h2}>{protocol.title}</Text>
           <Text style={font.small}>
-            {protocol.doctorName} · {dateTimeAlmaty(protocol.createdAt)}
+            {protocol.doctorName} · {dateTimeAlmatyL(protocol.createdAt, locale)}
           </Text>
           <View style={styles.badges}>
-            {!protocol.final ? <Text style={styles.draft}>Черновик — пациент не видит</Text> : null}
+            {!protocol.final ? <Text style={styles.draft}>{t('common.protocolDraft')}</Text> : null}
             <SourceBadge source={protocol.source} />
-            {protocol.source === 'local' && !protocol.syncedToMis ? <Text style={styles.unsynced}>Не синхронизирован с MyDoc</Text> : null}
-            {protocol.appointmentLink === 'inferred' ? <Text style={font.small}>Приём определён по дате и врачу</Text> : null}
+            {protocol.source === 'local' && !protocol.syncedToMis ? <Text style={styles.unsynced}>{t('common.protocolUnsynced')}</Text> : null}
+            {protocol.appointmentLink === 'inferred' ? <Text style={font.small}>{t('common.protocolInferred')}</Text> : null}
           </View>
         </View>
       ) : null}
@@ -45,9 +47,7 @@ export function ProtocolView({ protocol, showHeader = true }: { protocol: Protoc
         </View>
       ))}
       {protocol.source === 'local' ? (
-        <Text style={[font.small, styles.note]}>
-          Протокол сохранён в приложении. В МИС MyDoc он не передаётся: метода сохранения протоколов в API пока нет.
-        </Text>
+        <Text style={[font.small, styles.note]}>{t('common.protocolLocalNote')}</Text>
       ) : null}
     </View>
   );

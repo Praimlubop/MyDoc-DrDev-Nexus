@@ -3,26 +3,29 @@ import { Button } from './Controls';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { ApiError } from '../api/client';
 import { space, makeStyles, useTheme } from './theme';
+import { useI18n } from '../i18n';
 
 export function Loading() {
   const { colors } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
   return (
     <View style={styles.center}>
-      <ActivityIndicator accessibilityLabel="Загрузка" color={colors.primary} />
+      <ActivityIndicator accessibilityLabel={t('common.loading')} color={colors.primary} />
     </View>
   );
 }
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const { font } = useTheme();
+  const { t } = useI18n();
   const styles = useStyles();
-  const message = error instanceof ApiError ? error.message : 'Не удалось загрузить данные.';
+  const message = error instanceof ApiError ? error.message : t('common.loadFailed');
   return (
     <View style={styles.center}>
       <Text accessibilityRole="alert" style={[font.body, styles.text]}>{message}</Text>
       {onRetry ? (
-        <Button label="Повторить" onPress={onRetry} />
+        <Button label={t('common.retry')} onPress={onRetry} />
       ) : null}
     </View>
   );

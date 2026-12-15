@@ -1,3 +1,4 @@
+import { scheduleTuning } from '../src/routes/schedule.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.ts';
 import { Store } from '../src/core/store.ts';
@@ -168,10 +169,12 @@ let seeings: ReturnType<typeof seeing>[];
 let journal: ReturnType<typeof jr>[];
 let nowMs: number;
 let calls: string[];
+let delayMs = 0;
 const AVAIL_DATES = ['2030-01-16', '2030-01-17', '2030-01-18', '2030-01-22'];
 
 function fakeFetch(): typeof fetch {
   return async (input, init) => {
+    if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
     const url = new URL(String(input));
     const path = url.pathname.replace('/api/', '');
     calls.push(`${init?.method ?? 'GET'} ${path}`);
@@ -213,7 +216,7 @@ function makeApp() {
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const res = await app.request(`/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-    return { status: res.status, json: (await res.json()) as any };
+    return { status: res.status, json: (await res.json()) as any, net: Number(res.headers.get('X-Upstream-Requests') ?? -1) };
   };
   const login = async (role: 'patient' | 'doctor', phone: string) => {
     const r = await app.request('/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, phone, password: 'demo-pass' }) });
@@ -225,6 +228,8 @@ function makeApp() {
 beforeEach(() => {
   nowMs = (D0 + 12 * 3600) * 1000;
   calls = [];
+  delayMs = 0;
+  scheduleTuning.budgetMs = 4500;
   seeings = [seeing(701, 3001, 'ОАК через 2 недели. Консультация терапевта с результатами анализов. При сохранении болей — консультация кардиолога.')];
   journal = [jr(801, 3001, 437, D0, 2, 9487)];
 });
@@ -289,5 +294,53 @@ describe('GET /patient/care-schedule', () => {
     const other = await login('patient', OTHER);
     const res = await call('GET', '/patient/care-schedule?branchId=2', other);
     expect(res.json.data).toMatchObject({ variants: [], skipped: [] });
+  });
+});
+
+describe('скорость и нагрузка на MyDoc', () => {
+  it('фактических обращений мало, повторный запрос — из кэша без обращений к сети за окнами', async () => {
+    const { call, pat } = await confirmed();
+    calls.length = 0;
+    const first = await call('GET', '/patient/care-schedule?branchId=2', pat);
+    expect(first.json.data.partial).toBeUndefined();
+    const count = (p: string) => calls.filter((x) => x.endsWith(' ' + p)).length;
+    expect(count('bookingservices')).toBeLessThanOrEqual(1); // справочник мог лежать в кэше после подбора врача
+    expect(count('bookingstaff')).toBeLessThanOrEqual(2); // по одному на услугу (ОАК, консультация), не на шаг и не на дату
+    expect(count('bookingavailability')).toBeLessThanOrEqual(2 * 4); // 2 шага × 1 врач × не больше 1+3 дат
+    expect(first.net).toBeGreaterThan(0);
+    expect(first.net).toBeLessThanOrEqual(15);
+    calls.length = 0;
+    const second = await call('GET', '/patient/care-schedule?branchId=2', pat);
+    expect(calls.filter((x) => /bookingservices|bookingstaff|bookingavailability/.test(x))).toEqual([]);
+    expect(JSON.stringify(second.json.data.variants)).toBe(JSON.stringify(first.json.data.variants));
+  });
+
+  it('медленный MyDoc: partial с progress, повторный запрос добирает и отдаёт полный план', async () => {
+    const { call, pat } = await confirmed();
+    delayMs = 40;
+    scheduleTuning.budgetMs = 100;
+    calls.length = 0;
+    const first = await call('GET', '/patient/care-schedule?branchId=2', pat);
+    expect(first.status).toBe(200);
+    expect(first.json.data.partial).toBe(true);
+    expect(first.json.data.progress.done).toBeLessThanOrEqual(first.json.data.progress.total);
+    expect(first.net).toBeLessThanOrEqual(40);
+    let last = first;
+    for (let i = 0; i < 12 && last.json.data.partial; i++) last = await call('GET', '/patient/care-schedule?branchId=2', pat);
+    expect(last.json.data.partial).toBeUndefined();
+    expect(last.json.data.variants[0].visits.length).toBe(2);
+    expect(calls.every((x) => x.startsWith('GET '))).toBe(true);
+  });
+
+  it('single-flight: одинаковые одновременные запросы не запускают параллельный расчёт', async () => {
+    const { call, pat } = await confirmed();
+    delayMs = 5;
+    calls.length = 0;
+    const res = await Promise.all([1, 2, 3, 4].map(() => call('GET', '/patient/care-schedule?branchId=2', pat)));
+    expect(res.every((x) => x.status === 200)).toBe(true);
+    expect(new Set(res.map((x) => x.net)).size).toBe(1);
+    expect(calls.filter((x) => /bookingservices$/.test(x)).length).toBeLessThanOrEqual(1);
+    expect(calls.filter((x) => /bookingstaff$/.test(x)).length).toBeLessThanOrEqual(2);
+    expect(calls.filter((x) => /bookingavailability$/.test(x)).length).toBeLessThanOrEqual(8); // один расчёт, а не четыре
   });
 });

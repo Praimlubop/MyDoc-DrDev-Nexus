@@ -11,6 +11,7 @@ import { api } from '../api/client';
 import { ErrorState, Loading } from '../ui/States';
 import { makeStyles, radius, space, useTheme } from '../ui/theme';
 import { useI18n } from '../i18n';
+import { clockHms } from '../i18n/dates';
 import type { Key } from '../i18n/ru';
 
 const WHAT: Record<string, Key> = {
@@ -108,7 +109,7 @@ function ProbeRow({ p }: { p: IntegrationProbe }) {
   const { t } = useI18n();
   const what = WHAT[p.method] ? t(WHAT[p.method]) : p.method;
   return (
-    <View style={styles.probe} accessible accessibilityLabel={`${what}: ${p.ok ? `${p.count}, ${p.latencyMs} мс` : t('probe.err.other')}`}>
+    <View style={styles.probe} accessible accessibilityLabel={`${what}: ${p.ok ? `${p.count}, ${p.latencyMs} ${t('common.ms')}` : t('probe.err.other')}`}>
       <Text style={[styles.dot, p.ok ? styles.ok : styles.bad]}>●</Text>
       <View style={styles.flex}>
         <Text style={styles.what}>{what}</Text>
@@ -117,7 +118,7 @@ function ProbeRow({ p }: { p: IntegrationProbe }) {
       {p.ok ? (
         <View style={styles.right}>
           <Text style={styles.count}>{p.count}</Text>
-          <Text style={styles.method}>{p.latencyMs} мс</Text>
+          <Text style={styles.method}>{p.latencyMs} {t('common.ms')}</Text>
         </View>
       ) : (
         <Text style={styles.badText}>{t(ERR[p.error ?? ''] ?? 'probe.err.other')}</Text>
@@ -137,7 +138,7 @@ function Meta({ k, v }: { k: string; v: string }) {
 }
 
 function timeOf(iso: string) {
-  return new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return clockHms(new Date(iso));
 }
 
 const useStyles = makeStyles(({ colors }) =>

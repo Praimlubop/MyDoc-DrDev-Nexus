@@ -23,11 +23,12 @@ import type {
   Role,
   SetPasswordRequest,
 } from '../../../contracts/api.ts';
-import { burnHash, getCredential, passwordProblem, setCredential, verifyCredential } from '../core/credentials.ts';
+import { burnHash, getCredential, passwordProblem, setCredential, verifyCredential, type ManagerAccount } from '../core/credentials.ts';
 import { checkPassword, hashCode, randomDigits, randomToken, safeEqual, signToken } from '../core/crypto.ts';
 import { GatewayError, badRequest, envelope } from '../core/http.ts';
 import { doctorProfile, patientProfile, resolveIdentity, type Identity } from '../core/identity.ts';
 import { sessionOf, unauthenticated, type AuthVars, type Sessions } from '../core/session.ts';
+import { LOCAL_PROTOCOLS, type LocalProtocol } from './protocols.ts';
 import type { Store } from '../core/store.ts';
 import type { TenantRegistry } from '../core/tenants.ts';
 import { normalizePhone } from '../mydoc/mappers.ts';
@@ -50,6 +51,8 @@ export interface AuthDeps {
   quickLogin?: boolean;
   /** Общие тестовые аккаунты заказчика: `роль:телефон` → хеш пароля. Пароль у них не меняется. */
   presetAccounts?: ReadonlyMap<string, string>;
+  /** Руководители клиник из секрета MANAGER_ACCOUNTS: телефон → хеш пароля и клиника. Только тестовый стенд. */
+  managerAccounts?: ReadonlyMap<string, ManagerAccount>;
   now?: () => number;
 }
 
@@ -80,6 +83,12 @@ function parsePhone(raw: unknown): string {
 function parseRole(raw: unknown): Role {
   if (raw !== 'patient' && raw !== 'doctor') throw badRequest('Выберите роль: пациент или врач.');
   return raw;
+}
+
+/** Вход по паролю: к пациенту и врачу добавляется руководитель. По коду и демо-входом руководитель не входит. */
+function parseLoginRole(raw: unknown): Role {
+  if (raw === 'manager') return raw;
+  return parseRole(raw);
 }
 
 export function rolesOf(identity: Identity): Role[] {
@@ -117,12 +126,28 @@ export function authRoutes(deps: AuthDeps) {
 
   r.post('/auth/login', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as Partial<PasswordLoginRequest>;
-    const role = parseRole(body.role);
+    const role = parseLoginRole(body.role);
     const phone = parsePhone(body.phone);
     const password = String(body.password ?? '');
     if (!password) throw badRequest('Введите пароль.');
     const key = `login:${role}:${phone}`;
     return attemptLock.run(key, async () => {
+      if (role === 'manager') {
+        // Финансовая аналитика: блокировка действует и на верный пароль (в отличие от общих аккаунтов пациента и врача).
+        checkLock(key);
+        const account = deps.managerAccounts?.get(phone);
+        const okPassword = account ? await checkPassword(password, account.hash) : (await burnHash(password), false);
+        if (!account || !okPassword) {
+          fail(key);
+          throw wrongLogin();
+        }
+        // Номер руководителя не должен принадлежать врачу или пациенту MyDoc: врач с тем же номером руководителем не становится.
+        const identity = await resolveIdentity(deps.registry, phone);
+        if (identity.patients.length > 0 || identity.doctors.length > 0) throw wrongLogin();
+        success(key);
+        const session = await sessions.create({ phone, patients: [], doctors: [] }, ['manager'], 'manager', { authMethod: 'password', demo: false, managerTenantId: account.tenantId });
+        return c.json(envelope(session, { source: 'local' }));
+      }
       // Аккаунт заказчика: пароль выдан всем финалистам и жюри, перебирать нечего. Верный пароль входит даже
       // при блокировке номера, иначе чужие опечатки закрыли бы вход остальным. Неверный — обычный счётчик попыток.
       const preset = presetHash(role, phone);
@@ -170,13 +195,19 @@ export function authRoutes(deps: AuthDeps) {
     const body = (await c.req.json().catch(() => ({}))) as { role?: unknown; demoCase?: unknown };
     const role = parseRole(body.role);
     // Чужой или выдуманный id ничего не даёт: случай берётся, только если он есть у демо-пациента.
-    const demoCase = role === 'patient' && typeof body.demoCase === 'string' && DEMO_CASE_ID.test(body.demoCase) ? body.demoCase : undefined;
+    let demoCase = role === 'patient' && typeof body.demoCase === 'string' && DEMO_CASE_ID.test(body.demoCase) ? body.demoCase : undefined;
     const phone = deps.demoAccounts?.[role];
     if (!phone || !isDemoPhone(phone)) throw new GatewayError('NOT_FOUND', 404, 'Демо-вход выключен.');
     if (deps.quickLogin === false && !demoCase) throw new GatewayError('NOT_FOUND', 404, 'Быстрый вход выключен. Войдите по телефону и паролю.');
     const identity = await resolveIdentity(deps.registry, phone);
     const has = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
     if (!has) throw new GatewayError('NOT_FOUND', 404, 'Демо-аккаунт не найден на тестовом стенде.');
+    // Случай принимается, только если такой синтетический протокол действительно создан у этого демо-пациента.
+    // Иначе при выключенном быстром входе выдуманный id открывал бы «специальный вход».
+    if (demoCase && !store.values<LocalProtocol>(LOCAL_PROTOCOLS).some((p) => p.id === demoCase && identity.patients.some((x) => x.tenantId === p.tenantId && x.patientId === p.patientId))) {
+      if (deps.quickLogin === false) throw new GatewayError('NOT_FOUND', 404, 'Быстрый вход выключен. Войдите по телефону и паролю.');
+      demoCase = undefined;
+    }
     const session = await sessions.create(identity, [role], role, { authMethod: 'demo', demo: true, demoCase });
     return c.json(envelope(session, { source: 'local' }));
   });
@@ -249,6 +280,7 @@ export function authRoutes(deps: AuthDeps) {
     if (problem) throw badRequest(problem);
     // Тестовые аккаунты общие для всех экспертов: код к ним приходит прямо в ответе, значит телефон ничем не подтверждён.
     // Свой пароль на них задать нельзя — иначе любой посетитель закроет остальным вход и сессии.
+    if (s.activeRole === 'manager') throw new GatewayError('FORBIDDEN', 403, 'Пароль руководителя задаётся секретом шлюза и не меняется в приложении.');
     if (isPreset(s.activeRole, s.phone)) throw new GatewayError('FORBIDDEN', 403, 'Это общий тестовый аккаунт заказчика: его пароль не меняется.');
     if (s.authMethod === 'demo' || s.demo || isDemoPhone(s.phone)) throw new GatewayError('FORBIDDEN', 403, 'У тестового аккаунта пароль не меняется.');
     const role = s.activeRole;
@@ -296,7 +328,8 @@ export function authRoutes(deps: AuthDeps) {
       activeRole: s.activeRole,
       patient: s.roles.includes('patient') ? await patientProfile(deps.registry, s.phone) : undefined,
       doctor: s.roles.includes('doctor') ? await doctorProfile(deps.registry, s.doctors) : undefined,
-      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, sharedAccount: isPreset(s.activeRole, s.phone) || undefined, hasPassword: isPreset(s.activeRole, s.phone) || (() => { const cred = getCredential(store, s.activeRole, s.phone); return !!cred && !cred.temporary; })() },
+      manager: s.roles.includes('manager') && s.managerTenantId ? { tenantId: s.managerTenantId, clinicName: deps.registry.get(s.managerTenantId)?.config.name ?? '' } : undefined,
+      auth: { provider: 'gateway', method: s.authMethod, demo: s.demo, sharedAccount: isPreset(s.activeRole, s.phone) || undefined, hasPassword: s.activeRole === 'manager' || isPreset(s.activeRole, s.phone) || (() => { const cred = getCredential(store, s.activeRole, s.phone); return !!cred && !cred.temporary; })() },
     };
     return c.json(envelope(me, { source: 'live' }));
   });

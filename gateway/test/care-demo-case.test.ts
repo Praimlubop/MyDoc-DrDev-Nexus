@@ -277,12 +277,23 @@ describe('демонстрационный приём Nexus', () => {
   it('текст с персональными данными не принимается и не уходит в модель', async () => {
     const { call, demo } = makeApp();
     const a = await demo('doctor');
-    for (const bad of ['Позвонить по номеру +7 701 123 45 67, сдать ОАК.', 'ИИН 900101300123, ОАК.', 'Пациент Иванов Сергей, ОАК через неделю.', 'Результаты на test@example.com', 'Дата рождения 01.02.1985, ОАК.']) {
+    for (const bad of ['Позвонить по номеру +7 700 000 00 22, сдать ОАК.', 'ИИН 000000000000, ОАК.', 'Пациент Иванов Сергей, ОАК через неделю.', 'Результаты на test@example.com', 'Дата рождения 01.02.1985, ОАК.']) {
       const r = await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: bad });
       expect(r.status, bad).toBe(400);
     }
     const fine = await call('POST', '/doctor/demo-case', a, { branchId: 2, recommendations: 'Сдать ОАК до 20.12. Консультация кардиолога через 2 недели, давление выше 140/90.' });
     expect(fine.status).toBe(200);
+  });
+
+  it("быстрый вход выключен: «Посмотреть как пациент» открывает только настоящий случай", async () => {
+    const { call } = makeApp({ DEMO_QUICK_LOGIN: "0" });
+    const doc = (await call("POST", "/auth/login", undefined, { role: "doctor", phone: DOCTOR, password: "demo-pass" })).json.data.accessToken as string;
+    const created = await call("POST", "/doctor/demo-case", doc, { branchId: 2 });
+    expect(created.status).toBe(200);
+    const id = created.json.data.id as string;
+    expect((await call("POST", "/auth/demo", undefined, { role: "patient", demoCase: id })).status).toBe(200);
+    expect((await call("POST", "/auth/demo", undefined, { role: "patient", demoCase: id.slice(0, -4) + "ffff" })).status).toBe(404);
+    expect((await call("POST", "/auth/demo", undefined, { role: "patient" })).status).toBe(404);
   });
 
   it('только демо-вход врача на тестовом стенде и только в филиале с карточкой демо-пациента', async () => {

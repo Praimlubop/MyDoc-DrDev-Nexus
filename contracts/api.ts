@@ -132,7 +132,8 @@ export interface DaySlots {
 
 /* ───────────────────────── Сессия и роли ───────────────────────── */
 
-export type Role = 'patient' | 'doctor';
+/** manager — руководитель клиники: отдельная роль с агрегатами без данных пациентов (вход только учётной записью из секрета шлюза MANAGER_ACCOUNTS). */
+export type Role = 'patient' | 'doctor' | 'manager';
 
 export interface Session {
   accessToken: string;
@@ -175,6 +176,8 @@ export interface MeResponse {
   activeRole: Role;
   patient?: PatientProfile;
   doctor?: DoctorProfile;
+  /** Только у роли manager: клиника руководителя. */
+  manager?: { tenantId: string; clinicName: string };
   /**
    * Как выполнен вход. Вход — локальная функция шлюза (в API MyDoc методов входа нет),
    * данные профиля — из MyDoc. demo: true — вход по демо-доступу тестового стенда.
@@ -610,6 +613,73 @@ export interface ClinicMetric {
   formula: string;
 }
 
+/* ── Nexus Intelligence Orchestrator: трасса работы агентов при разборе протокола (только врачу) ── */
+
+/**
+ * Агенты Nexus. Каждый — обёртка над существующим кодом шлюза (движок правил, память выбора, BGE-M3,
+ * защитные проверки, зависимости шагов). Агенты не ставят диагнозы, не назначают лечение, не записывают
+ * пациента и не меняют предложение разбора: их выводы — дополнительная информация для врача.
+ */
+export type NexusAgentId = 'protocol' | 'rules' | 'memory' | 'semantic' | 'review' | 'safety' | 'continuity' | 'scheduling' | 'quality';
+
+/** passed — проверки пройдены; flagged_for_doctor — нужно решение врача; blocked — вариант не пройдёт без явного решения врача; skipped — агент не работал (причина в reason). */
+export type NexusDecision = 'passed' | 'flagged_for_doctor' | 'blocked' | 'skipped';
+
+/** Что фактически сделал один агент. Тексты — по-русски, без персональных данных: только счётчики, названия услуг и причины. */
+export interface NexusAgentRun {
+  id: NexusAgentId;
+  title: string;
+  /** Чьи результаты агент использовал (рёбра графа). */
+  after: NexusAgentId[];
+  /** Что получил на вход — кратко, только счётчики. */
+  input: string;
+  /** Что сделал — одна строка. */
+  did: string;
+  /** Счётчики для локализованной строки в приложении (ключи зависят от агента). */
+  counts: Record<string, number>;
+  checks: Array<{ label: string; ok: boolean; note?: string }>;
+  decision: NexusDecision;
+  reason: string;
+  /** Время работы агента, мс (в Cloudflare Workers таймеры огрублены: у быстрых агентов бывает 0). */
+  ms: number;
+}
+
+/** Шаг, по которому агент просит решения врача. Выбор разбора не меняется. */
+export interface NexusStepFlag {
+  stepId: string;
+  title: string;
+  agent: NexusAgentId;
+  decision: 'flagged_for_doctor' | 'blocked';
+  reason: string;
+  /** Мнения разных методов об услуге — чтобы врач видел оба варианта. */
+  variants?: Array<{ source: 'rules' | 'memory' | 'semantic' | 'proposal'; serviceId: number; serviceName: string; score?: number }>;
+}
+
+export interface NexusTrace {
+  /** Версия оркестратора и движка правил. */
+  version: string;
+  startedAt: string;
+  totalMs: number;
+  agents: NexusAgentRun[];
+  flags: NexusStepFlag[];
+  summary: {
+    agents: number;
+    ran: number;
+    skipped: number;
+    /** Шагов, по которым нужен взгляд врача (уникальные stepId во flags). */
+    needsDoctor: number;
+    /** Расхождений независимых методов подбора услуги (Review Agent). */
+    disagreements: number;
+    /** Вариантов, которые Safety Agent не пропустит без явного решения врача. */
+    blocked: number;
+  };
+}
+
+/** Ответ POST /doctor/protocols/:id/care-steps/suggest: обычный конверт со списком шагов и трасса агентов. */
+export interface CareSuggestResponse extends Envelope<CareStep[]> {
+  nexusTrace?: NexusTrace;
+}
+
 /* ───────────────────────── Финансы, документы, уведомления ───────────────────────── */
 
 export interface Payment {
@@ -751,6 +821,7 @@ export const ROUTES = {
   doctorNotifications: 'GET /v1/doctor/notifications?branchId=', // AppNotification[] (local): запись по шагу, просрочка без записи, неподписанный черновик
   clinicMetrics: 'GET /v1/clinic/metrics?branchId=', // ClinicMetric[]
   careSchedule: 'GET /v1/patient/care-schedule?branchId=&prefer=', // CareSchedulePlan — только предложение, записывает пациент
+  clinicIntelligence: 'GET /v1/manager/clinic-intelligence?branchId=&period=7d|30d', // ClinicIntelligence — только роль manager, только агрегаты без данных пациентов
 
   // Служебное
   health: 'GET /v1/health',
@@ -800,6 +871,10 @@ export interface CareSchedulePlan {
   horizonDays: number;
   generatedAt: string;
   disclaimer: string;
+  /** true — расчёт не уложился во время ответа: окна проверены не все; повторите запрос через 3–5 с, найденное уже в кэше. */
+  partial?: boolean;
+  /** Сколько проверок окон выполнено из запланированных (только при partial). */
+  progress?: { done: number; total: number };
 }
 
 /**
@@ -836,4 +911,53 @@ export interface IntegrationStatus {
     requests: number;
     errors: number;
   }>;
+}
+
+/* ─────────────── Nexus Clinic Intelligence: кабинет руководителя ─────────────── */
+
+export type ClinicIntelPeriod = '7d' | '30d';
+
+/**
+ * Одно число дашборда руководителя с происхождением.
+ * source: live — данные MyDoc (журнал, прайс, график); local — шаги приложения в шлюзе.
+ * scope: period — за выбранный период; now — состояние на сегодня; ahead — ближайшие 7 дней.
+ */
+export interface ClinicIntelMetric {
+  value: number;
+  source: DataSource;
+  scope: 'period' | 'now' | 'ahead';
+}
+
+/** Агрегаты клиники для руководителя. Ни ФИО, ни телефонов, ни ИИН, ни номеров пациентов, записей и шагов. */
+export interface ClinicIntelligence {
+  /** Контур: кабинет руководителя работает только на тестовом стенде MyDoc с синтетическими данными. */
+  contour: { testStand: true };
+  clinic: { tenantId: string; name: string };
+  branches: Array<{ branchId: number; name: string }>;
+  /** Выбранный филиал; null — все филиалы клиники. */
+  branchId: number | null;
+  period: { key: ClinicIntelPeriod; from: ISODate; to: ISODate };
+  generatedAt: string;
+  /** Воронка шагов, отправленных за период: один шаг — одна запись; каждый следующий этап входит в предыдущий. */
+  funnel: { recommended: ClinicIntelMetric; confirmed: ClinicIntelMetric; booked: ClinicIntelMetric; attended: ClinicIntelMetric };
+  /** Приёмы по шагам, отменённые или пропущенные за период (по дате приёма), и восстановленные: пациент записался заново. Один шаг — одна запись. */
+  lostVisits: { cancelled: ClinicIntelMetric; noShow: ClinicIntelMetric; recovered: ClinicIntelMetric };
+  /** Незакрытые шаги по срокам (сегодня). Условные шаги — отдельно: они не просрочены, пока условие не наступило. */
+  openSteps: { overdueOver14: ClinicIntelMetric; overdue: ClinicIntelMetric; dueSoon: ClinicIntelMetric; later: ClinicIntelMetric; conditional: ClinicIntelMetric };
+  /** Возвращаемость: пациенты с шагами за период и те из них, кто пришёл по шагу. */
+  returning: { patients: ClinicIntelMetric; returned: ClinicIntelMetric };
+  /** Потенциальная стоимость незакрытых шагов по прайсу — оценка, не выручка и не доказанный эффект. */
+  potential: { value: number; currency: 'KZT'; steps: number; source: DataSource; scope: 'now'; kind: 'estimate_not_revenue' };
+  /** Загрузка расписания на ближайшие 7 дней. null — график работы не получен из MyDoc. */
+  schedule: Array<{
+    branchId: number;
+    name: string;
+    appointments: ClinicIntelMetric;
+    bookedHours: ClinicIntelMetric;
+    capacityHours: ClinicIntelMetric | null;
+    freeHours: ClinicIntelMetric | null;
+    loadPct: ClinicIntelMetric | null;
+  }>;
+  /** Ограничения расчёта: schedule_unavailable, journal_truncated. */
+  limits: string[];
 }
