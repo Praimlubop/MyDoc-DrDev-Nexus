@@ -30,7 +30,8 @@ const SPRING = motion.spring;
 /** Максимальная ширина панели: на планшетах и в вебе она не растягивается на весь экран. */
 const MAX_WIDTH = 460;
 /** Высота, которую панель занимает над нижним краем: столько отступа нужно прокрутке, чтобы последний блок не прятался. */
-export const DOCK_SPACE = HEIGHT + 28;
+/** 48: самая высокая системная полоса снизу (жесты Android, полоса «домой» iPhone 34). Панель стоит над ней. */
+export const DOCK_SPACE = HEIGHT + 28 + 48;
 
 let glassChecked: boolean | undefined;
 function nativeGlass() {

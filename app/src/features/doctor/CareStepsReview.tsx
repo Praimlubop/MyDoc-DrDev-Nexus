@@ -252,7 +252,7 @@ export function CareStepsReview({ protocol }: { protocol: Protocol }) {
             <View style={styles.groupHead}>
               <View style={[styles.groupDot, g.key === 'decide' ? styles.dotWarn : g.key === 'cond' ? styles.dotCond : styles.dotOk]} />
               <Text style={styles.groupTitle} accessibilityRole="header">{t(g.title)}</Text>
-              <Text style={styles.groupHint} numberOfLines={1}>{t(g.hint)}</Text>
+              <Text style={styles.groupHint} numberOfLines={2}>{t(g.hint)}</Text>
             </View>
             {inGroup.map((s) => (
               <StepEditor key={s.id} step={s} group={g.key} flags={trace?.flags.filter((f) => f.stepId === s.id) ?? NO_FLAGS} draft={drafts[s.id] ?? draftOf(s)} protocolDate={new Date(Date.parse(protocol.createdAt) + 5 * 3600_000).toISOString().slice(0, 10)} onChange={(p) => update(s, p)} />
@@ -554,10 +554,10 @@ function StepEditor({ step, group, flags, draft, protocolDate, onChange }: { ste
         </Pressable>
         <Pressable style={styles.flex} onPress={() => setOpen((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: open }} accessibilityHint={t('review.expandHint')}>
           <Text style={[styles.title, off && styles.struck]}>{draft.title}</Text>
-          <Text style={[styles.meta, !draft.serviceId && styles.metaWarn]} numberOfLines={1}>
+          <Text style={[styles.meta, !draft.serviceId && styles.metaWarn]} numberOfLines={2}>
             {step.condition && draft.conditional ? t('review.ifCondition') : dueText(t, locale, draft.dueFrom, draft.dueTo)} · {draft.serviceId ? draft.serviceName : t('review.noService')}
           </Text>
-          {draft.warning ? <Text style={styles.warnSmall} numberOfLines={1}>{t('review.againstWarning')}</Text> : null}
+          {draft.warning ? <Text style={styles.warnSmall} numberOfLines={2}>{t('review.againstWarning')}</Text> : null}
           {!open && flags.length ? <NexusStepNote flags={flags} compact /> : null}
         </Pressable>
         <Pressable onPress={() => setOpen((v) => !v)} hitSlop={10} accessibilityLabel={open ? t('review.collapse') : t('review.more')}>
