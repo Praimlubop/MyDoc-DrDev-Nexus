@@ -58,7 +58,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} accessibilityRole="tablist">
             {TABS.map((k) => (
               <Pressable key={k} onPress={() => setTab(k)} style={[styles.tab, tab === k && styles.tabActive]} accessibilityRole="tab" accessibilityState={{ selected: tab === k }}>
-                <Text style={[styles.tabText, tab === k && styles.tabTextActive]}>{t(`mgr.tab.${k}` as Key)}</Text>
+                <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.tabText, tab === k && styles.tabTextActive]}>{t(`mgr.tab.${k}` as Key)}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -68,7 +68,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
       <View style={styles.segment} accessibilityRole="tablist">
         {PERIODS.map((p) => (
           <Pressable key={p} onPress={() => setPeriod(p)} style={[styles.segItem, period === p && styles.segActive]} accessibilityRole="tab" accessibilityState={{ selected: period === p }}>
-            <Text style={[styles.segText, period === p && styles.segTextActive]}>{t(p === '7d' ? 'mgr.period7' : 'mgr.period30')}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.segText, period === p && styles.segTextActive]}>{t(p === '7d' ? 'mgr.period7' : 'mgr.period30')}</Text>
           </Pressable>
         ))}
       </View>

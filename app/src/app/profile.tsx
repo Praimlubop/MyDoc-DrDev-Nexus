@@ -79,7 +79,7 @@ export default function ProfileScreen() {
               accessibilityRole="tab"
               accessibilityState={{ selected: r === data.activeRole }}
             >
-              <Text style={[styles.segmentText, r === data.activeRole && styles.segmentTextActive]}>{t(ROLE[r])}</Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.segmentText, r === data.activeRole && styles.segmentTextActive]}>{t(ROLE[r])}</Text>
             </Pressable>
           ))}
         </View>
