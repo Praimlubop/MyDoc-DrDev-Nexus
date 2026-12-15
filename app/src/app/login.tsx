@@ -10,7 +10,7 @@ import { useI18n } from '../i18n';
 import { useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Role } from '../../../contracts/api';
-import { demoLogin, formatPhone, loginWithPassword, normalizePhone, requestCode, useHealth, verifyCode } from '../api/auth';
+import { demoLogin, formatPhoneDigits, loginWithPassword, phoneInputDigits, requestCode, useHealth, verifyCode } from '../api/auth';
 import { useSession } from '../auth/session';
 import { SourceBadge, TestCardBadge } from '../ui/SourceBadge';
 import { radius, space, makeStyles, useTheme } from '../ui/theme';
@@ -34,7 +34,7 @@ export default function LoginScreen() {
   const [error, setError] = useState<unknown>(null);
   const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
 
-  const digits = normalizePhone(phone);
+  const digits = phone;
   const phoneOk = /^7\d{10}$/.test(digits);
 
   async function run(key: string, fn: () => Promise<void>) {
@@ -72,7 +72,7 @@ export default function LoginScreen() {
           {(['patient', 'doctor', 'manager'] as const).map((r) => (
             <Pressable
               key={r}
-              onPress={() => { setShowPassword(false); setRole(r); if (r === 'manager') { setMode('password'); setOtp(null); } }}
+              onPress={() => { if (r !== role) { setPhone(''); setPassword(''); setCode(''); setOtp(null); setError(null); } setShowPassword(false); setRole(r); if (r === 'manager') { setMode('password'); setOtp(null); } }}
               style={[styles.segmentItem, role === r && styles.segmentActive]}
               accessibilityRole="tab"
               accessibilityState={{ selected: role === r }}
@@ -85,9 +85,9 @@ export default function LoginScreen() {
         <View style={styles.field}>
           <Text style={styles.label}>{t('login.phone')}</Text>
           <TextInput
-            value={formatPhone(phone)}
+            value={formatPhoneDigits(phone)}
             onChangeText={(t) => {
-              setPhone(t);
+              setPhone(phoneInputDigits(t));
               setOtp(null);
             }}
             placeholder="+7 777 123 45 67"

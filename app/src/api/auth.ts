@@ -69,6 +69,27 @@ export function normalizePhone(raw: string): string {
   return d;
 }
 
+/**
+ * Цифры номера из поля ввода с маской «+7 …». Код страны 7 ставится один раз:
+ * ведущая 8 меняется на 7, номер без кода (10 цифр, вставлен без «+») получает 7.
+ * Лишние цифры отбрасываются. Не путать с normalizePhone: та для готового номера.
+ */
+export function phoneInputDigits(text: string): string {
+  let d = text.replace(/\D/g, '');
+  if (!d) return '';
+  if (!text.includes('+') && d.length === 10) d = `7${d}`;
+  else if (d.startsWith('8')) d = `7${d.slice(1)}`;
+  else if (!d.startsWith('7')) d = `7${d}`;
+  return d.slice(0, 11);
+}
+
+/** Цифры из phoneInputDigits → «+7 777 123 45 67» без догадок о коде страны. */
+export function formatPhoneDigits(d: string): string {
+  if (!d) return '';
+  const p = [d.slice(0, 1), d.slice(1, 4), d.slice(4, 7), d.slice(7, 9), d.slice(9, 11)].filter(Boolean);
+  return `+${p.join(' ')}`;
+}
+
 /** «77771234567» → «+7 777 123 45 67» по мере ввода. */
 export function formatPhone(raw: string): string {
   const d = normalizePhone(raw).slice(0, 11);
