@@ -1,5 +1,5 @@
 // Полноэкранная картинка для жюри: два QR-кода (Android APK и iPhone Expo Go), без паролей и персональных данных.
-// Адреса постоянные: /android/latest всегда ведёт на текущий APK, канал stable — на принятую версию.
+// Адреса постоянные: /android/latest всегда ведёт на текущий APK, канал stable ведёт на принятую версию.
 // Запуск: node distribution/jury/make-jury-qr.mjs  → distribution/jury/jury-qr.svg (+ PNG через qlmanage на macOS)
 import { writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
@@ -47,7 +47,7 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" 
   ${card(800, 'iPhone', 'через Expo Go (SDK 58)', ['1. Установите Expo Go из App Store', '2. Камера → открыть в Expo Go'], IOS)}
   <g>
     <text x="1500" y="320" ${F} font-size="30" font-weight="700" fill="#FFFFFF">Вход без пароля</text>
-    <text x="1500" y="366" ${F} font-size="25" fill="#F3E3E9">На экране входа — блок</text>
+    <text x="1500" y="366" ${F} font-size="25" fill="#F3E3E9">На экране входа есть блок</text>
     <text x="1500" y="400" ${F} font-size="25" fill="#F3E3E9">«Проверка для жюри»:</text>
     <text x="1500" y="440" ${F} font-size="25" fill="#FFFFFF">• Войти как пациент</text>
     <text x="1500" y="476" ${F} font-size="25" fill="#FFFFFF">• Войти как врач</text>

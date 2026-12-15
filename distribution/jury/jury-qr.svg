@@ -31,7 +31,7 @@
   </g>
   <g>
     <text x="1500" y="320" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="700" fill="#FFFFFF">Вход без пароля</text>
-    <text x="1500" y="366" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">На экране входа — блок</text>
+    <text x="1500" y="366" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">На экране входа есть блок</text>
     <text x="1500" y="400" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">«Проверка для жюри»:</text>
     <text x="1500" y="440" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#FFFFFF">• Войти как пациент</text>
     <text x="1500" y="476" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#FFFFFF">• Войти как врач</text>
