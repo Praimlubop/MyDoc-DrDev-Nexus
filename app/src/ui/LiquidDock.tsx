@@ -87,7 +87,7 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
     away.value = reduced ? withTiming(keyboard ? 1 : 0, { duration: 0 }) : withTiming(keyboard ? 1 : 0, { duration: motion.base });
   }, [keyboard, reduced, away]);
   const hideStyle = useAnimatedStyle(() => ({ opacity: 1 - away.value, transform: [{ translateY: away.value * 24 }] }));
-  const last = useRef({ x: 0, t: 0, idx: index });
+  const last = useRef({ x: 0, t: 0, idx: index, dragging: false });
 
   // Индикатор едет к активному разделу при смене раздела извне (кнопки на экране, «Назад»).
   useEffect(() => {
@@ -106,7 +106,7 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
     failOffsetY: [-14, 14],
     runOnJS: true,
     onActivate: (e) => {
-      last.current = { x: e.x, t: Date.now(), idx: indexAt(e.x) };
+      last.current = { x: e.x, t: Date.now(), idx: indexAt(e.x), dragging: true };
       if (!reduced) lift.value = withSpring(1.06, SPRING);
     },
     onUpdate: (e) => {
@@ -128,6 +128,10 @@ export function LiquidDock({ items, active, onSelect }: { items: DockItem[]; act
       setHover(idx);
     },
     onFinalize: () => {
+      // Обычное нажатие тоже завершает жест, хотя перетаскивания не было: тогда раздел выбирает onPress.
+      // Без этой проверки жест возвращал прежний раздел, и кнопка «дёргалась», не переключаясь.
+      if (!last.current.dragging) return;
+      last.current.dragging = false;
       const idx = last.current.idx;
       stretch.value = reduced ? 1 : withSpring(1, SPRING);
       lift.value = reduced ? 1 : withSpring(1, SPRING);

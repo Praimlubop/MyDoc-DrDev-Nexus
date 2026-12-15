@@ -116,7 +116,7 @@ export default function ProfileScreen() {
         accessibilityLabel={[t('profile.source'), t('profile.loginVia', { method: data.auth ? t(METHOD[data.auth.method]) : t('profile.session') }), t('profile.dataFrom'),
           testStand ? t('profile.testCard') + (data.auth?.sharedAccount ? ` ${t('profile.sharedAccount')}` : '') : ''].filter(Boolean).join('. ')}>
         <View style={[styles.sourceRow, { flexWrap: 'wrap' }]}>
-          <Text accessibilityRole="header" style={[font.h2, styles.flex]}>{t('profile.source')}</Text>
+          <Text accessibilityRole="header" style={[font.h2, { flexShrink: 0 }]}>{t('profile.source')}</Text>
           <SourceBadge source="live" hideLive={false} />
           {testStand ? <TestCardBadge /> : null}
         </View>
