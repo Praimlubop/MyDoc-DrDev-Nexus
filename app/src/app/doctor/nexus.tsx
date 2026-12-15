@@ -8,7 +8,7 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Protocol } from '../../../../contracts/api';
-import { demoLogin, useMe } from '../../api/auth';
+import { demoLogin, useMe, useHealth } from '../../api/auth';
 import { useDemoCase, useDoctorBranches, useProtocolSteps } from '../../api/doctor';
 import { RoleGate } from '../../auth/RoleGate';
 import { useI18n } from '../../i18n';
@@ -145,6 +145,8 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState('');
   const [showProtocol, setShowProtocol] = useState(false);
+  // Шлюз сообщает, открыт ли вход без пароля (DEMO_QUICK_LOGIN). Закрыт — кнопки нет.
+  const patientLogin = useHealth().data?.data.demo?.patientLogin === true;
   const asPatient = async () => {
     setBusy(true);
     setFailed('');
@@ -182,7 +184,7 @@ function DemoCase({ protocol, again }: { protocol: Protocol; again: () => void }
           <Text style={font.h2}>{t('nx.patientTitle')}</Text>
           <Text style={font.body}>{t('nx.patientText')}</Text>
           {failed ? <Text style={styles.error} accessibilityRole="alert">{failed}</Text> : null}
-          <Button label={t('nx.asPatient')} busy={busy} onPress={() => void asPatient()} />
+          {patientLogin ? <Button label={t('nx.asPatient')} busy={busy} onPress={() => void asPatient()} /> : null}
         </View>
       ) : null}
       <ChoiceChip label={t('nx.again')} selected={false} onPress={again} />

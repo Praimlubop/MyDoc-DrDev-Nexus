@@ -285,13 +285,13 @@ describe('демонстрационный приём Nexus', () => {
     expect(fine.status).toBe(200);
   });
 
-  it("быстрый вход выключен: «Посмотреть как пациент» открывает только настоящий случай", async () => {
+  it("быстрый вход выключен: «Посмотреть как пациент» закрыт даже для настоящего случая", async () => {
     const { call } = makeApp({ DEMO_QUICK_LOGIN: "0" });
     const doc = (await call("POST", "/auth/login", undefined, { role: "doctor", phone: DOCTOR, password: "demo-pass" })).json.data.accessToken as string;
     const created = await call("POST", "/doctor/demo-case", doc, { branchId: 2 });
     expect(created.status).toBe(200);
     const id = created.json.data.id as string;
-    expect((await call("POST", "/auth/demo", undefined, { role: "patient", demoCase: id })).status).toBe(200);
+    expect((await call("POST", "/auth/demo", undefined, { role: "patient", demoCase: id })).status).toBe(404);
     expect((await call("POST", "/auth/demo", undefined, { role: "patient", demoCase: id.slice(0, -4) + "ffff" })).status).toBe(404);
     expect((await call("POST", "/auth/demo", undefined, { role: "patient" })).status).toBe(404);
   });

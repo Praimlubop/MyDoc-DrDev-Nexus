@@ -37,8 +37,8 @@
     <text x="1500" y="490" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">Пароли на экран</text>
     <text x="1500" y="524" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">не выводим.</text>
     <text x="1500" y="660" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="700" fill="#FFFFFF">Что попробовать</text>
-    <text x="1500" y="706" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">Врач → Nexus → «Начать</text>
-    <text x="1500" y="740" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">демонстрационный приём»</text>
+    <text x="1500" y="706" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">Врач → Приёмы → приём</text>
+    <text x="1500" y="740" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">пациента → Протокол → Nexus</text>
     <text x="1500" y="790" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">Пациент → Маршрут →</text>
     <text x="1500" y="824" font-family="-apple-system, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif" font-size="25" fill="#F3E3E9">«Подобрать время»</text>
   </g>

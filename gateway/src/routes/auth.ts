@@ -198,16 +198,13 @@ export function authRoutes(deps: AuthDeps) {
     let demoCase = role === 'patient' && typeof body.demoCase === 'string' && DEMO_CASE_ID.test(body.demoCase) ? body.demoCase : undefined;
     const phone = deps.demoAccounts?.[role];
     if (!phone || !isDemoPhone(phone)) throw new GatewayError('NOT_FOUND', 404, 'Демо-вход выключен.');
-    if (deps.quickLogin === false && !demoCase) throw new GatewayError('NOT_FOUND', 404, 'Быстрый вход выключен. Войдите по телефону и паролю.');
+    // Заказчик: «не нужны специальные входы». При DEMO_QUICK_LOGIN=0 закрыт любой вход без пароля, и по случаю Nexus тоже.
+    if (deps.quickLogin === false) throw new GatewayError('NOT_FOUND', 404, 'Быстрый вход выключен. Войдите по телефону и паролю.');
     const identity = await resolveIdentity(deps.registry, phone);
     const has = role === 'patient' ? identity.patients.length > 0 : identity.doctors.length > 0;
     if (!has) throw new GatewayError('NOT_FOUND', 404, 'Демо-аккаунт не найден на тестовом стенде.');
     // Случай принимается, только если такой синтетический протокол действительно создан у этого демо-пациента.
-    // Иначе при выключенном быстром входе выдуманный id открывал бы «специальный вход».
-    if (demoCase && !store.values<LocalProtocol>(LOCAL_PROTOCOLS).some((p) => p.id === demoCase && identity.patients.some((x) => x.tenantId === p.tenantId && x.patientId === p.patientId))) {
-      if (deps.quickLogin === false) throw new GatewayError('NOT_FOUND', 404, 'Быстрый вход выключен. Войдите по телефону и паролю.');
-      demoCase = undefined;
-    }
+    if (demoCase && !store.values<LocalProtocol>(LOCAL_PROTOCOLS).some((p) => p.id === demoCase && identity.patients.some((x) => x.tenantId === p.tenantId && x.patientId === p.patientId))) demoCase = undefined;
     const session = await sessions.create(identity, [role], role, { authMethod: 'demo', demo: true, demoCase });
     return c.json(envelope(session, { source: 'local' }));
   });

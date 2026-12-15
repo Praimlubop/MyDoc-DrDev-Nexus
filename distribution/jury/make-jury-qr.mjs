@@ -53,8 +53,8 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" 
     <text x="1500" y="490" ${F} font-size="25" fill="#F3E3E9">Пароли на экран</text>
     <text x="1500" y="524" ${F} font-size="25" fill="#F3E3E9">не выводим.</text>
     <text x="1500" y="660" ${F} font-size="30" font-weight="700" fill="#FFFFFF">Что попробовать</text>
-    <text x="1500" y="706" ${F} font-size="25" fill="#F3E3E9">Врач → Nexus → «Начать</text>
-    <text x="1500" y="740" ${F} font-size="25" fill="#F3E3E9">демонстрационный приём»</text>
+    <text x="1500" y="706" ${F} font-size="25" fill="#F3E3E9">Врач → Приёмы → приём</text>
+    <text x="1500" y="740" ${F} font-size="25" fill="#F3E3E9">пациента → Протокол → Nexus</text>
     <text x="1500" y="790" ${F} font-size="25" fill="#F3E3E9">Пациент → Маршрут →</text>
     <text x="1500" y="824" ${F} font-size="25" fill="#F3E3E9">«Подобрать время»</text>
   </g>
