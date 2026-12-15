@@ -46,13 +46,12 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" 
   ${card(120, 'Android', 'приложение APK · Expo Go не нужен', ['1. Камера → открыть ссылку', '2. Скачать и установить APK'], ANDROID)}
   ${card(800, 'iPhone', 'через Expo Go (SDK 58)', ['1. Установите Expo Go из App Store', '2. Камера → открыть в Expo Go'], IOS)}
   <g>
-    <text x="1500" y="320" ${F} font-size="30" font-weight="700" fill="#FFFFFF">Вход без пароля</text>
-    <text x="1500" y="366" ${F} font-size="25" fill="#F3E3E9">На экране входа есть блок</text>
-    <text x="1500" y="400" ${F} font-size="25" fill="#F3E3E9">«Проверка для жюри»:</text>
-    <text x="1500" y="440" ${F} font-size="25" fill="#FFFFFF">• Войти как пациент</text>
-    <text x="1500" y="476" ${F} font-size="25" fill="#FFFFFF">• Войти как врач</text>
-    <text x="1500" y="536" ${F} font-size="25" fill="#F3E3E9">Тестовые карты стенда</text>
-    <text x="1500" y="570" ${F} font-size="25" fill="#F3E3E9">MyDoc, данные синтетические.</text>
+    <text x="1500" y="320" ${F} font-size="30" font-weight="700" fill="#FFFFFF">Вход</text>
+    <text x="1500" y="366" ${F} font-size="25" fill="#F3E3E9">Тестовые аккаунты пациента</text>
+    <text x="1500" y="400" ${F} font-size="25" fill="#F3E3E9">и врача клиники MD выдаёт</text>
+    <text x="1500" y="434" ${F} font-size="25" fill="#F3E3E9">команда лично, в чате жюри.</text>
+    <text x="1500" y="490" ${F} font-size="25" fill="#F3E3E9">Пароли на экран</text>
+    <text x="1500" y="524" ${F} font-size="25" fill="#F3E3E9">не выводим.</text>
     <text x="1500" y="660" ${F} font-size="30" font-weight="700" fill="#FFFFFF">Что попробовать</text>
     <text x="1500" y="706" ${F} font-size="25" fill="#F3E3E9">Врач → Nexus → «Начать</text>
     <text x="1500" y="740" ${F} font-size="25" fill="#F3E3E9">демонстрационный приём»</text>
